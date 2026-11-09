@@ -38,6 +38,12 @@ pub(crate) fn normalized_glyph_name(name: &str) -> &str {
     }
 }
 
+/// Return the part of a glyph name before its first period, like `h` for `h.smcp`.
+pub(crate) fn glyph_name_base(name: &str) -> Option<&str> {
+    let (base, _) = name.split_once('.')?;
+    (!base.is_empty()).then_some(base)
+}
+
 fn uni_component(component: &str) -> Option<String> {
     let digits = component.strip_prefix("uni")?.as_bytes();
 
