@@ -156,7 +156,7 @@ impl Renderer<'_> {
     }
 }
 
-pub(crate) fn max_factor(transform: &Affine) -> f32 {
+fn max_factor(transform: &Affine) -> f32 {
     let scale_skew_transform = {
         let c = transform.as_coeffs();
         Affine::new([c[0], c[1], c[2], c[3], 0.0, 0.0])

@@ -69,9 +69,194 @@ mod paint;
 mod path;
 mod tiling;
 
-type OutlineCache = FxHashMap<(u128, u32), Option<Rc<BezPath>>>;
+/// Render a page to a pixmap with the given settings.
+pub fn render<'a>(
+    page: &'a Page<'a>,
+    cache: &RenderCache<'a>,
+    interpreter_settings: &InterpreterSettings,
+    render_settings: &RenderSettings,
+    pixmap_settings: &PixmapSettings,
+) -> Pixmap {
+    let (width, height) = page.render_dimensions();
+    let mut ctx = RenderContext::new(
+        (width * pixmap_settings.x_scale) as u16,
+        (height * pixmap_settings.y_scale) as u16,
+    );
+    let transform = Affine::scale_non_uniform(
+        pixmap_settings.x_scale as f64,
+        pixmap_settings.y_scale as f64,
+    ) * page.initial_transform(true).to_kurbo();
+    render_into(
+        page,
+        cache,
+        interpreter_settings,
+        render_settings,
+        &mut ctx,
+        transform,
+    );
+    ctx.flush();
 
-pub(crate) struct GlobalState {
+    let mut pixmap = Pixmap::new(ctx.width(), ctx.height());
+    ctx.render_with(
+        &mut pixmap,
+        &mut vello_cpu::Resources::default(),
+        vello_cpu::RasterizerSettings {
+            target_init: vello_cpu::TargetInit::Clear(pixmap_settings.bg_color),
+            ..Default::default()
+        },
+    );
+    pixmap
+}
+
+/// Render a page into the given [`RenderContext`] with the given transform.
+pub fn render_into<'a>(
+    page: &'a Page<'a>,
+    cache: &RenderCache<'a>,
+    interpreter_settings: &InterpreterSettings,
+    render_settings: &RenderSettings,
+    ctx: &mut RenderContext,
+    transform: Affine,
+) {
+    let target = Rect::new(0.0, 0.0, ctx.width() as f64, ctx.height() as f64);
+    let mut state = Context::new(
+        transform,
+        target,
+        &cache.interpreter_cache,
+        page.xref(),
+        interpreter_settings.clone(),
+    );
+    ctx.take_current_state();
+    ctx.reset_mask();
+    ctx.reset_filter_effect();
+    ctx.set_aliasing_threshold(render_settings.aliasing_threshold);
+
+    let global = GlobalState::new(cache, render_settings);
+    let mut device = Renderer::new(ctx, &global);
+    let crop_box = page.intersected_crop_box().to_kurbo();
+    let [a, b, c, d, _, _] = transform.as_coeffs();
+    let axis_aligned = (b == 0.0 && c == 0.0) || (a == 0.0 && d == 0.0);
+    let mapped_crop_box = transform
+        .transform_rect_bbox(crop_box)
+        .inflate(1.0 / 256.0, 1.0 / 256.0);
+    let clip_crop_box = !axis_aligned || !mapped_crop_box.contains_rect(target);
+
+    if clip_crop_box {
+        device.ctx.set_transform(transform);
+        device.ctx.push_clip_rect(&crop_box);
+    }
+
+    interpret_page(page, &mut state, &mut device);
+
+    if clip_crop_box {
+        device.pop_clip();
+    }
+}
+
+/// A cache shared across renders of pages from the same PDF.
+// TODO: Allow clearing the cache.
+#[derive(Default)]
+pub struct RenderCache<'a> {
+    pub(crate) interpreter_cache: InterpreterCache<'a>,
+    pub(crate) outline_cache: Rc<RefCell<OutlineCache>>,
+    pub(crate) glyph_cache: Rc<RefCell<GlyphCache>>,
+    pub(crate) hinting_cache: HintingCache,
+}
+
+impl<'a> RenderCache<'a> {
+    /// Create a new render cache.
+    pub fn new() -> Self {
+        Self {
+            interpreter_cache: InterpreterCache::new(),
+            outline_cache: Rc::new(RefCell::new(FxHashMap::default())),
+            glyph_cache: Rc::new(RefCell::new(GlyphCache::default())),
+            hinting_cache: HintingCache::new(),
+        }
+    }
+}
+
+/// Settings for rendering a page.
+#[derive(Clone, Copy)]
+pub struct RenderSettings {
+    /// Whether all images should forcibly be rendered with bilinear interpolation.
+    pub force_image_interpolation: bool,
+    /// Coverage threshold above which pixels are painted, or `None` for anti-aliasing.
+    pub aliasing_threshold: Option<u8>,
+    /// Whether text should be hinted.
+    pub hinting: bool,
+    /// Whether rasterized glyphs should be cached and reused.
+    pub glyph_caching: bool,
+}
+
+impl Default for RenderSettings {
+    fn default() -> Self {
+        Self {
+            force_image_interpolation: false,
+            aliasing_threshold: None,
+            hinting: true,
+            glyph_caching: true,
+        }
+    }
+}
+
+/// Settings for the output pixmap.
+#[derive(Clone, Copy)]
+pub struct PixmapSettings {
+    /// Horizontal scale factor.
+    pub x_scale: f32,
+    /// Vertical scale factor.
+    pub y_scale: f32,
+    /// Background color.
+    pub bg_color: AlphaColor<Srgb>,
+}
+
+impl Default for PixmapSettings {
+    fn default() -> Self {
+        Self {
+            x_scale: 1.0,
+            y_scale: 1.0,
+            bg_color: TRANSPARENT,
+        }
+    }
+}
+
+#[doc(hidden)]
+pub fn render_pdf(
+    pdf: &Pdf,
+    scale: f32,
+    settings: InterpreterSettings,
+    render_settings: &RenderSettings,
+    range: Option<RangeInclusive<usize>>,
+) -> Option<Vec<Pixmap>> {
+    let cache = RenderCache::new();
+    let rendered = pdf
+        .pages()
+        .iter()
+        .enumerate()
+        .flat_map(|(idx, page)| {
+            if range.clone().is_some_and(|range| !range.contains(&idx)) {
+                return None;
+            }
+
+            let pixmap = render(
+                page,
+                &cache,
+                &settings,
+                render_settings,
+                &PixmapSettings {
+                    x_scale: scale,
+                    y_scale: scale,
+                    bg_color: WHITE,
+                },
+            );
+
+            Some(pixmap)
+        })
+        .collect();
+
+    Some(rendered)
+}
+
+struct GlobalState {
     level: Level,
     outline_cache: Rc<RefCell<OutlineCache>>,
     glyph_cache: Rc<RefCell<GlyphCache>>,
@@ -84,7 +269,7 @@ pub(crate) struct GlobalState {
 }
 
 impl GlobalState {
-    pub(crate) fn new(cache: &RenderCache<'_>, settings: &RenderSettings) -> Self {
+    fn new(cache: &RenderCache<'_>, settings: &RenderSettings) -> Self {
         Self {
             level: Level::new(),
             outline_cache: cache.outline_cache.clone(),
@@ -99,7 +284,7 @@ impl GlobalState {
     }
 }
 
-pub(crate) struct Renderer<'a> {
+struct Renderer<'a> {
     global: &'a GlobalState,
     pub(crate) ctx: &'a mut RenderContext,
     pub(crate) inside_pattern: bool,
@@ -108,7 +293,7 @@ pub(crate) struct Renderer<'a> {
 }
 
 impl<'r> Renderer<'r> {
-    pub(crate) fn new(ctx: &'r mut RenderContext, global: &'r GlobalState) -> Self {
+    fn new(ctx: &'r mut RenderContext, global: &'r GlobalState) -> Self {
         Self {
             global,
             ctx,
@@ -195,194 +380,7 @@ impl<'a, 'r> Device<'a> for Renderer<'r> {
     }
 }
 
-/// A cache shared across renders of pages from the same PDF.
-// TODO: Allow clearing the cache.
-#[derive(Default)]
-pub struct RenderCache<'a> {
-    pub(crate) interpreter_cache: InterpreterCache<'a>,
-    pub(crate) outline_cache: Rc<RefCell<OutlineCache>>,
-    pub(crate) glyph_cache: Rc<RefCell<GlyphCache>>,
-    pub(crate) hinting_cache: HintingCache,
-}
-
-impl<'a> RenderCache<'a> {
-    /// Create a new render cache.
-    pub fn new() -> Self {
-        Self {
-            interpreter_cache: InterpreterCache::new(),
-            outline_cache: Rc::new(RefCell::new(FxHashMap::default())),
-            glyph_cache: Rc::new(RefCell::new(GlyphCache::default())),
-            hinting_cache: HintingCache::new(),
-        }
-    }
-}
-
-/// Settings for rendering a page.
-#[derive(Clone, Copy)]
-pub struct RenderSettings {
-    /// Whether all images should forcibly be rendered with bilinear interpolation.
-    pub force_image_interpolation: bool,
-    /// Coverage threshold above which pixels are painted, or `None` for anti-aliasing.
-    pub aliasing_threshold: Option<u8>,
-    /// Whether text should be hinted.
-    pub hinting: bool,
-    /// Whether rasterized glyphs should be cached and reused.
-    pub glyph_caching: bool,
-}
-
-impl Default for RenderSettings {
-    fn default() -> Self {
-        Self {
-            force_image_interpolation: false,
-            aliasing_threshold: None,
-            hinting: true,
-            glyph_caching: true,
-        }
-    }
-}
-
-/// Settings for the output pixmap.
-#[derive(Clone, Copy)]
-pub struct PixmapSettings {
-    /// Horizontal scale factor.
-    pub x_scale: f32,
-    /// Vertical scale factor.
-    pub y_scale: f32,
-    /// Background color.
-    pub bg_color: AlphaColor<Srgb>,
-}
-
-impl Default for PixmapSettings {
-    fn default() -> Self {
-        Self {
-            x_scale: 1.0,
-            y_scale: 1.0,
-            bg_color: TRANSPARENT,
-        }
-    }
-}
-
-/// Render a page to a pixmap with the given settings.
-pub fn render<'a>(
-    page: &'a Page<'a>,
-    cache: &RenderCache<'a>,
-    interpreter_settings: &InterpreterSettings,
-    render_settings: &RenderSettings,
-    pixmap_settings: &PixmapSettings,
-) -> Pixmap {
-    let (width, height) = page.render_dimensions();
-    let mut ctx = RenderContext::new(
-        (width * pixmap_settings.x_scale) as u16,
-        (height * pixmap_settings.y_scale) as u16,
-    );
-    let transform = Affine::scale_non_uniform(
-        pixmap_settings.x_scale as f64,
-        pixmap_settings.y_scale as f64,
-    ) * page.initial_transform(true).to_kurbo();
-    render_into(
-        page,
-        cache,
-        interpreter_settings,
-        render_settings,
-        &mut ctx,
-        transform,
-    );
-    ctx.flush();
-
-    let mut pixmap = Pixmap::new(ctx.width(), ctx.height());
-    ctx.render_with(
-        &mut pixmap,
-        &mut vello_cpu::Resources::default(),
-        vello_cpu::RasterizerSettings {
-            target_init: vello_cpu::TargetInit::Clear(pixmap_settings.bg_color),
-            ..Default::default()
-        },
-    );
-    pixmap
-}
-
-/// Render a page into the given [`RenderContext`] with the given transform.
-pub fn render_into<'a>(
-    page: &'a Page<'a>,
-    cache: &RenderCache<'a>,
-    interpreter_settings: &InterpreterSettings,
-    render_settings: &RenderSettings,
-    ctx: &mut RenderContext,
-    transform: Affine,
-) {
-    let target = Rect::new(0.0, 0.0, ctx.width() as f64, ctx.height() as f64);
-    let mut state = Context::new(
-        transform,
-        target,
-        &cache.interpreter_cache,
-        page.xref(),
-        interpreter_settings.clone(),
-    );
-    ctx.take_current_state();
-    ctx.reset_mask();
-    ctx.reset_filter_effect();
-    ctx.set_aliasing_threshold(render_settings.aliasing_threshold);
-
-    let global = GlobalState::new(cache, render_settings);
-    let mut device = Renderer::new(ctx, &global);
-    let crop_box = page.intersected_crop_box().to_kurbo();
-    let [a, b, c, d, _, _] = transform.as_coeffs();
-    let axis_aligned = (b == 0.0 && c == 0.0) || (a == 0.0 && d == 0.0);
-    let mapped_crop_box = transform
-        .transform_rect_bbox(crop_box)
-        .inflate(1.0 / 256.0, 1.0 / 256.0);
-    let clip_crop_box = !axis_aligned || !mapped_crop_box.contains_rect(target);
-
-    if clip_crop_box {
-        device.ctx.set_transform(transform);
-        device.ctx.push_clip_rect(&crop_box);
-    }
-
-    interpret_page(page, &mut state, &mut device);
-
-    if clip_crop_box {
-        device.pop_clip();
-    }
-}
-
-#[doc(hidden)]
-pub fn render_pdf(
-    pdf: &Pdf,
-    scale: f32,
-    settings: InterpreterSettings,
-    render_settings: &RenderSettings,
-    range: Option<RangeInclusive<usize>>,
-) -> Option<Vec<Pixmap>> {
-    let cache = RenderCache::new();
-    let rendered = pdf
-        .pages()
-        .iter()
-        .enumerate()
-        .flat_map(|(idx, page)| {
-            if range.clone().is_some_and(|range| !range.contains(&idx)) {
-                return None;
-            }
-
-            let pixmap = render(
-                page,
-                &cache,
-                &settings,
-                render_settings,
-                &PixmapSettings {
-                    x_scale: scale,
-                    y_scale: scale,
-                    bg_color: WHITE,
-                },
-            );
-
-            Some(pixmap)
-        })
-        .collect();
-
-    Some(rendered)
-}
-
-pub(crate) fn derive_settings(settings: &vello_cpu::RenderSettings) -> vello_cpu::RenderSettings {
+fn derive_settings(settings: &vello_cpu::RenderSettings) -> vello_cpu::RenderSettings {
     vello_cpu::RenderSettings {
         num_threads: 0,
         ..*settings
@@ -418,3 +416,5 @@ fn convert_blend_mode(blend_mode: BlendMode) -> peniko::BlendMode {
 
     peniko::BlendMode::new(mix, Compose::SrcOver)
 }
+
+type OutlineCache = FxHashMap<(u128, u32), Option<Rc<BezPath>>>;
