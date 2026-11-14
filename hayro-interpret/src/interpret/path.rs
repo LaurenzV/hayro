@@ -100,7 +100,7 @@ pub(crate) fn fill_path_impl<'a>(
     };
 }
 
-pub(crate) fn stroke_path_impl<'a>(
+fn stroke_path_impl<'a>(
     context: &mut Context<'a>,
     device: &mut impl Device<'a>,
     path: Option<&BezPath>,

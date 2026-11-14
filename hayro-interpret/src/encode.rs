@@ -13,6 +13,66 @@ use crate::util::x_y_advances;
 use kurbo::{Affine, Point, Rect};
 use std::sync::Arc;
 
+impl ShadingPattern {
+    /// Encode the shading pattern.
+    pub fn encode(&self) -> EncodedShadingPattern {
+        let base_transform;
+
+        let shading_type = match self.shading.shading_type.as_ref() {
+            ShadingType::FunctionBased {
+                domain,
+                matrix,
+                function,
+            } => {
+                base_transform = (self.matrix * *matrix).inverse();
+                encode_function_shading(domain, function)
+            }
+            ShadingType::RadialAxial {
+                coords,
+                domain,
+                function,
+                extend,
+                axial,
+            } => {
+                let (encoded, initial_transform) =
+                    encode_axial_shading(*coords, *domain, function, *extend, *axial);
+
+                base_transform = initial_transform * self.matrix.inverse();
+
+                encoded
+            }
+            ShadingType::TriangleMesh { .. } | ShadingType::PatchMesh { .. } => {
+                base_transform = self.matrix.inverse();
+
+                EncodedShadingType::Mesh(EncodedMeshShading {
+                    shading_type: self.shading.shading_type.clone(),
+                })
+            }
+            ShadingType::Dummy => {
+                base_transform = Affine::IDENTITY;
+
+                EncodedShadingType::Dummy(EncodedDummyShading)
+            }
+        };
+
+        let color_space = self.shading.color_space.clone();
+
+        let background_color = match (&shading_type, &self.shading.background) {
+            (EncodedShadingType::Dummy(_), _) | (_, None) => AlphaColor::TRANSPARENT,
+            (_, Some(background)) => color_space.to_rgba(background, 1.0),
+        };
+
+        EncodedShadingPattern {
+            color_space,
+            background_color,
+            shading_type,
+            base_transform,
+            opacity: self.opacity,
+            transfer_function: self.transfer_function.clone(),
+        }
+    }
+}
+
 /// A shading pattern that was encoded so it can be sampled.
 #[derive(Clone, Debug)]
 pub struct EncodedShadingPattern {
@@ -26,91 +86,7 @@ pub struct EncodedShadingPattern {
     pub(crate) transfer_function: Option<ActiveTransferFunction>,
 }
 
-/// The encoded shading type.
-#[derive(Clone, Debug)]
-pub enum EncodedShadingType {
-    /// Function-based shading.
-    FunctionBased(EncodedFunctionBasedShading),
-    /// Axial or radial shading.
-    RadialAxial(EncodedRadialAxialShading),
-    /// Triangle-mesh or patch-mesh shading.
-    Mesh(EncodedMeshShading),
-    /// Empty dummy shading.
-    Dummy(EncodedDummyShading),
-}
-
-/// Encoded function-based shading.
-#[derive(Clone, Debug)]
-pub struct EncodedFunctionBasedShading {
-    pub(crate) domain: Rect,
-    pub(crate) function: ShadingFunction,
-}
-
-/// Encoded axial or radial shading.
-#[derive(Clone, Debug)]
-pub struct EncodedRadialAxialShading {
-    pub(crate) function: ShadingFunction,
-    pub(crate) params: RadialAxialParams,
-    pub(crate) domain: [f32; 2],
-    pub(crate) extend: [bool; 2],
-}
-
-/// Encoded triangle-mesh or patch-mesh shading.
-#[derive(Clone, Debug)]
-pub struct EncodedMeshShading {
-    pub(crate) shading_type: Arc<ShadingType>,
-}
-
-/// Encoded dummy shading.
-#[derive(Clone, Debug)]
-pub struct EncodedDummyShading;
-
-/// A shading that was rasterized into a texture.
-pub struct ShadingTexture {
-    /// The straight (non-premultiplied) RGBA8 pixel data, row-major.
-    pub data: Vec<u8>,
-    /// The width of the texture in pixels.
-    pub width: u32,
-    /// The height of the texture in pixels.
-    pub height: u32,
-    /// The transform from texture space to the space of the bounding box.
-    pub transform: Affine,
-    /// Whether any pixel of the texture is not fully opaque.
-    pub has_transparency: bool,
-}
-
-/// The texture dimensions for `bbox` at `scale` pixels per unit.
-pub fn texture_dimensions(bbox: Rect, scale: f32) -> (u32, u32) {
-    (
-        (bbox.width() as f32 * scale).max(1.0).ceil() as u32,
-        (bbox.height() as f32 * scale).max(1.0).ceil() as u32,
-    )
-}
-
 impl EncodedShadingPattern {
-    pub(crate) fn finish(&self, mut color: [f32; 4]) -> [f32; 4] {
-        color[3] *= self.opacity;
-
-        match &self.transfer_function {
-            Some(tf) => tf.apply(&AlphaColor::new(color)).components(),
-            None => color,
-        }
-    }
-
-    pub(crate) fn convert(&self, components: &[f32]) -> [f32; 4] {
-        self.finish(self.color_space.to_rgba(components, 1.0).components())
-    }
-
-    pub(crate) fn eval(&self, function: &ShadingFunction, input: &[f32]) -> [f32; 4] {
-        let mut out = [0.0; MAX_COMPONENTS];
-        let out = &mut out[..function.num_outputs()];
-
-        match function.eval(input, out) {
-            Some(()) => self.convert(out),
-            None => [0.0; 4],
-        }
-    }
-
     /// Call `f` with the straight RGBA color of each pixel of a grid covering `bbox`, in row-major order.
     pub fn sample_texture(
         &self,
@@ -173,66 +149,136 @@ impl EncodedShadingPattern {
             has_transparency,
         }
     }
-}
 
-impl ShadingPattern {
-    /// Encode the shading pattern.
-    pub fn encode(&self) -> EncodedShadingPattern {
-        let base_transform;
+    pub(crate) fn finish(&self, mut color: [f32; 4]) -> [f32; 4] {
+        color[3] *= self.opacity;
 
-        let shading_type = match self.shading.shading_type.as_ref() {
-            ShadingType::FunctionBased {
-                domain,
-                matrix,
-                function,
-            } => {
-                base_transform = (self.matrix * *matrix).inverse();
-                encode_function_shading(domain, function)
-            }
-            ShadingType::RadialAxial {
-                coords,
-                domain,
-                function,
-                extend,
-                axial,
-            } => {
-                let (encoded, initial_transform) =
-                    encode_axial_shading(*coords, *domain, function, *extend, *axial);
-
-                base_transform = initial_transform * self.matrix.inverse();
-
-                encoded
-            }
-            ShadingType::TriangleMesh { .. } | ShadingType::PatchMesh { .. } => {
-                base_transform = self.matrix.inverse();
-
-                EncodedShadingType::Mesh(EncodedMeshShading {
-                    shading_type: self.shading.shading_type.clone(),
-                })
-            }
-            ShadingType::Dummy => {
-                base_transform = Affine::IDENTITY;
-
-                EncodedShadingType::Dummy(EncodedDummyShading)
-            }
-        };
-
-        let color_space = self.shading.color_space.clone();
-
-        let background_color = match (&shading_type, &self.shading.background) {
-            (EncodedShadingType::Dummy(_), _) | (_, None) => AlphaColor::TRANSPARENT,
-            (_, Some(background)) => color_space.to_rgba(background, 1.0),
-        };
-
-        EncodedShadingPattern {
-            color_space,
-            background_color,
-            shading_type,
-            base_transform,
-            opacity: self.opacity,
-            transfer_function: self.transfer_function.clone(),
+        match &self.transfer_function {
+            Some(tf) => tf.apply(&AlphaColor::new(color)).components(),
+            None => color,
         }
     }
+
+    pub(crate) fn convert(&self, components: &[f32]) -> [f32; 4] {
+        self.finish(self.color_space.to_rgba(components, 1.0).components())
+    }
+
+    pub(crate) fn eval(&self, function: &ShadingFunction, input: &[f32]) -> [f32; 4] {
+        let mut out = [0.0; MAX_COMPONENTS];
+        let out = &mut out[..function.num_outputs()];
+
+        match function.eval(input, out) {
+            Some(()) => self.convert(out),
+            None => [0.0; 4],
+        }
+    }
+}
+
+/// The encoded shading type.
+#[derive(Clone, Debug)]
+pub enum EncodedShadingType {
+    /// Function-based shading.
+    FunctionBased(EncodedFunctionBasedShading),
+    /// Axial or radial shading.
+    RadialAxial(EncodedRadialAxialShading),
+    /// Triangle-mesh or patch-mesh shading.
+    Mesh(EncodedMeshShading),
+    /// Empty dummy shading.
+    Dummy(EncodedDummyShading),
+}
+
+/// Encoded function-based shading.
+#[derive(Clone, Debug)]
+pub struct EncodedFunctionBasedShading {
+    pub(crate) domain: Rect,
+    pub(crate) function: ShadingFunction,
+}
+
+/// Encoded axial or radial shading.
+#[derive(Clone, Debug)]
+pub struct EncodedRadialAxialShading {
+    pub(crate) function: ShadingFunction,
+    pub(crate) params: RadialAxialParams,
+    pub(crate) domain: [f32; 2],
+    pub(crate) extend: [bool; 2],
+}
+
+impl EncodedRadialAxialShading {
+    fn draw(&self, canvas: &mut Canvas, transform: Affine, pattern: &EncodedShadingPattern) {
+        let lut = function_lut(&self.function, self.domain, pattern);
+        let to_shading = transform.inverse();
+        let (x_advance, y_advance) = x_y_advances(&to_shading);
+        let mut row_start = to_shading * Point::new(0.5, 0.5);
+
+        for row in canvas.pixels.chunks_exact_mut(canvas.width) {
+            let mut point = row_start;
+
+            for pixel in row {
+                if let Some(t) = self.position(point) {
+                    *pixel = lut.get(t);
+                }
+
+                point += x_advance;
+            }
+
+            row_start += y_advance;
+        }
+    }
+
+    fn position(&self, pos: Point) -> Option<f32> {
+        let t = match self.params {
+            RadialAxialParams::Axial => pos.x as f32,
+            RadialAxialParams::Radial { p1, r } => {
+                radial_pos(&pos, &p1, r, self.extend[0], self.extend[1])?
+            }
+        };
+
+        if t < 0.0 {
+            self.extend[0].then_some(0.0)
+        } else if t > 1.0 {
+            self.extend[1].then_some(1.0)
+        } else {
+            Some(t)
+        }
+    }
+}
+
+/// Encoded triangle-mesh or patch-mesh shading.
+#[derive(Clone, Debug)]
+pub struct EncodedMeshShading {
+    pub(crate) shading_type: Arc<ShadingType>,
+}
+
+/// Encoded dummy shading.
+#[derive(Clone, Debug)]
+pub struct EncodedDummyShading;
+
+/// A shading that was rasterized into a texture.
+pub struct ShadingTexture {
+    /// The straight (non-premultiplied) RGBA8 pixel data, row-major.
+    pub data: Vec<u8>,
+    /// The width of the texture in pixels.
+    pub width: u32,
+    /// The height of the texture in pixels.
+    pub height: u32,
+    /// The transform from texture space to the space of the bounding box.
+    pub transform: Affine,
+    /// Whether any pixel of the texture is not fully opaque.
+    pub has_transparency: bool,
+}
+
+/// The texture dimensions for `bbox` at `scale` pixels per unit.
+pub fn texture_dimensions(bbox: Rect, scale: f32) -> (u32, u32) {
+    (
+        (bbox.width() as f32 * scale).max(1.0).ceil() as u32,
+        (bbox.height() as f32 * scale).max(1.0).ceil() as u32,
+    )
+}
+
+#[derive(Clone, Debug)]
+pub(crate) enum RadialAxialParams {
+    Axial,
+    Radial { p1: Point, r: Point },
 }
 
 fn encode_axial_shading(
@@ -291,52 +337,6 @@ fn encode_function_shading(domain: &[f32; 4], function: &ShadingFunction) -> Enc
         domain,
         function: function.clone(),
     })
-}
-
-#[derive(Clone, Debug)]
-pub(crate) enum RadialAxialParams {
-    Axial,
-    Radial { p1: Point, r: Point },
-}
-
-impl EncodedRadialAxialShading {
-    fn draw(&self, canvas: &mut Canvas, transform: Affine, pattern: &EncodedShadingPattern) {
-        let lut = function_lut(&self.function, self.domain, pattern);
-        let to_shading = transform.inverse();
-        let (x_advance, y_advance) = x_y_advances(&to_shading);
-        let mut row_start = to_shading * Point::new(0.5, 0.5);
-
-        for row in canvas.pixels.chunks_exact_mut(canvas.width) {
-            let mut point = row_start;
-
-            for pixel in row {
-                if let Some(t) = self.position(point) {
-                    *pixel = lut.get(t);
-                }
-
-                point += x_advance;
-            }
-
-            row_start += y_advance;
-        }
-    }
-
-    fn position(&self, pos: Point) -> Option<f32> {
-        let t = match self.params {
-            RadialAxialParams::Axial => pos.x as f32,
-            RadialAxialParams::Radial { p1, r } => {
-                radial_pos(&pos, &p1, r, self.extend[0], self.extend[1])?
-            }
-        };
-
-        if t < 0.0 {
-            self.extend[0].then_some(0.0)
-        } else if t > 1.0 {
-            self.extend[1].then_some(1.0)
-        } else {
-            Some(t)
-        }
-    }
 }
 
 fn ts_from_line_to_line(src1: Point, src2: Point, dst1: Point, dst2: Point) -> Affine {

@@ -8,13 +8,6 @@ pub(crate) struct OcgState {
 }
 
 impl OcgState {
-    fn dummy() -> Self {
-        Self {
-            inactive_ocgs: HashSet::default(),
-            visibility_stack: vec![],
-        }
-    }
-
     pub(crate) fn from_catalog(catalog: &Dict<'_>) -> Self {
         let Some(oc_properties) = catalog.get::<Dict<'_>>(OCPROPERTIES) else {
             return Self::dummy();
@@ -63,12 +56,6 @@ impl OcgState {
             inactive_ocgs: inactive,
             visibility_stack: Vec::new(),
         }
-    }
-
-    pub(crate) fn begin_single_oc(&mut self, ocg_id: ObjectIdentifier) {
-        let is_active = !self.inactive_ocgs.contains(&ocg_id);
-        let visible = self.is_visible() && is_active;
-        self.visibility_stack.push(visible);
     }
 
     pub(crate) fn begin_ocmd(&mut self, ocmd: &Dict<'_>) {
@@ -122,6 +109,19 @@ impl OcgState {
 
     pub(crate) fn is_visible(&self) -> bool {
         self.visibility_stack.last().copied().unwrap_or(true)
+    }
+
+    fn dummy() -> Self {
+        Self {
+            inactive_ocgs: HashSet::default(),
+            visibility_stack: vec![],
+        }
+    }
+
+    fn begin_single_oc(&mut self, ocg_id: ObjectIdentifier) {
+        let is_active = !self.inactive_ocgs.contains(&ocg_id);
+        let visible = self.is_visible() && is_active;
+        self.visibility_stack.push(visible);
     }
 }
 

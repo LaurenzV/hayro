@@ -20,33 +20,6 @@ use hayro_syntax::xref::XRef;
 use kurbo::{Affine, BezPath, PathEl, Point, Rect, Shape};
 use smallvec::smallvec;
 
-pub(crate) const MAX_NESTED_INTERPRETATION_DEPTH: u32 = 50;
-
-/// A cache shared by interpreter invocations on the same document.
-// TODO: Cache keys are only unique within a document (streams, for example, are keyed by
-// their object identifier), so a cache shared across documents can mix up their objects.
-#[derive(Clone)]
-pub struct InterpreterCache<'a> {
-    pub(crate) font_cache: FontCache<'a>,
-    pub(crate) object_cache: Cache,
-}
-
-impl<'a> Default for InterpreterCache<'a> {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl<'a> InterpreterCache<'a> {
-    /// Create a new interpreter cache.
-    pub fn new() -> Self {
-        Self {
-            font_cache: FontCache::new(),
-            object_cache: Cache::new(),
-        }
-    }
-}
-
 /// A per-page interpretation context that borrows shared data from an [`InterpreterCache`].
 pub struct Context<'a> {
     stack: StateStack<'a>,
@@ -124,11 +97,6 @@ impl<'a> Context<'a> {
             .unwrap_or_else(|| Rect::new(0.0, 0.0, 1.0, 1.0))
     }
 
-    fn push_bbox(&mut self, bbox: Rect) {
-        let new = self.bbox().intersect(bbox);
-        self.bbox.push(new);
-    }
-
     pub(crate) fn push_clip_path(
         &mut self,
         clip_path: BezPath,
@@ -166,30 +134,12 @@ impl<'a> Context<'a> {
         self.stack.push_clip(ClipType::Real);
     }
 
-    pub(crate) fn pop_clip(&mut self, device: &mut impl Device<'a>) {
-        if let Some(ClipType::Real) = self.stack.pop_clip() {
-            device.pop_clip();
-            self.pop_bbox();
-        }
-    }
-
-    fn pop_bbox(&mut self) {
-        self.bbox.pop();
-    }
-
     pub(crate) fn push_root_transform(&mut self) {
         self.root_transforms.push(self.ctm());
     }
 
     pub(crate) fn pop_root_transform(&mut self) {
         self.root_transforms.pop();
-    }
-
-    pub(crate) fn root_transform(&self) -> Affine {
-        self.root_transforms
-            .last()
-            .copied()
-            .unwrap_or(Affine::IDENTITY)
     }
 
     pub(crate) fn restore_state(&mut self, device: &mut impl Device<'a>) {
@@ -286,10 +236,6 @@ impl<'a> Context<'a> {
 
     pub(crate) fn ctm(&self) -> Affine {
         *self.stack.ctm()
-    }
-
-    pub(crate) fn ctm_mut(&mut self) -> &mut Affine {
-        self.stack.ctm_mut()
     }
 
     pub(crate) fn stroke_paint(&self) -> &PaintState<'a> {
@@ -401,7 +347,61 @@ impl<'a> Context<'a> {
             self.fallback_font()
         }
     }
+
+    fn pop_clip(&mut self, device: &mut impl Device<'a>) {
+        if let Some(ClipType::Real) = self.stack.pop_clip() {
+            device.pop_clip();
+            self.pop_bbox();
+        }
+    }
+
+    fn root_transform(&self) -> Affine {
+        self.root_transforms
+            .last()
+            .copied()
+            .unwrap_or(Affine::IDENTITY)
+    }
+
+    fn push_bbox(&mut self, bbox: Rect) {
+        let new = self.bbox().intersect(bbox);
+        self.bbox.push(new);
+    }
+
+    fn pop_bbox(&mut self) {
+        self.bbox.pop();
+    }
+
+    fn ctm_mut(&mut self) -> &mut Affine {
+        self.stack.ctm_mut()
+    }
 }
+
+/// A cache shared by interpreter invocations on the same document.
+// TODO: Cache keys are only unique within a document (streams, for example, are keyed by
+// their object identifier), so a cache shared across documents can mix up their objects.
+#[derive(Clone)]
+pub struct InterpreterCache<'a> {
+    pub(crate) font_cache: FontCache<'a>,
+    pub(crate) object_cache: Cache,
+}
+
+impl<'a> InterpreterCache<'a> {
+    /// Create a new interpreter cache.
+    pub fn new() -> Self {
+        Self {
+            font_cache: FontCache::new(),
+            object_cache: Cache::new(),
+        }
+    }
+}
+
+impl<'a> Default for InterpreterCache<'a> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+pub(crate) const MAX_NESTED_INTERPRETATION_DEPTH: u32 = 50;
 
 pub(crate) fn path_as_rect(path: &BezPath) -> Option<Rect> {
     let points = match path.elements() {

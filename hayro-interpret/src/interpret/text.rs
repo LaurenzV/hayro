@@ -141,6 +141,19 @@ pub(crate) fn show_glyph_run<'a>(ctx: &mut Context<'a>, device: &mut impl Device
     ctx.glyph_scratch.clear();
 }
 
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) enum TextRenderingMode {
+    #[default]
+    Fill,
+    Stroke,
+    FillStroke,
+    Invisible,
+    FillAndClip,
+    StrokeAndClip,
+    FillAndStrokeAndClip,
+    Clip,
+}
+
 fn clip_glyph(clip_path: &mut BezPath, glyph: &PositionedGlyph<'_>) {
     match &**glyph {
         Glyph::Outline(outline_glyph) => {
@@ -153,17 +166,4 @@ fn clip_glyph(clip_path: &mut BezPath, glyph: &PositionedGlyph<'_>) {
         }
         Glyph::Type3(_) => {}
     }
-}
-
-#[derive(Debug, Clone, Copy, Default)]
-pub(crate) enum TextRenderingMode {
-    #[default]
-    Fill,
-    Stroke,
-    FillStroke,
-    Invisible,
-    FillAndClip,
-    StrokeAndClip,
-    FillAndStrokeAndClip,
-    Clip,
 }

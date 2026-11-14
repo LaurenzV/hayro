@@ -6,10 +6,6 @@ use crate::gradient::{ColorLut, function_lut};
 use crate::shading::{Patch, ShadingFunction, ShadingType, Triangle};
 use kurbo::{Affine, Point, Rect};
 
-const MESH_SEGMENT: f64 = 8.0;
-const MAX_DEPTH: u32 = 10;
-const MAX_PIECES: f64 = (1 << 20) as f64;
-
 pub(crate) fn draw_mesh(
     canvas: &mut Canvas,
     shading_type: &ShadingType,
@@ -61,6 +57,10 @@ pub(crate) fn draw_mesh(
         _ => {}
     }
 }
+
+const MESH_SEGMENT: f64 = 8.0;
+const MAX_DEPTH: u32 = 10;
+const MAX_PIECES: f64 = (1 << 20) as f64;
 
 fn mesh_depth(canvas: Rect, pieces: impl Iterator<Item = (f64, Rect)>) -> u32 {
     let mut max_extent: f64 = 0.0;

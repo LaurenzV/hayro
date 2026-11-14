@@ -19,65 +19,43 @@ use std::hash::{Hash, Hasher};
 use std::ops::Deref;
 use std::rc::Rc;
 
-/// The type of a soft mask.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum MaskType {
-    /// A luminosity mask.
-    Luminosity,
-    /// An alpha mask.
-    Alpha,
-}
-
-struct Repr<'a> {
-    dict_key: u128,
-    parent_resources_key: Option<u128>,
-    group: FormXObject<'a>,
-    mask_type: MaskType,
-    parent_resources: Resources<'a>,
-    root_transform: Affine,
-    bbox: kurbo::Rect,
-    interpreter_cache: InterpreterCache<'a>,
-    transfer_function: Option<TransferFunction>,
-    settings: InterpreterSettings,
-    background: Color,
-    xref: &'a XRef,
-    nesting_depth: u32,
-}
-
-impl Hash for Repr<'_> {
-    fn hash<H: Hasher>(&self, state: &mut H) {
-        self.dict_key.hash(state);
-        self.parent_resources_key.hash(state);
-        self.root_transform.cache_key().hash(state);
-        self.bbox.cache_key().hash(state);
-    }
-}
-
 /// A soft mask.
 #[derive(Clone, Hash)]
 pub struct SoftMask<'a>(Rc<Repr<'a>>);
 
-impl Debug for SoftMask<'_> {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "SoftMask({:032x})", self.0.dict_key)
-    }
-}
-
-impl PartialEq for SoftMask<'_> {
-    fn eq(&self, other: &Self) -> bool {
-        self.cache_key() == other.cache_key()
-    }
-}
-
-impl Eq for SoftMask<'_> {}
-
-impl CacheKey for SoftMask<'_> {
-    fn cache_key(&self) -> u128 {
-        hash128(self)
-    }
-}
-
 impl<'a> SoftMask<'a> {
+    /// Interpret the contents of the mask into the given device.
+    pub fn interpret(&self, device: &mut impl Device<'a>) {
+        let state = State::new(self.0.root_transform);
+        let mut ctx = Context::new_with(
+            self.0.root_transform,
+            self.0.bbox,
+            &self.0.interpreter_cache,
+            self.0.xref,
+            self.0.settings.clone(),
+            state,
+            self.0.nesting_depth,
+        );
+        self.0
+            .group
+            .draw(&self.0.parent_resources, &mut ctx, device);
+    }
+
+    /// Return the underlying mask type.
+    pub fn mask_type(&self) -> MaskType {
+        self.0.mask_type
+    }
+
+    /// The background color against which the mask should be composited.
+    pub fn background_color(&self) -> Color {
+        self.0.background.clone()
+    }
+
+    /// Return the transfer function that should be used for the mask.
+    pub fn transfer_function(&self) -> Option<&TransferFunction> {
+        self.0.transfer_function.as_ref()
+    }
+
     pub(crate) fn new(
         dict: &Dict<'a>,
         context: &Context<'a>,
@@ -131,36 +109,58 @@ impl<'a> SoftMask<'a> {
             nesting_depth,
         })))
     }
+}
 
-    /// Interpret the contents of the mask into the given device.
-    pub fn interpret(&self, device: &mut impl Device<'a>) {
-        let state = State::new(self.0.root_transform);
-        let mut ctx = Context::new_with(
-            self.0.root_transform,
-            self.0.bbox,
-            &self.0.interpreter_cache,
-            self.0.xref,
-            self.0.settings.clone(),
-            state,
-            self.0.nesting_depth,
-        );
-        self.0
-            .group
-            .draw(&self.0.parent_resources, &mut ctx, device);
+impl Debug for SoftMask<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "SoftMask({:032x})", self.0.dict_key)
     }
+}
 
-    /// Return the underlying mask type.
-    pub fn mask_type(&self) -> MaskType {
-        self.0.mask_type
+impl PartialEq for SoftMask<'_> {
+    fn eq(&self, other: &Self) -> bool {
+        self.cache_key() == other.cache_key()
     }
+}
 
-    /// The background color against which the mask should be composited.
-    pub fn background_color(&self) -> Color {
-        self.0.background.clone()
+impl Eq for SoftMask<'_> {}
+
+impl CacheKey for SoftMask<'_> {
+    fn cache_key(&self) -> u128 {
+        hash128(self)
     }
+}
 
-    /// Return the transfer function that should be used for the mask.
-    pub fn transfer_function(&self) -> Option<&TransferFunction> {
-        self.0.transfer_function.as_ref()
+/// The type of a soft mask.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MaskType {
+    /// A luminosity mask.
+    Luminosity,
+    /// An alpha mask.
+    Alpha,
+}
+
+struct Repr<'a> {
+    dict_key: u128,
+    parent_resources_key: Option<u128>,
+    group: FormXObject<'a>,
+    mask_type: MaskType,
+    parent_resources: Resources<'a>,
+    root_transform: Affine,
+    bbox: kurbo::Rect,
+    interpreter_cache: InterpreterCache<'a>,
+    transfer_function: Option<TransferFunction>,
+    settings: InterpreterSettings,
+    background: Color,
+    xref: &'a XRef,
+    nesting_depth: u32,
+}
+
+impl Hash for Repr<'_> {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.dict_key.hash(state);
+        self.parent_resources_key.hash(state);
+        self.root_transform.cache_key().hash(state);
+        self.bbox.cache_key().hash(state);
     }
 }

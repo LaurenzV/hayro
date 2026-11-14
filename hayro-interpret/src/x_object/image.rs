@@ -24,19 +24,6 @@ pub(crate) struct ImageXObject<'a> {
     pub(crate) warning_sink: WarningSinkFn,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum ImageKind {
-    Image,
-    Mask,
-    StencilMask,
-}
-
-impl ImageKind {
-    fn is_mask(self) -> bool {
-        self != Self::Image
-    }
-}
-
 impl<'a> ImageXObject<'a> {
     pub(crate) fn new(
         stream: &Stream<'a>,
@@ -61,68 +48,6 @@ impl<'a> ImageXObject<'a> {
         cache: &Cache,
     ) -> Option<Self> {
         Self::new_inner(stream, |_| None, warning_sink, cache, ImageKind::Mask, None)
-    }
-
-    fn new_inner(
-        stream: &Stream<'a>,
-        resolve_cs: impl FnOnce(&Name<'_>) -> Option<ColorSpace>,
-        warning_sink: &WarningSinkFn,
-        cache: &Cache,
-        mut kind: ImageKind,
-        transfer_function: Option<ActiveTransferFunction>,
-    ) -> Option<Self> {
-        let dict = stream.dict();
-
-        let is_stencil_mask = dict
-            .get::<bool>(IM)
-            .or_else(|| dict.get::<bool>(IMAGE_MASK))
-            .unwrap_or(false);
-
-        if is_stencil_mask {
-            kind = ImageKind::StencilMask;
-        }
-
-        let image_cs = if kind.is_mask() {
-            Some(ColorSpace::device_gray())
-        } else {
-            let cs_obj = dict
-                .get::<Object<'_>>(CS)
-                .or_else(|| dict.get::<Object<'_>>(COLORSPACE));
-
-            cs_obj
-                .clone()
-                .and_then(|c| ColorSpace::new(c, cache))
-                // Against the spec, some producers name color spaces in image XObjects (#1311).
-                .or_else(|| {
-                    cs_obj
-                        .and_then(|c| c.into_name())
-                        .and_then(|n| resolve_cs(&n))
-                })
-        };
-
-        let interpolate = dict
-            .get::<bool>(I)
-            .or_else(|| dict.get::<bool>(INTERPOLATE))
-            .unwrap_or(false);
-
-        let width = dict.get::<u32>(W).or_else(|| dict.get::<u32>(WIDTH))?;
-        let height = dict.get::<u32>(H).or_else(|| dict.get::<u32>(HEIGHT))?;
-
-        if width == 0 || height == 0 {
-            return None;
-        }
-
-        Some(Self {
-            width,
-            cache: cache.clone(),
-            height,
-            color_space: image_cs,
-            warning_sink: warning_sink.clone(),
-            transfer_function,
-            interpolate,
-            stream: stream.clone(),
-            kind,
-        })
     }
 
     pub(crate) fn draw<'b>(&self, context: &mut Context<'b>, device: &mut impl Device<'b>) {
@@ -229,6 +154,68 @@ impl<'a> ImageXObject<'a> {
         &self.stream
     }
 
+    fn new_inner(
+        stream: &Stream<'a>,
+        resolve_cs: impl FnOnce(&Name<'_>) -> Option<ColorSpace>,
+        warning_sink: &WarningSinkFn,
+        cache: &Cache,
+        mut kind: ImageKind,
+        transfer_function: Option<ActiveTransferFunction>,
+    ) -> Option<Self> {
+        let dict = stream.dict();
+
+        let is_stencil_mask = dict
+            .get::<bool>(IM)
+            .or_else(|| dict.get::<bool>(IMAGE_MASK))
+            .unwrap_or(false);
+
+        if is_stencil_mask {
+            kind = ImageKind::StencilMask;
+        }
+
+        let image_cs = if kind.is_mask() {
+            Some(ColorSpace::device_gray())
+        } else {
+            let cs_obj = dict
+                .get::<Object<'_>>(CS)
+                .or_else(|| dict.get::<Object<'_>>(COLORSPACE));
+
+            cs_obj
+                .clone()
+                .and_then(|c| ColorSpace::new(c, cache))
+                // Against the spec, some producers name color spaces in image XObjects (#1311).
+                .or_else(|| {
+                    cs_obj
+                        .and_then(|c| c.into_name())
+                        .and_then(|n| resolve_cs(&n))
+                })
+        };
+
+        let interpolate = dict
+            .get::<bool>(I)
+            .or_else(|| dict.get::<bool>(INTERPOLATE))
+            .unwrap_or(false);
+
+        let width = dict.get::<u32>(W).or_else(|| dict.get::<u32>(WIDTH))?;
+        let height = dict.get::<u32>(H).or_else(|| dict.get::<u32>(HEIGHT))?;
+
+        if width == 0 || height == 0 {
+            return None;
+        }
+
+        Some(Self {
+            width,
+            cache: cache.clone(),
+            height,
+            color_space: image_cs,
+            warning_sink: warning_sink.clone(),
+            transfer_function,
+            interpolate,
+            stream: stream.clone(),
+            kind,
+        })
+    }
+
     fn has_mask(&self) -> bool {
         let dict = self.stream.dict();
 
@@ -239,5 +226,18 @@ impl<'a> ImageXObject<'a> {
 impl CacheKey for ImageXObject<'_> {
     fn cache_key(&self) -> u128 {
         self.stream.cache_key()
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ImageKind {
+    Image,
+    Mask,
+    StencilMask,
+}
+
+impl ImageKind {
+    fn is_mask(self) -> bool {
+        self != Self::Image
     }
 }
