@@ -104,14 +104,6 @@ impl<'a> BitReader<'a> {
     }
 }
 
-/// Get the mask for the given bit size.
-pub fn bit_mask(bit_size: u8) -> u32 {
-    match bit_size {
-        0 => 0,
-        1..=31 => (1_u32 << bit_size) - 1,
-        _ => u32::MAX,
-    }
-}
 /// A bit writer.
 #[derive(Debug)]
 pub struct BitWriter<'a> {
@@ -151,10 +143,6 @@ impl<'a> BitWriter<'a> {
         self.cur_pos
     }
 
-    fn bit_pos(&self) -> usize {
-        self.cur_pos % 8
-    }
-
     /// Write the given number into the buffer.
     #[inline]
     pub fn write(&mut self, val: u32) -> Option<()> {
@@ -184,6 +172,19 @@ impl<'a> BitWriter<'a> {
         self.cur_pos += bit_size;
 
         Some(())
+    }
+
+    fn bit_pos(&self) -> usize {
+        self.cur_pos % 8
+    }
+}
+
+/// Get the mask for the given bit size.
+pub fn bit_mask(bit_size: u8) -> u32 {
+    match bit_size {
+        0 => 0,
+        1..=31 => (1_u32 << bit_size) - 1,
+        _ => u32::MAX,
     }
 }
 

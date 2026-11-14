@@ -11,21 +11,6 @@ use core::hash::{Hash, Hasher};
 use core::ops::Deref;
 use smallvec::SmallVec;
 
-#[derive(Clone)]
-enum StringInner<'a> {
-    Borrowed(&'a [u8]),
-    Owned(SmallVec<[u8; 23]>),
-}
-
-impl AsRef<[u8]> for StringInner<'_> {
-    fn as_ref(&self) -> &[u8] {
-        match self {
-            Self::Borrowed(data) => data,
-            Self::Owned(data) => data,
-        }
-    }
-}
-
 /// A PDF string object.
 #[derive(Clone)]
 pub struct String<'a>(StringInner<'a>);
@@ -123,6 +108,21 @@ impl<'a> Readable<'a> for String<'a> {
         };
 
         Some(Self(final_data))
+    }
+}
+
+#[derive(Clone)]
+enum StringInner<'a> {
+    Borrowed(&'a [u8]),
+    Owned(SmallVec<[u8; 23]>),
+}
+
+impl AsRef<[u8]> for StringInner<'_> {
+    fn as_ref(&self) -> &[u8] {
+        match self {
+            Self::Borrowed(data) => data,
+            Self::Owned(data) => data,
+        }
     }
 }
 

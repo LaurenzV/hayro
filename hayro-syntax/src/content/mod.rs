@@ -18,61 +18,50 @@ use core::fmt::{Debug, Display, Formatter};
 use core::ops::Deref;
 use smallvec::SmallVec;
 
-// `scn` with 32 DeviceN components and a pattern name.
-const OPERANDS_THRESHOLD: usize = 33;
-const INLINE_COLOR_COMPONENTS: usize = 4;
-
-impl Debug for Operator<'_> {
-    fn fmt(&self, f: &mut Formatter<'_>) -> core::fmt::Result {
-        write!(f, "{}", self.0.as_str())
-    }
+/// A typed iterator over the instructions of a content stream.
+#[derive(Clone)]
+pub struct TypedIter<'a> {
+    untyped: UntypedIter<'a>,
 }
 
-impl Display for Operator<'_> {
-    fn fmt(&self, f: &mut Formatter<'_>) -> core::fmt::Result {
-        write!(f, "{}", self.0.as_str())
-    }
-}
-
-/// A content stream operator.
-#[derive(Clone, PartialEq)]
-pub struct Operator<'a>(Name<'a>);
-
-impl Deref for Operator<'_> {
-    type Target = [u8];
-
-    fn deref(&self) -> &Self::Target {
-        self.0.as_ref()
-    }
-}
-
-impl Skippable for Operator<'_> {
-    fn skip(r: &mut Reader<'_>, _: bool) -> Option<()> {
-        skip_name_like(r, false).map(|_| ())
-    }
-}
-
-impl<'a> Readable<'a> for Operator<'a> {
-    fn read(r: &mut Reader<'a>, _: &ReaderContext<'a>) -> Option<Self> {
-        let start = r.offset();
-        let mut escaped = false;
-        while let Some(b) = r.peek_byte().filter(|b| is_regular_character(*b)) {
-            escaped |= b == b'#';
-            r.forward();
+impl<'a> TypedIter<'a> {
+    /// Create a new typed iterator.
+    pub fn new(data: &'a [u8]) -> Self {
+        Self {
+            untyped: UntypedIter::new(data),
         }
+    }
 
-        let data = r.range(start..r.offset())?;
-        if data.is_empty() {
-            return None;
+    /// Return the next typed instruction.
+    #[allow(clippy::should_implement_trait)]
+    pub fn next(&mut self) -> Option<TypedInstruction<'_, 'a>> {
+        let op = self.untyped.next()?;
+        // TODO: Explore whether dispatching can be made more efficient.
+        match TypedInstruction::dispatch(&op) {
+            Some(op) => Some(op),
+            // Abort on invalid path operators to avoid drawing garbage, and skip other operators.
+            None => {
+                if [
+                    &b"m"[..],
+                    &b"l"[..],
+                    &b"c"[..],
+                    &b"v"[..],
+                    &b"y"[..],
+                    &b"h"[..],
+                    &b"re"[..],
+                ]
+                .contains(&op.operator.0.deref())
+                {
+                    None
+                } else {
+                    Some(TypedInstruction::Fallback(op.operator))
+                }
+            }
         }
+    }
 
-        let name = if escaped {
-            Name::new_escaped(data)?
-        } else {
-            Name::new_unescaped(data)
-        };
-
-        Some(Self(name))
+    pub(crate) fn from_untyped(untyped: UntypedIter<'a>) -> Self {
+        Self { untyped }
     }
 }
 
@@ -119,6 +108,182 @@ impl<'a> UntypedIter<'a> {
             operator: self.operator.as_ref().unwrap(),
         })
     }
+}
+
+/// An operator and its operands.
+#[derive(Debug)]
+pub struct Instruction<'b, 'a> {
+    /// The stack containing the operands.
+    pub operands: &'b Stack<'a>,
+    /// The operator.
+    pub operator: &'b Operator<'a>,
+}
+
+impl<'b, 'a> Instruction<'b, 'a> {
+    /// An iterator over the operands of the instruction.
+    pub fn operands(&self) -> OperandIterator<'b, 'a> {
+        OperandIterator::new(self.operands)
+    }
+}
+
+/// A content stream operator.
+#[derive(Clone, PartialEq)]
+pub struct Operator<'a>(Name<'a>);
+
+impl Debug for Operator<'_> {
+    fn fmt(&self, f: &mut Formatter<'_>) -> core::fmt::Result {
+        write!(f, "{}", self.0.as_str())
+    }
+}
+
+impl Display for Operator<'_> {
+    fn fmt(&self, f: &mut Formatter<'_>) -> core::fmt::Result {
+        write!(f, "{}", self.0.as_str())
+    }
+}
+
+impl Deref for Operator<'_> {
+    type Target = [u8];
+
+    fn deref(&self) -> &Self::Target {
+        self.0.as_ref()
+    }
+}
+
+impl Skippable for Operator<'_> {
+    fn skip(r: &mut Reader<'_>, _: bool) -> Option<()> {
+        skip_name_like(r, false).map(|_| ())
+    }
+}
+
+impl<'a> Readable<'a> for Operator<'a> {
+    fn read(r: &mut Reader<'a>, _: &ReaderContext<'a>) -> Option<Self> {
+        let start = r.offset();
+        let mut escaped = false;
+        while let Some(b) = r.peek_byte().filter(|b| is_regular_character(*b)) {
+            escaped |= b == b'#';
+            r.forward();
+        }
+
+        let data = r.range(start..r.offset())?;
+        if data.is_empty() {
+            return None;
+        }
+
+        let name = if escaped {
+            Name::new_escaped(data)?
+        } else {
+            Name::new_unescaped(data)
+        };
+
+        Some(Self(name))
+    }
+}
+
+// `scn` with 32 DeviceN components and a pattern name.
+const OPERANDS_THRESHOLD: usize = 33;
+const INLINE_COLOR_COMPONENTS: usize = 4;
+
+/// A stack holding the arguments of an operator.
+#[derive(Clone, PartialEq)]
+pub struct Stack<'a> {
+    // TODO: Explore using an object pool to avoid repeatedly
+    // allocating/deallocating objects.
+    data: Vec<Object<'a>>,
+}
+
+impl<'a> Stack<'a> {
+    /// Create a new, empty stack.
+    pub fn new() -> Self {
+        Self { data: Vec::new() }
+    }
+
+    fn push(&mut self, operand: Object<'a>) -> Option<()> {
+        if self.data.len() >= OPERANDS_THRESHOLD {
+            return None;
+        }
+
+        self.data.push(operand);
+        Some(())
+    }
+
+    fn clear(&mut self) {
+        self.data.clear();
+    }
+
+    fn len(&self) -> usize {
+        self.data.len()
+    }
+
+    fn as_slice(&self) -> &[Object<'a>] {
+        &self.data
+    }
+
+    fn get<'b, T>(&'b self, index: usize) -> Option<T>
+    where
+        T: Operand<'b, 'a>,
+    {
+        self.as_slice().get(index).and_then(T::from_object)
+    }
+
+    fn get_all<'b, T>(&'b self) -> Option<SmallVec<[T; INLINE_COLOR_COMPONENTS]>>
+    where
+        T: Operand<'b, 'a>,
+    {
+        let mut operands = SmallVec::new();
+
+        for op in self.as_slice() {
+            let converted = T::from_object(op)?;
+            operands.push(converted);
+        }
+
+        Some(operands)
+    }
+}
+
+impl<'a> Default for Stack<'a> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Debug for Stack<'_> {
+    fn fmt(&self, f: &mut Formatter<'_>) -> core::fmt::Result {
+        f.debug_list().entries(self.as_slice()).finish()
+    }
+}
+
+/// An iterator over the operands of an operator.
+pub struct OperandIterator<'b, 'a> {
+    stack: &'b Stack<'a>,
+    cur_index: usize,
+}
+
+impl<'b, 'a> OperandIterator<'b, 'a> {
+    fn new(stack: &'b Stack<'a>) -> Self {
+        Self {
+            stack,
+            cur_index: 0,
+        }
+    }
+}
+
+impl<'b, 'a> Iterator for OperandIterator<'b, 'a> {
+    type Item = &'b Object<'a>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        if let Some(item) = self.stack.as_slice().get(self.cur_index) {
+            self.cur_index += 1;
+
+            Some(item)
+        } else {
+            None
+        }
+    }
+}
+
+trait OperatorTrait<'b, 'a>: Sized {
+    fn from_stack(stack: &'b Stack<'a>) -> Option<Self>;
 }
 
 fn read_instruction<'a>(
@@ -357,138 +522,6 @@ fn follows_content(data: &[u8]) -> bool {
     true
 }
 
-/// A typed iterator over the instructions of a content stream.
-#[derive(Clone)]
-pub struct TypedIter<'a> {
-    untyped: UntypedIter<'a>,
-}
-
-impl<'a> TypedIter<'a> {
-    /// Create a new typed iterator.
-    pub fn new(data: &'a [u8]) -> Self {
-        Self {
-            untyped: UntypedIter::new(data),
-        }
-    }
-
-    pub(crate) fn from_untyped(untyped: UntypedIter<'a>) -> Self {
-        Self { untyped }
-    }
-
-    /// Return the next typed instruction.
-    #[allow(clippy::should_implement_trait)]
-    pub fn next(&mut self) -> Option<TypedInstruction<'_, 'a>> {
-        let op = self.untyped.next()?;
-        // TODO: Explore whether dispatching can be made more efficient.
-        match TypedInstruction::dispatch(&op) {
-            Some(op) => Some(op),
-            // Abort on invalid path operators to avoid drawing garbage, and skip other operators.
-            None => {
-                if [
-                    &b"m"[..],
-                    &b"l"[..],
-                    &b"c"[..],
-                    &b"v"[..],
-                    &b"y"[..],
-                    &b"h"[..],
-                    &b"re"[..],
-                ]
-                .contains(&op.operator.0.deref())
-                {
-                    None
-                } else {
-                    Some(TypedInstruction::Fallback(op.operator))
-                }
-            }
-        }
-    }
-}
-
-/// An operator and its operands.
-#[derive(Debug)]
-pub struct Instruction<'b, 'a> {
-    /// The stack containing the operands.
-    pub operands: &'b Stack<'a>,
-    /// The operator.
-    pub operator: &'b Operator<'a>,
-}
-
-impl<'b, 'a> Instruction<'b, 'a> {
-    /// An iterator over the operands of the instruction.
-    pub fn operands(&self) -> OperandIterator<'b, 'a> {
-        OperandIterator::new(self.operands)
-    }
-}
-
-/// A stack holding the arguments of an operator.
-#[derive(Clone, PartialEq)]
-pub struct Stack<'a> {
-    // TODO: Explore using an object pool to avoid repeatedly
-    // allocating/deallocating objects.
-    data: Vec<Object<'a>>,
-}
-
-impl<'a> Default for Stack<'a> {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl<'a> Stack<'a> {
-    /// Create a new, empty stack.
-    pub fn new() -> Self {
-        Self { data: Vec::new() }
-    }
-
-    fn push(&mut self, operand: Object<'a>) -> Option<()> {
-        if self.data.len() >= OPERANDS_THRESHOLD {
-            return None;
-        }
-
-        self.data.push(operand);
-        Some(())
-    }
-
-    fn clear(&mut self) {
-        self.data.clear();
-    }
-
-    fn len(&self) -> usize {
-        self.data.len()
-    }
-
-    fn as_slice(&self) -> &[Object<'a>] {
-        &self.data
-    }
-
-    fn get<'b, T>(&'b self, index: usize) -> Option<T>
-    where
-        T: Operand<'b, 'a>,
-    {
-        self.as_slice().get(index).and_then(T::from_object)
-    }
-
-    fn get_all<'b, T>(&'b self) -> Option<SmallVec<[T; INLINE_COLOR_COMPONENTS]>>
-    where
-        T: Operand<'b, 'a>,
-    {
-        let mut operands = SmallVec::new();
-
-        for op in self.as_slice() {
-            let converted = T::from_object(op)?;
-            operands.push(converted);
-        }
-
-        Some(operands)
-    }
-}
-
-impl Debug for Stack<'_> {
-    fn fmt(&self, f: &mut Formatter<'_>) -> core::fmt::Result {
-        f.debug_list().entries(self.as_slice()).finish()
-    }
-}
-
 trait Operand<'b, 'a>: Sized {
     fn from_object(object: &'b Object<'a>) -> Option<Self>;
 }
@@ -542,39 +575,6 @@ impl<'b, 'a> Operand<'b, 'a> for &'b Object<'a> {
     fn from_object(object: &'b Object<'a>) -> Option<Self> {
         Some(object)
     }
-}
-
-/// An iterator over the operands of an operator.
-pub struct OperandIterator<'b, 'a> {
-    stack: &'b Stack<'a>,
-    cur_index: usize,
-}
-
-impl<'b, 'a> OperandIterator<'b, 'a> {
-    fn new(stack: &'b Stack<'a>) -> Self {
-        Self {
-            stack,
-            cur_index: 0,
-        }
-    }
-}
-
-impl<'b, 'a> Iterator for OperandIterator<'b, 'a> {
-    type Item = &'b Object<'a>;
-
-    fn next(&mut self) -> Option<Self::Item> {
-        if let Some(item) = self.stack.as_slice().get(self.cur_index) {
-            self.cur_index += 1;
-
-            Some(item)
-        } else {
-            None
-        }
-    }
-}
-
-pub(crate) trait OperatorTrait<'b, 'a>: Sized {
-    fn from_stack(stack: &'b Stack<'a>) -> Option<Self>;
 }
 
 mod macros {
