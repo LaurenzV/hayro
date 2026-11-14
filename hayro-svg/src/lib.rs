@@ -43,25 +43,10 @@ pub use hayro_interpret::hayro_syntax;
 
 mod clip;
 mod glyph;
-pub(crate) mod image;
+mod image;
 mod mask;
-pub(crate) mod paint;
+mod paint;
 mod path;
-
-/// A cache used by the SVG converter.
-#[derive(Default)]
-pub struct RenderCache<'a> {
-    pub(crate) interpreter_cache: InterpreterCache<'a>,
-}
-
-impl<'a> RenderCache<'a> {
-    /// Create a new render cache.
-    pub fn new() -> Self {
-        Self {
-            interpreter_cache: InterpreterCache::new(),
-        }
-    }
-}
 
 /// Convert the given page into an SVG string.
 pub fn convert<'a>(
@@ -90,6 +75,21 @@ pub fn convert<'a>(
     device.finish()
 }
 
+/// A cache used by the SVG converter.
+#[derive(Default)]
+pub struct RenderCache<'a> {
+    pub(crate) interpreter_cache: InterpreterCache<'a>,
+}
+
+impl<'a> RenderCache<'a> {
+    /// Create a new render cache.
+    pub fn new() -> Self {
+        Self {
+            interpreter_cache: InterpreterCache::new(),
+        }
+    }
+}
+
 /// Settings to apply during SVG rendering.
 #[derive(Debug, Clone)]
 pub struct SvgRenderSettings {
@@ -106,7 +106,7 @@ impl Default for SvgRenderSettings {
     }
 }
 
-pub(crate) struct SvgRenderer<'a> {
+struct SvgRenderer<'a> {
     pub(crate) render_settings: SvgRenderSettings,
     pub(crate) xml: XmlWriter,
     pub(crate) outline_glyphs: Deduplicator<CachedOutlineGlyph>,
@@ -122,7 +122,70 @@ pub(crate) struct SvgRenderer<'a> {
 }
 
 impl<'a> SvgRenderer<'a> {
-    pub(crate) fn write_transform(&mut self, transform: Affine) {
+    // Defs are written in `finish`, so this first runs `f` on a throwaway writer to register them.
+    fn with_dummy(&mut self, f: impl FnOnce(&mut Self)) {
+        let mut old_xml = std::mem::replace(&mut self.xml, XmlWriter::new(Options::default()));
+        f(self);
+        std::mem::swap(&mut self.xml, &mut old_xml);
+    }
+
+    fn new(page: &'a Page<'a>, render_settings: SvgRenderSettings) -> Self {
+        Self {
+            render_settings,
+            xml: XmlWriter::new(Options::default()),
+            outline_glyphs: Deduplicator::new('g'),
+            type3_glyphs: Deduplicator::new('e'),
+            clip_paths: Deduplicator::new('c'),
+            masks: Deduplicator::new('m'),
+            shadings: Deduplicator::new('s'),
+            gradients: Deduplicator::new('n'),
+            shading_patterns: Deduplicator::new('v'),
+            tiling_patterns: Deduplicator::new('t'),
+            active_clips: Vec::new(),
+            dimensions: page.render_dimensions(),
+        }
+    }
+
+    fn write_header(&mut self, size: (f32, f32)) {
+        let bg_color = self.render_settings.bg_color;
+
+        self.xml.start_element("svg");
+        self.xml
+            .write_attribute_fmt("viewBox", format_args!("0 0 {} {}", size.0, size.1));
+        self.xml
+            .write_attribute_fmt("width", format_args!("{}", size.0));
+        self.xml
+            .write_attribute_fmt("height", format_args!("{}", size.1));
+        self.xml
+            .write_attribute("xmlns", "http://www.w3.org/2000/svg");
+        self.xml
+            .write_attribute("xmlns:xlink", "http://www.w3.org/1999/xlink");
+        if bg_color[3] > 0 {
+            self.xml.write_attribute(
+                "style",
+                &format!(
+                    "background-color: rgba({}, {}, {}, {});",
+                    bg_color[0], bg_color[1], bg_color[2], bg_color[3]
+                ),
+            );
+        }
+    }
+
+    fn finish(mut self) -> String {
+        self.write_glyph_defs();
+        self.write_mask_defs();
+        self.write_clip_path_defs();
+        self.write_shading_defs();
+        self.write_native_gradient_defs();
+        self.write_shading_pattern_defs();
+        self.write_tiling_pattern_defs();
+        self.xml.end_element();
+        self.xml.end_document()
+    }
+}
+
+impl<'a> SvgRenderer<'a> {
+    fn write_transform(&mut self, transform: Affine) {
         let c = transform.as_coeffs();
         let has_scale = !(c[0] as f32).is_nearly_equal(1.0) || !(c[3] as f32).is_nearly_equal(1.0);
         let has_skew = !(c[1] as f32).is_nearly_equal(0.0) || !(c[2] as f32).is_nearly_equal(0.0);
@@ -147,56 +210,7 @@ impl<'a> SvgRenderer<'a> {
         }
     }
 
-    fn push_transparency_group_inner(
-        &mut self,
-        opacity: f32,
-        mask: Option<MaskKind<'a>>,
-        blend_mode: BlendMode,
-    ) {
-        let mask_id = mask.map(|m| self.get_mask_id(m));
-
-        self.xml.start_element("g");
-
-        if let Some(mask_id) = mask_id {
-            self.xml
-                .write_attribute_fmt("mask", format_args!("url(#{mask_id})"));
-        }
-
-        if blend_mode != BlendMode::Normal {
-            let bm_name = match blend_mode {
-                BlendMode::Normal => "normal",
-                BlendMode::Multiply => "multiply",
-                BlendMode::Screen => "screen",
-                BlendMode::Overlay => "overlay",
-                BlendMode::Darken => "darken",
-                BlendMode::Lighten => "lighten",
-                BlendMode::ColorDodge => "color-dodge",
-                BlendMode::ColorBurn => "color-burn",
-                BlendMode::HardLight => "hard-light",
-                BlendMode::SoftLight => "soft-light",
-                BlendMode::Difference => "difference",
-                BlendMode::Exclusion => "exclusion",
-                BlendMode::Hue => "hue",
-                BlendMode::Saturation => "saturation",
-                BlendMode::Color => "color",
-                BlendMode::Luminosity => "luminosity",
-            };
-
-            self.xml
-                .write_attribute("style", &format!("mix-blend-mode:{}", bm_name));
-        }
-
-        if !opacity.is_nearly_equal(1.0) {
-            self.xml.write_attribute("opacity", &opacity.to_string());
-        }
-
-        if let Some(clip_id) = self.active_clips.last() {
-            self.xml
-                .write_attribute_fmt("clip-path", format_args!("url(#{clip_id})"));
-        }
-    }
-
-    pub(crate) fn write_stroke_properties(&mut self, stroke_props: &StrokeProps) {
+    fn write_stroke_properties(&mut self, stroke_props: &StrokeProps) {
         if !stroke_props.line_width.is_nearly_equal(1.0) {
             self.xml
                 .write_attribute("stroke-width", &stroke_props.line_width);
@@ -254,6 +268,55 @@ impl<'a> SvgRenderer<'a> {
 
         if push_group {
             self.pop_transparency_group();
+        }
+    }
+
+    fn push_transparency_group_inner(
+        &mut self,
+        opacity: f32,
+        mask: Option<MaskKind<'a>>,
+        blend_mode: BlendMode,
+    ) {
+        let mask_id = mask.map(|m| self.get_mask_id(m));
+
+        self.xml.start_element("g");
+
+        if let Some(mask_id) = mask_id {
+            self.xml
+                .write_attribute_fmt("mask", format_args!("url(#{mask_id})"));
+        }
+
+        if blend_mode != BlendMode::Normal {
+            let bm_name = match blend_mode {
+                BlendMode::Normal => "normal",
+                BlendMode::Multiply => "multiply",
+                BlendMode::Screen => "screen",
+                BlendMode::Overlay => "overlay",
+                BlendMode::Darken => "darken",
+                BlendMode::Lighten => "lighten",
+                BlendMode::ColorDodge => "color-dodge",
+                BlendMode::ColorBurn => "color-burn",
+                BlendMode::HardLight => "hard-light",
+                BlendMode::SoftLight => "soft-light",
+                BlendMode::Difference => "difference",
+                BlendMode::Exclusion => "exclusion",
+                BlendMode::Hue => "hue",
+                BlendMode::Saturation => "saturation",
+                BlendMode::Color => "color",
+                BlendMode::Luminosity => "luminosity",
+            };
+
+            self.xml
+                .write_attribute("style", &format!("mix-blend-mode:{}", bm_name));
+        }
+
+        if !opacity.is_nearly_equal(1.0) {
+            self.xml.write_attribute("opacity", &opacity.to_string());
+        }
+
+        if let Some(clip_id) = self.active_clips.last() {
+            self.xml
+                .write_attribute_fmt("clip-path", format_args!("url(#{clip_id})"));
         }
     }
 }
@@ -361,105 +424,19 @@ impl<'a> Device<'a> for SvgRenderer<'a> {
     }
 }
 
-impl<'a> SvgRenderer<'a> {
-    pub(crate) fn new(page: &'a Page<'a>, render_settings: SvgRenderSettings) -> Self {
-        Self {
-            render_settings,
-            xml: XmlWriter::new(Options::default()),
-            outline_glyphs: Deduplicator::new('g'),
-            type3_glyphs: Deduplicator::new('e'),
-            clip_paths: Deduplicator::new('c'),
-            masks: Deduplicator::new('m'),
-            shadings: Deduplicator::new('s'),
-            gradients: Deduplicator::new('n'),
-            shading_patterns: Deduplicator::new('v'),
-            tiling_patterns: Deduplicator::new('t'),
-            active_clips: Vec::new(),
-            dimensions: page.render_dimensions(),
-        }
-    }
-
-    pub(crate) fn write_header(&mut self, size: (f32, f32)) {
-        let bg_color = self.render_settings.bg_color;
-
-        self.xml.start_element("svg");
-        self.xml
-            .write_attribute_fmt("viewBox", format_args!("0 0 {} {}", size.0, size.1));
-        self.xml
-            .write_attribute_fmt("width", format_args!("{}", size.0));
-        self.xml
-            .write_attribute_fmt("height", format_args!("{}", size.1));
-        self.xml
-            .write_attribute("xmlns", "http://www.w3.org/2000/svg");
-        self.xml
-            .write_attribute("xmlns:xlink", "http://www.w3.org/1999/xlink");
-        if bg_color[3] > 0 {
-            self.xml.write_attribute(
-                "style",
-                &format!(
-                    "background-color: rgba({}, {}, {}, {});",
-                    bg_color[0], bg_color[1], bg_color[2], bg_color[3]
-                ),
-            );
-        }
-    }
-
-    // Defs are written in `finish`, so this first runs `f` on a throwaway writer to register them.
-    pub(crate) fn with_dummy(&mut self, f: impl FnOnce(&mut Self)) {
-        let mut old_xml = std::mem::replace(&mut self.xml, XmlWriter::new(Options::default()));
-        f(self);
-        std::mem::swap(&mut self.xml, &mut old_xml);
-    }
-
-    pub(crate) fn finish(mut self) -> String {
-        self.write_glyph_defs();
-        self.write_mask_defs();
-        self.write_clip_path_defs();
-        self.write_shading_defs();
-        self.write_native_gradient_defs();
-        self.write_shading_pattern_defs();
-        self.write_tiling_pattern_defs();
-        self.xml.end_element();
-        self.xml.end_document()
-    }
-}
-
-pub(crate) fn convert_transform(transform: &Affine) -> String {
-    transform
-        .as_coeffs()
-        .iter()
-        .map(|c| (*c as f32).to_string())
-        .collect::<Vec<String>>()
-        .join(" ")
-}
-
 #[derive(Debug, Clone)]
-pub(crate) struct Deduplicator<T> {
+struct Deduplicator<T> {
     kind: char,
     vec: Vec<T>,
     present: FxHashMap<u128, Id>,
 }
 
-impl<T> Default for Deduplicator<T> {
-    fn default() -> Self {
-        Self::new('-')
-    }
-}
-
 impl<T> Deduplicator<T> {
-    fn new(kind: char) -> Self {
-        Self {
-            kind,
-            vec: Vec::new(),
-            present: FxHashMap::default(),
-        }
-    }
-
-    pub(crate) fn contains(&self, hash: u128) -> bool {
+    fn contains(&self, hash: u128) -> bool {
         self.present.contains_key(&hash)
     }
 
-    pub(crate) fn insert_with<F>(&mut self, hash: u128, f: F) -> Id
+    fn insert_with<F>(&mut self, hash: u128, f: F) -> Id
     where
         F: FnOnce() -> T,
     {
@@ -470,26 +447,40 @@ impl<T> Deduplicator<T> {
         })
     }
 
-    pub(crate) fn insert(&mut self, value: T) -> Id {
+    fn insert(&mut self, value: T) -> Id {
         let index = self.vec.len();
         self.vec.push(value);
         Id(self.kind, index as u64)
     }
 
-    pub(crate) fn iter(&self) -> impl Iterator<Item = (Id, &T)> {
+    fn iter(&self) -> impl Iterator<Item = (Id, &T)> {
         self.vec
             .iter()
             .enumerate()
             .map(|(i, v)| (Id(self.kind, i as u64), v))
     }
 
-    pub(crate) fn is_empty(&self) -> bool {
+    fn is_empty(&self) -> bool {
         self.vec.is_empty()
+    }
+
+    fn new(kind: char) -> Self {
+        Self {
+            kind,
+            vec: Vec::new(),
+            present: FxHashMap::default(),
+        }
+    }
+}
+
+impl<T> Default for Deduplicator<T> {
+    fn default() -> Self {
+        Self::new('-')
     }
 }
 
 #[derive(Debug, Copy, Clone, Eq, PartialEq, Ord, PartialOrd, Hash)]
-pub(crate) struct Id(char, u64);
+struct Id(char, u64);
 
 impl Display for Id {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
@@ -497,7 +488,16 @@ impl Display for Id {
     }
 }
 
-pub(crate) fn hash128<T: Hash + ?Sized>(value: &T) -> u128 {
+fn convert_transform(transform: &Affine) -> String {
+    transform
+        .as_coeffs()
+        .iter()
+        .map(|c| (*c as f32).to_string())
+        .collect::<Vec<String>>()
+        .join(" ")
+}
+
+fn hash128<T: Hash + ?Sized>(value: &T) -> u128 {
     let mut state = SipHasher13::new();
     value.hash(&mut state);
     state.finish128().as_u128()

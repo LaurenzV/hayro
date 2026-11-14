@@ -5,19 +5,6 @@ use hayro_interpret::font::{Glyph, GlyphRun, Type3Glyph};
 use hayro_interpret::{CacheKey, DrawMode, DrawProps, Paint};
 use kurbo::{Affine, BezPath, Shape};
 
-pub(crate) struct CachedOutlineGlyph {
-    path: BezPath,
-}
-
-#[derive(Clone)]
-pub(crate) struct CachedType3Glyph<'a> {
-    // TODO: Use Arc instead?
-    glyph: Box<Type3Glyph<'a>>,
-    transform: Affine,
-    glyph_transform: Affine,
-    paint: Paint<'a>,
-}
-
 impl<'a> SvgRenderer<'a> {
     pub(crate) fn draw_glyph_run(
         &mut self,
@@ -27,6 +14,39 @@ impl<'a> SvgRenderer<'a> {
     ) {
         for glyph in glyph_run.glyphs() {
             self.draw_glyph(glyph, glyph.transform(), props.clone(), mode);
+        }
+    }
+
+    pub(crate) fn write_glyph_defs(&mut self) {
+        if !self.outline_glyphs.is_empty() {
+            self.xml.start_element("defs");
+            self.xml.write_attribute("id", "outline-glyph");
+
+            for (id, glyph) in self.outline_glyphs.iter() {
+                self.xml.start_element("path");
+                self.xml.write_attribute("id", &id);
+                self.xml.write_attribute("d", &glyph.path.to_svg_f32());
+                self.xml.end_element();
+            }
+
+            self.xml.end_element();
+        }
+
+        if !self.type3_glyphs.is_empty() {
+            self.xml.start_element("defs");
+            self.xml.write_attribute("id", "type3-glyph");
+            let type3_glyphs = self.type3_glyphs.clone();
+
+            for (id, glyph) in type3_glyphs.iter() {
+                self.xml.start_element("g");
+                self.xml.write_attribute("id", &id);
+                glyph
+                    .glyph
+                    .interpret(self, glyph.transform, glyph.glyph_transform, &glyph.paint);
+                self.xml.end_element();
+            }
+
+            self.xml.end_element();
         }
     }
 
@@ -135,37 +155,17 @@ impl<'a> SvgRenderer<'a> {
             }
         }
     }
+}
 
-    pub(crate) fn write_glyph_defs(&mut self) {
-        if !self.outline_glyphs.is_empty() {
-            self.xml.start_element("defs");
-            self.xml.write_attribute("id", "outline-glyph");
+pub(crate) struct CachedOutlineGlyph {
+    path: BezPath,
+}
 
-            for (id, glyph) in self.outline_glyphs.iter() {
-                self.xml.start_element("path");
-                self.xml.write_attribute("id", &id);
-                self.xml.write_attribute("d", &glyph.path.to_svg_f32());
-                self.xml.end_element();
-            }
-
-            self.xml.end_element();
-        }
-
-        if !self.type3_glyphs.is_empty() {
-            self.xml.start_element("defs");
-            self.xml.write_attribute("id", "type3-glyph");
-            let type3_glyphs = self.type3_glyphs.clone();
-
-            for (id, glyph) in type3_glyphs.iter() {
-                self.xml.start_element("g");
-                self.xml.write_attribute("id", &id);
-                glyph
-                    .glyph
-                    .interpret(self, glyph.transform, glyph.glyph_transform, &glyph.paint);
-                self.xml.end_element();
-            }
-
-            self.xml.end_element();
-        }
-    }
+#[derive(Clone)]
+pub(crate) struct CachedType3Glyph<'a> {
+    // TODO: Use Arc instead?
+    glyph: Box<Type3Glyph<'a>>,
+    transform: Affine,
+    glyph_transform: Affine,
+    paint: Paint<'a>,
 }
