@@ -468,6 +468,8 @@ mod inner {
         }
     }
 
+    const THREE_WAY: [[[u8; 16]; 3]; 3] = three_way_indices();
+
     #[inline(always)]
     pub(super) fn round_and_interleave<S: Simd, const N: usize>(
         simd: S,
@@ -543,8 +545,6 @@ mod inner {
         // which it scalarizes on wasm.
         simd.saturating_narrow_u16x8(convert(0), convert(8))
     }
-
-    const THREE_WAY: [[[u8; 16]; 3]; 3] = three_way_indices();
 
     const fn three_way_indices() -> [[[u8; 16]; 3]; 3] {
         let mut indices = [[[0x80; 16]; 3]; 3];
@@ -798,6 +798,55 @@ mod inner {
     pub(crate) use simd_dispatch as dispatch;
 }
 
+#[derive(Debug, Clone)]
+pub(crate) struct SimdBuffer<const N: usize> {
+    data: Vec<f32>,
+    original_len: usize,
+}
+
+impl<const N: usize> SimdBuffer<N> {
+    pub(crate) fn new(mut data: Vec<f32>) -> Self {
+        let original_len = data.len();
+        let padded_len = Self::padded_len(original_len);
+        if padded_len > original_len {
+            data.resize(padded_len, 0.0);
+        }
+        Self { data, original_len }
+    }
+
+    pub(crate) fn zeros(original_len: usize) -> Self {
+        let padded_len = Self::padded_len(original_len);
+        let data = vec![0.0; padded_len];
+        Self { data, original_len }
+    }
+
+    pub(crate) fn truncated(&self) -> &[f32] {
+        &self.data[..self.original_len]
+    }
+
+    fn padded_len(original_len: usize) -> usize {
+        let remainder = original_len % N;
+        let padding = N - remainder;
+        original_len + padding
+    }
+}
+
+impl<const N: usize> core::ops::Deref for SimdBuffer<N> {
+    type Target = [f32];
+
+    #[inline]
+    fn deref(&self) -> &Self::Target {
+        &self.data
+    }
+}
+
+impl<const N: usize> core::ops::DerefMut for SimdBuffer<N> {
+    #[inline]
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.data
+    }
+}
+
 #[inline(always)]
 pub(crate) fn interleave_to_u8<S: Simd, const N: usize>(
     simd: S,
@@ -922,7 +971,7 @@ pub(crate) fn pow2i(exp: i32) -> f32 {
 
 #[inline(always)]
 #[cfg_attr(any(feature = "simd", feature = "jxl-simd"), allow(dead_code))]
-pub(crate) fn min_f32(a: f32, b: f32) -> f32 {
+fn min_f32(a: f32, b: f32) -> f32 {
     #[cfg(feature = "std")]
     {
         a.min(b)
@@ -935,7 +984,7 @@ pub(crate) fn min_f32(a: f32, b: f32) -> f32 {
 
 #[inline(always)]
 #[cfg_attr(any(feature = "simd", feature = "jxl-simd"), allow(dead_code))]
-pub(crate) fn max_f32(a: f32, b: f32) -> f32 {
+fn max_f32(a: f32, b: f32) -> f32 {
     #[cfg(feature = "std")]
     {
         a.max(b)
@@ -947,55 +996,6 @@ pub(crate) fn max_f32(a: f32, b: f32) -> f32 {
 }
 
 pub(crate) use inner::*;
-
-#[derive(Debug, Clone)]
-pub(crate) struct SimdBuffer<const N: usize> {
-    data: Vec<f32>,
-    original_len: usize,
-}
-
-impl<const N: usize> SimdBuffer<N> {
-    pub(crate) fn new(mut data: Vec<f32>) -> Self {
-        let original_len = data.len();
-        let padded_len = Self::padded_len(original_len);
-        if padded_len > original_len {
-            data.resize(padded_len, 0.0);
-        }
-        Self { data, original_len }
-    }
-
-    pub(crate) fn zeros(original_len: usize) -> Self {
-        let padded_len = Self::padded_len(original_len);
-        let data = vec![0.0; padded_len];
-        Self { data, original_len }
-    }
-
-    pub(crate) fn truncated(&self) -> &[f32] {
-        &self.data[..self.original_len]
-    }
-
-    fn padded_len(original_len: usize) -> usize {
-        let remainder = original_len % N;
-        let padding = N - remainder;
-        original_len + padding
-    }
-}
-
-impl<const N: usize> core::ops::Deref for SimdBuffer<N> {
-    type Target = [f32];
-
-    #[inline]
-    fn deref(&self) -> &Self::Target {
-        &self.data
-    }
-}
-
-impl<const N: usize> core::ops::DerefMut for SimdBuffer<N> {
-    #[inline]
-    fn deref_mut(&mut self) -> &mut Self::Target {
-        &mut self.data
-    }
-}
 
 #[cfg(test)]
 mod tests {

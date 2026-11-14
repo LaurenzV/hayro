@@ -1,3 +1,69 @@
+macro_rules! qe {
+    ($($qe:expr, $nmps:expr, $nlps:expr, $switch:expr),+ $(,)?) => {
+        [
+            $(
+                QeData {
+                    qe: $qe,
+                    nmps: $nmps,
+                    nlps: $nlps,
+                    switch: $switch,
+                }
+            ),+
+        ]
+    };
+}
+
+#[rustfmt::skip]
+static QE_TABLE: [QeData; 47] = qe!(
+    0x5601, 1, 1, true,
+    0x3401, 2, 6, false,
+    0x1801, 3, 9, false,
+    0x0AC1, 4, 12, false,
+    0x0521, 5, 29, false,
+    0x0221, 38, 33, false,
+    0x5601, 7, 6, true,
+    0x5401, 8, 14, false,
+    0x4801, 9, 14, false,
+    0x3801, 10, 14, false,
+    0x3001, 11, 17, false,
+    0x2401, 12, 18, false,
+    0x1C01, 13, 20, false,
+    0x1601, 29, 21, false,
+    0x5601, 15, 14, true,
+    0x5401, 16, 14, false,
+    0x5101, 17, 15, false,
+    0x4801, 18, 16, false,
+    0x3801, 19, 17, false,
+    0x3401, 20, 18, false,
+    0x3001, 21, 19, false,
+    0x2801, 22, 19, false,
+    0x2401, 23, 20, false,
+    0x2201, 24, 21, false,
+    0x1C01, 25, 22, false,
+    0x1801, 26, 23, false,
+    0x1601, 27, 24, false,
+    0x1401, 28, 25, false,
+    0x1201, 29, 26, false,
+    0x1101, 30, 27, false,
+    0x0AC1, 31, 28, false,
+    0x09C1, 32, 29, false,
+    0x08A1, 33, 30, false,
+    0x0521, 34, 31, false,
+    0x0441, 35, 32, false,
+    0x02A1, 36, 33, false,
+    0x0221, 37, 34, false,
+    0x0141, 38, 35, false,
+    0x0111, 39, 36, false,
+    0x0085, 40, 37, false,
+    0x0049, 41, 38, false,
+    0x0025, 42, 39, false,
+    0x0015, 43, 40, false,
+    0x0009, 44, 41, false,
+    0x0005, 45, 42, false,
+    0x0001, 45, 43, false,
+    0x5601, 46, 46, false,
+);
+
 // INITDEC, BYTEIN and DECODE follow the T.88 Annex G variant.
 pub(crate) struct ArithmeticDecoder<'a> {
     data: &'a [u8],
@@ -25,6 +91,37 @@ impl<'a> ArithmeticDecoder<'a> {
     #[inline(always)]
     pub(crate) fn read_bit(&mut self, context: &mut ArithmeticDecoderContext) -> u32 {
         self.decode(context)
+    }
+
+    #[inline(always)]
+    fn decode(&mut self, context: &mut ArithmeticDecoderContext) -> u32 {
+        let qe_entry = &QE_TABLE[context.index() as usize];
+
+        self.a -= qe_entry.qe;
+
+        if (self.c >> 16) < self.a && self.a & 0x8000 != 0 {
+            return context.mps();
+        }
+
+        let is_lps = ((self.c >> 16) >= self.a) as u32;
+
+        let lps_mask = is_lps.wrapping_neg();
+        self.c -= (self.a << 16) & lps_mask;
+
+        let cond = (self.a < qe_entry.qe) as u32;
+
+        self.a = (self.a & !lps_mask) | (qe_entry.qe & lps_mask);
+
+        let d = context.mps() ^ cond ^ is_lps;
+
+        context.xor_mps((cond ^ is_lps) & (qe_entry.switch as u32));
+
+        let pick_nlps = ((cond ^ is_lps) as u8).wrapping_neg();
+        context.set_index(qe_entry.nmps ^ ((qe_entry.nmps ^ qe_entry.nlps) & pick_nlps));
+
+        self.renormalize();
+
+        d
     }
 
     fn initialize(&mut self) {
@@ -106,37 +203,6 @@ impl<'a> ArithmeticDecoder<'a> {
     }
 
     #[inline(always)]
-    pub(crate) fn decode(&mut self, context: &mut ArithmeticDecoderContext) -> u32 {
-        let qe_entry = &QE_TABLE[context.index() as usize];
-
-        self.a -= qe_entry.qe;
-
-        if (self.c >> 16) < self.a && self.a & 0x8000 != 0 {
-            return context.mps();
-        }
-
-        let is_lps = ((self.c >> 16) >= self.a) as u32;
-
-        let lps_mask = is_lps.wrapping_neg();
-        self.c -= (self.a << 16) & lps_mask;
-
-        let cond = (self.a < qe_entry.qe) as u32;
-
-        self.a = (self.a & !lps_mask) | (qe_entry.qe & lps_mask);
-
-        let d = context.mps() ^ cond ^ is_lps;
-
-        context.xor_mps((cond ^ is_lps) & (qe_entry.switch as u32));
-
-        let pick_nlps = ((cond ^ is_lps) as u8).wrapping_neg();
-        context.set_index(qe_entry.nmps ^ ((qe_entry.nmps ^ qe_entry.nlps) & pick_nlps));
-
-        self.renormalize();
-
-        d
-    }
-
-    #[inline(always)]
     fn current_byte(&self) -> u8 {
         self.data
             .get(self.base_pointer as usize)
@@ -158,12 +224,22 @@ pub(crate) struct ArithmeticDecoderContext(u8);
 
 impl ArithmeticDecoderContext {
     #[inline(always)]
-    pub(crate) fn index(self) -> u32 {
+    pub(crate) fn reset(&mut self) {
+        self.0 = 0;
+    }
+
+    #[inline(always)]
+    pub(crate) fn reset_with_index(&mut self, index: u8) {
+        self.0 = index;
+    }
+
+    #[inline(always)]
+    fn index(self) -> u32 {
         (self.0 & 0x7F) as u32
     }
 
     #[inline(always)]
-    pub(crate) fn mps(self) -> u32 {
+    fn mps(self) -> u32 {
         (self.0 >> 7) as u32
     }
 
@@ -176,16 +252,6 @@ impl ArithmeticDecoderContext {
     fn xor_mps(&mut self, val: u32) {
         self.0 ^= ((val & 1) << 7) as u8;
     }
-
-    #[inline(always)]
-    pub(crate) fn reset(&mut self) {
-        self.0 = 0;
-    }
-
-    #[inline(always)]
-    pub(crate) fn reset_with_index(&mut self, index: u8) {
-        self.0 = index;
-    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -195,69 +261,3 @@ struct QeData {
     nlps: u8,
     switch: bool,
 }
-
-macro_rules! qe {
-    ($($qe:expr, $nmps:expr, $nlps:expr, $switch:expr),+ $(,)?) => {
-        [
-            $(
-                QeData {
-                    qe: $qe,
-                    nmps: $nmps,
-                    nlps: $nlps,
-                    switch: $switch,
-                }
-            ),+
-        ]
-    };
-}
-
-#[rustfmt::skip]
-static QE_TABLE: [QeData; 47] = qe!(
-    0x5601, 1, 1, true,
-    0x3401, 2, 6, false,
-    0x1801, 3, 9, false,
-    0x0AC1, 4, 12, false,
-    0x0521, 5, 29, false,
-    0x0221, 38, 33, false,
-    0x5601, 7, 6, true,
-    0x5401, 8, 14, false,
-    0x4801, 9, 14, false,
-    0x3801, 10, 14, false,
-    0x3001, 11, 17, false,
-    0x2401, 12, 18, false,
-    0x1C01, 13, 20, false,
-    0x1601, 29, 21, false,
-    0x5601, 15, 14, true,
-    0x5401, 16, 14, false,
-    0x5101, 17, 15, false,
-    0x4801, 18, 16, false,
-    0x3801, 19, 17, false,
-    0x3401, 20, 18, false,
-    0x3001, 21, 19, false,
-    0x2801, 22, 19, false,
-    0x2401, 23, 20, false,
-    0x2201, 24, 21, false,
-    0x1C01, 25, 22, false,
-    0x1801, 26, 23, false,
-    0x1601, 27, 24, false,
-    0x1401, 28, 25, false,
-    0x1201, 29, 26, false,
-    0x1101, 30, 27, false,
-    0x0AC1, 31, 28, false,
-    0x09C1, 32, 29, false,
-    0x08A1, 33, 30, false,
-    0x0521, 34, 31, false,
-    0x0441, 35, 32, false,
-    0x02A1, 36, 33, false,
-    0x0221, 37, 34, false,
-    0x0141, 38, 35, false,
-    0x0111, 39, 36, false,
-    0x0085, 40, 37, false,
-    0x0049, 41, 38, false,
-    0x0025, 42, 39, false,
-    0x0015, 43, 40, false,
-    0x0009, 44, 41, false,
-    0x0005, 45, 42, false,
-    0x0001, 45, 43, false,
-    0x5601, 46, 46, false,
-);

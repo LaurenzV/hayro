@@ -10,24 +10,6 @@ use crate::error::Result;
 use crate::j2c::Header;
 use crate::math::{self, F32Vec, Level, Simd, dispatch};
 
-pub(crate) struct IDWTOutput {
-    pub(crate) coefficients: Vec<f32>,
-    pub(crate) rect: IntRect,
-}
-
-impl Default for IDWTOutput {
-    fn default() -> Self {
-        Self {
-            coefficients: vec![],
-            rect: IntRect::from_ltrb(0, 0, u32::MAX, u32::MAX),
-        }
-    }
-}
-
-struct IDWTTempOutput {
-    rect: IntRect,
-}
-
 pub(crate) fn apply(
     storage: &DecompositionStorage<'_>,
     tile_ctx: &mut TileDecodeContext,
@@ -137,6 +119,24 @@ pub(crate) fn apply(
     output.rect = temp_output.rect;
 
     Ok(())
+}
+
+pub(crate) struct IDWTOutput {
+    pub(crate) coefficients: Vec<f32>,
+    pub(crate) rect: IntRect,
+}
+
+impl Default for IDWTOutput {
+    fn default() -> Self {
+        Self {
+            coefficients: vec![],
+            rect: IntRect::from_ltrb(0, 0, u32::MAX, u32::MAX),
+        }
+    }
+}
+
+struct IDWTTempOutput {
+    rect: IntRect,
 }
 
 struct IDWTInput<'a> {

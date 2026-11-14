@@ -23,11 +23,6 @@ pub(crate) use codestream::Header;
 pub use decode::DecoderContext;
 pub(crate) use decode::decode;
 
-pub(crate) struct ParsedCodestream<'a> {
-    pub(crate) header: Header,
-    pub(crate) data: &'a [u8],
-}
-
 /// Decoded data for one JPEG2000 component.
 #[derive(Debug, Clone)]
 pub struct ComponentData {
@@ -162,4 +157,9 @@ pub(crate) fn parse_raw<'a>(
         header,
         data: code_stream_data,
     })
+}
+
+pub(crate) struct ParsedCodestream<'a> {
+    pub(crate) header: Header,
+    pub(crate) data: &'a [u8],
 }
