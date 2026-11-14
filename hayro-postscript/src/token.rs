@@ -69,12 +69,6 @@ pub(crate) fn read<'a>(r: &mut Reader<'a>) -> Result<Token<'a>> {
     }
 }
 
-fn read_delimiter_name<'a>(r: &mut Reader<'a>, len: usize) -> Result<Token<'a>> {
-    r.read_bytes(len)
-        .map(|s| Token::Name(Name::new(s, false)))
-        .ok_or(Error::SyntaxError)
-}
-
 pub(crate) fn at_end(r: &mut Reader<'_>) -> bool {
     skip_whitespace_and_comments(r);
     r.peek_byte().is_none()
@@ -93,6 +87,12 @@ pub(crate) fn skip_whitespace_and_comments(r: &mut Reader<'_>) {
             _ => return,
         }
     }
+}
+
+fn read_delimiter_name<'a>(r: &mut Reader<'a>, len: usize) -> Result<Token<'a>> {
+    r.read_bytes(len)
+        .map(|s| Token::Name(Name::new(s, false)))
+        .ok_or(Error::SyntaxError)
 }
 
 #[cfg(test)]

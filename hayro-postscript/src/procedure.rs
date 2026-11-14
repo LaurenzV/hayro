@@ -10,13 +10,13 @@ pub struct Procedure<'a> {
 }
 
 impl<'a> Procedure<'a> {
-    pub(crate) fn new(data: &'a [u8]) -> Self {
-        Self { data }
-    }
-
     /// Return a [`Scanner`](crate::Scanner) over the tokens of this procedure.
     pub fn tokens(&self) -> crate::Scanner<'a> {
         crate::Scanner::new(self.data)
+    }
+
+    pub(crate) fn new(data: &'a [u8]) -> Self {
+        Self { data }
     }
 }
 
