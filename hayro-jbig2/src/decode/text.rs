@@ -103,27 +103,6 @@ pub(crate) fn decode_into(
     Ok(())
 }
 
-#[derive(Clone, Copy)]
-pub(crate) struct SymbolBitmaps<'a> {
-    first: &'a [&'a Arc<Bitmap>],
-    second: &'a [Arc<Bitmap>],
-}
-
-impl<'a> SymbolBitmaps<'a> {
-    pub(crate) fn new(first: &'a [&'a Arc<Bitmap>], second: &'a [Arc<Bitmap>]) -> Self {
-        Self { first, second }
-    }
-
-    fn get(self, index: usize) -> Option<&'a Bitmap> {
-        let bitmap = match self.first.get(index) {
-            Some(bitmap) => bitmap,
-            None => self.second.get(index - self.first.len())?,
-        };
-
-        Some(bitmap)
-    }
-}
-
 pub(crate) fn decode_with(
     mut ctx: DecodeContext<'_, '_>,
     symbols: SymbolBitmaps<'_>,
@@ -290,6 +269,27 @@ pub(crate) fn decode_with(
     }
 
     Ok(())
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct SymbolBitmaps<'a> {
+    first: &'a [&'a Arc<Bitmap>],
+    second: &'a [Arc<Bitmap>],
+}
+
+impl<'a> SymbolBitmaps<'a> {
+    pub(crate) fn new(first: &'a [&'a Arc<Bitmap>], second: &'a [Arc<Bitmap>]) -> Self {
+        Self { first, second }
+    }
+
+    fn get(self, index: usize) -> Option<&'a Bitmap> {
+        let bitmap = match self.first.get(index) {
+            Some(bitmap) => bitmap,
+            None => self.second.get(index - self.first.len())?,
+        };
+
+        Some(bitmap)
+    }
 }
 
 pub(crate) struct TextRegionContexts {
@@ -585,9 +585,120 @@ impl<'a, 'b> DecodeContext<'a, 'b> {
     }
 }
 
-enum SymbolBitmap {
-    Reference(usize),
-    Owned(Bitmap),
+pub(crate) struct TextRegionHuffmanTables<'a> {
+    first_s: &'a HuffmanTable,
+    delta_s: &'a HuffmanTable,
+    delta_t: &'a HuffmanTable,
+    refinement_width: &'a HuffmanTable,
+    refinement_height: &'a HuffmanTable,
+    refinement_x: &'a HuffmanTable,
+    refinement_y: &'a HuffmanTable,
+    refinement_size: &'a HuffmanTable,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct TextRegionHeader<'a> {
+    pub(crate) region_info: RegionSegmentInfo,
+    pub(crate) flags: TextRegionFlags,
+    pub(crate) huffman_flags: Option<TextRegionHuffmanFlags>,
+    pub(crate) refinement_at_pixels: Vec<AdaptiveTemplatePixel>,
+    pub(crate) num_instances: u32,
+    pub(crate) symbol_id_table: Option<HuffmanTable>,
+    pub(crate) data: &'a [u8],
+    pub(crate) strict: bool,
+}
+
+impl TextRegionHeader<'_> {
+    fn strip_size(&self) -> u32 {
+        1_u32 << self.flags.log_strip_size
+    }
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct TextRegionFlags {
+    pub(crate) use_huffman: bool,
+    pub(crate) use_refinement: bool,
+    pub(crate) log_strip_size: u8,
+    pub(crate) reference_corner: ReferenceCorner,
+    pub(crate) transposed: bool,
+    pub(crate) combination_operator: CombinationOperator,
+    pub(crate) default_pixel: bool,
+    pub(crate) delta_s_offset: i8,
+    pub(crate) refinement_template: RefinementTemplate,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct TextRegionHuffmanFlags {
+    pub(crate) first_s_table: u8,
+    pub(crate) delta_s_table: u8,
+    pub(crate) delta_t_table: u8,
+    pub(crate) refinement_width_table: u8,
+    pub(crate) refinement_height_table: u8,
+    pub(crate) refinement_x_table: u8,
+    pub(crate) refinement_y_table: u8,
+    pub(crate) refinement_size_table: u8,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ReferenceCorner {
+    BottomLeft,
+    TopLeft,
+    BottomRight,
+    TopRight,
+}
+
+impl ReferenceCorner {
+    fn from_byte(value: u8) -> Self {
+        match value {
+            0 => Self::BottomLeft,
+            1 => Self::TopLeft,
+            2 => Self::BottomRight,
+            3 => Self::TopRight,
+            _ => unreachable!(),
+        }
+    }
+}
+
+pub(crate) fn parse<'a>(
+    reader: &mut Reader<'a>,
+    num_symbols: u32,
+    strict: bool,
+) -> Result<TextRegionHeader<'a>> {
+    let region_info = parse_region_segment_info(reader, strict)?;
+    let flags = parse_text_region_flags(reader)?;
+    let huffman_flags = if flags.use_huffman {
+        Some(parse_text_region_huffman_flags(reader, strict)?)
+    } else {
+        None
+    };
+
+    let refinement_at_pixels =
+        if flags.use_refinement && flags.refinement_template == RefinementTemplate::Template0 {
+            parse_refinement_at_pixels(reader)?
+        } else {
+            Vec::new()
+        };
+
+    let num_instances = reader.read_u32().ok_or(ParseError::UnexpectedEof)?;
+
+    let symbol_id_table = if flags.use_huffman {
+        Some(decode_symbol_id_huffman_table(reader, num_symbols)?)
+    } else {
+        None
+    };
+
+    let data = reader.tail().ok_or(ParseError::UnexpectedEof)?;
+
+    Ok(TextRegionHeader {
+        region_info,
+        flags,
+        huffman_flags,
+        refinement_at_pixels,
+        num_instances,
+        symbol_id_table,
+        data,
+        strict,
+    })
 }
 
 fn decode_symbol_instance_bitmap(
@@ -639,6 +750,11 @@ fn decode_symbol_instance_bitmap(
     )?;
 
     Ok(SymbolBitmap::Owned(refined_bitmap))
+}
+
+enum SymbolBitmap {
+    Reference(usize),
+    Owned(Bitmap),
 }
 
 fn select_huffman_tables<'a>(
@@ -725,136 +841,6 @@ fn select_huffman_tables<'a>(
     })
 }
 
-fn decode_symbol_id_huffman_table(
-    reader: &mut Reader<'_>,
-    num_symbols: u32,
-) -> Result<HuffmanTable> {
-    let mut runcode_lines: Vec<TableLine> = Vec::with_capacity(35);
-    for runcode_idx in 0..35 {
-        let prefix_length = reader.read_bits(4).ok_or(HuffmanError::InvalidCode)? as u8;
-        runcode_lines.push(TableLine::new(runcode_idx, prefix_length, 0));
-    }
-
-    let runcode_table = HuffmanTable::build(&runcode_lines)?;
-    let mut symbol_code_lengths = Vec::with_capacity(num_symbols as usize);
-
-    while symbol_code_lengths.len() < num_symbols as usize {
-        let runcode = runcode_table.decode_no_oob(reader)? as u32;
-
-        match runcode {
-            0..=31 => {
-                symbol_code_lengths.push(runcode as u8);
-            }
-            32 => {
-                let extra_bits = reader.read_bits(2).ok_or(HuffmanError::InvalidCode)? as usize;
-                let repeat = extra_bits + 3;
-                let previous_length = *symbol_code_lengths
-                    .last()
-                    .ok_or(HuffmanError::InvalidCode)?;
-                symbol_code_lengths.extend(iter::repeat_n(previous_length, repeat));
-            }
-            33 => {
-                let extra_bits = reader.read_bits(3).ok_or(HuffmanError::InvalidCode)? as usize;
-                let repeat = extra_bits + 3;
-                symbol_code_lengths.extend(iter::repeat_n(0, repeat));
-            }
-            34 => {
-                let extra_bits = reader.read_bits(7).ok_or(HuffmanError::InvalidCode)? as usize;
-                let repeat = extra_bits + 11;
-                symbol_code_lengths.extend(iter::repeat_n(0, repeat));
-            }
-            _ => bail!(HuffmanError::InvalidCode),
-        }
-    }
-
-    if symbol_code_lengths.len() != num_symbols as usize {
-        bail!(HuffmanError::InvalidCode);
-    }
-
-    reader.align();
-
-    let symbol_lines: Vec<TableLine> = symbol_code_lengths
-        .iter()
-        .enumerate()
-        .map(|(symbol_idx, &prefix_length)| TableLine::new(symbol_idx as i32, prefix_length, 0))
-        .collect();
-    HuffmanTable::build(&symbol_lines)
-}
-
-pub(crate) struct TextRegionHuffmanTables<'a> {
-    first_s: &'a HuffmanTable,
-    delta_s: &'a HuffmanTable,
-    delta_t: &'a HuffmanTable,
-    refinement_width: &'a HuffmanTable,
-    refinement_height: &'a HuffmanTable,
-    refinement_x: &'a HuffmanTable,
-    refinement_y: &'a HuffmanTable,
-    refinement_size: &'a HuffmanTable,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum ReferenceCorner {
-    BottomLeft,
-    TopLeft,
-    BottomRight,
-    TopRight,
-}
-
-impl ReferenceCorner {
-    fn from_byte(value: u8) -> Self {
-        match value {
-            0 => Self::BottomLeft,
-            1 => Self::TopLeft,
-            2 => Self::BottomRight,
-            3 => Self::TopRight,
-            _ => unreachable!(),
-        }
-    }
-}
-
-#[derive(Debug, Clone)]
-pub(crate) struct TextRegionFlags {
-    pub(crate) use_huffman: bool,
-    pub(crate) use_refinement: bool,
-    pub(crate) log_strip_size: u8,
-    pub(crate) reference_corner: ReferenceCorner,
-    pub(crate) transposed: bool,
-    pub(crate) combination_operator: CombinationOperator,
-    pub(crate) default_pixel: bool,
-    pub(crate) delta_s_offset: i8,
-    pub(crate) refinement_template: RefinementTemplate,
-}
-
-#[derive(Debug, Clone)]
-pub(crate) struct TextRegionHuffmanFlags {
-    pub(crate) first_s_table: u8,
-    pub(crate) delta_s_table: u8,
-    pub(crate) delta_t_table: u8,
-    pub(crate) refinement_width_table: u8,
-    pub(crate) refinement_height_table: u8,
-    pub(crate) refinement_x_table: u8,
-    pub(crate) refinement_y_table: u8,
-    pub(crate) refinement_size_table: u8,
-}
-
-#[derive(Debug, Clone)]
-pub(crate) struct TextRegionHeader<'a> {
-    pub(crate) region_info: RegionSegmentInfo,
-    pub(crate) flags: TextRegionFlags,
-    pub(crate) huffman_flags: Option<TextRegionHuffmanFlags>,
-    pub(crate) refinement_at_pixels: Vec<AdaptiveTemplatePixel>,
-    pub(crate) num_instances: u32,
-    pub(crate) symbol_id_table: Option<HuffmanTable>,
-    pub(crate) data: &'a [u8],
-    pub(crate) strict: bool,
-}
-
-impl TextRegionHeader<'_> {
-    pub(crate) fn strip_size(&self) -> u32 {
-        1_u32 << self.flags.log_strip_size
-    }
-}
-
 fn parse_text_region_flags(reader: &mut Reader<'_>) -> Result<TextRegionFlags> {
     let flags_word = reader.read_u16().ok_or(ParseError::UnexpectedEof)?;
     let use_huffman = flags_word & 0x0001 != 0;
@@ -919,44 +905,58 @@ fn parse_text_region_huffman_flags(
     })
 }
 
-pub(crate) fn parse<'a>(
-    reader: &mut Reader<'a>,
+fn decode_symbol_id_huffman_table(
+    reader: &mut Reader<'_>,
     num_symbols: u32,
-    strict: bool,
-) -> Result<TextRegionHeader<'a>> {
-    let region_info = parse_region_segment_info(reader, strict)?;
-    let flags = parse_text_region_flags(reader)?;
-    let huffman_flags = if flags.use_huffman {
-        Some(parse_text_region_huffman_flags(reader, strict)?)
-    } else {
-        None
-    };
+) -> Result<HuffmanTable> {
+    let mut runcode_lines: Vec<TableLine> = Vec::with_capacity(35);
+    for runcode_idx in 0..35 {
+        let prefix_length = reader.read_bits(4).ok_or(HuffmanError::InvalidCode)? as u8;
+        runcode_lines.push(TableLine::new(runcode_idx, prefix_length, 0));
+    }
 
-    let refinement_at_pixels =
-        if flags.use_refinement && flags.refinement_template == RefinementTemplate::Template0 {
-            parse_refinement_at_pixels(reader)?
-        } else {
-            Vec::new()
-        };
+    let runcode_table = HuffmanTable::build(&runcode_lines)?;
+    let mut symbol_code_lengths = Vec::with_capacity(num_symbols as usize);
 
-    let num_instances = reader.read_u32().ok_or(ParseError::UnexpectedEof)?;
+    while symbol_code_lengths.len() < num_symbols as usize {
+        let runcode = runcode_table.decode_no_oob(reader)? as u32;
 
-    let symbol_id_table = if flags.use_huffman {
-        Some(decode_symbol_id_huffman_table(reader, num_symbols)?)
-    } else {
-        None
-    };
+        match runcode {
+            0..=31 => {
+                symbol_code_lengths.push(runcode as u8);
+            }
+            32 => {
+                let extra_bits = reader.read_bits(2).ok_or(HuffmanError::InvalidCode)? as usize;
+                let repeat = extra_bits + 3;
+                let previous_length = *symbol_code_lengths
+                    .last()
+                    .ok_or(HuffmanError::InvalidCode)?;
+                symbol_code_lengths.extend(iter::repeat_n(previous_length, repeat));
+            }
+            33 => {
+                let extra_bits = reader.read_bits(3).ok_or(HuffmanError::InvalidCode)? as usize;
+                let repeat = extra_bits + 3;
+                symbol_code_lengths.extend(iter::repeat_n(0, repeat));
+            }
+            34 => {
+                let extra_bits = reader.read_bits(7).ok_or(HuffmanError::InvalidCode)? as usize;
+                let repeat = extra_bits + 11;
+                symbol_code_lengths.extend(iter::repeat_n(0, repeat));
+            }
+            _ => bail!(HuffmanError::InvalidCode),
+        }
+    }
 
-    let data = reader.tail().ok_or(ParseError::UnexpectedEof)?;
+    if symbol_code_lengths.len() != num_symbols as usize {
+        bail!(HuffmanError::InvalidCode);
+    }
 
-    Ok(TextRegionHeader {
-        region_info,
-        flags,
-        huffman_flags,
-        refinement_at_pixels,
-        num_instances,
-        symbol_id_table,
-        data,
-        strict,
-    })
+    reader.align();
+
+    let symbol_lines: Vec<TableLine> = symbol_code_lengths
+        .iter()
+        .enumerate()
+        .map(|(symbol_idx, &prefix_length)| TableLine::new(symbol_idx as i32, prefix_length, 0))
+        .collect();
+    HuffmanTable::build(&symbol_lines)
 }

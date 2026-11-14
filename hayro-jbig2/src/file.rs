@@ -6,10 +6,10 @@ use crate::segment::{
     Segment, SegmentType, parse_segment, parse_segment_data, parse_segment_header,
 };
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum FileOrganization {
-    Sequential,
-    RandomAccess,
+#[derive(Debug)]
+pub(crate) struct File<'a> {
+    pub(crate) header: FileHeader,
+    pub(crate) segments: Vec<Segment<'a>>,
 }
 
 #[derive(Debug, Clone)]
@@ -20,13 +20,11 @@ pub(crate) struct FileHeader {
     pub(crate) _contains_coloured_regions: bool,
 }
 
-#[derive(Debug)]
-pub(crate) struct File<'a> {
-    pub(crate) header: FileHeader,
-    pub(crate) segments: Vec<Segment<'a>>,
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum FileOrganization {
+    Sequential,
+    RandomAccess,
 }
-
-const FILE_HEADER_ID: [u8; 8] = [0x97, 0x4A, 0x42, 0x32, 0x0D, 0x0A, 0x1A, 0x0A];
 
 pub(crate) fn parse_file(data: &[u8], strict: bool) -> Result<File<'_>> {
     let mut reader = Reader::new(data);
@@ -39,6 +37,35 @@ pub(crate) fn parse_file(data: &[u8], strict: bool) -> Result<File<'_>> {
 
     Ok(File { header, segments })
 }
+
+pub(crate) fn parse_segments_sequential<'a>(
+    reader: &mut Reader<'a>,
+    segments: &mut Vec<Segment<'a>>,
+    strict: bool,
+) -> Result<()> {
+    loop {
+        if reader.at_end() {
+            break;
+        }
+
+        let segment = match parse_segment(reader, strict) {
+            Ok(segment) => segment,
+            Err(DecodeError::Parse(ParseError::UnexpectedEof)) if !strict => break,
+            Err(e) => return Err(e),
+        };
+
+        let is_eof = matches!(segment.header.segment_type, SegmentType::EndOfFile);
+        segments.push(segment);
+
+        if is_eof {
+            break;
+        }
+    }
+
+    Ok(())
+}
+
+const FILE_HEADER_ID: [u8; 8] = [0x97, 0x4A, 0x42, 0x32, 0x0D, 0x0A, 0x1A, 0x0A];
 
 fn parse_file_header(reader: &mut Reader<'_>) -> Result<FileHeader> {
     let id = reader.read_bytes(8).ok_or(ParseError::UnexpectedEof)?;
@@ -93,33 +120,6 @@ fn parse_segments<'a>(
     }
 
     Ok(segments)
-}
-
-pub(crate) fn parse_segments_sequential<'a>(
-    reader: &mut Reader<'a>,
-    segments: &mut Vec<Segment<'a>>,
-    strict: bool,
-) -> Result<()> {
-    loop {
-        if reader.at_end() {
-            break;
-        }
-
-        let segment = match parse_segment(reader, strict) {
-            Ok(segment) => segment,
-            Err(DecodeError::Parse(ParseError::UnexpectedEof)) if !strict => break,
-            Err(e) => return Err(e),
-        };
-
-        let is_eof = matches!(segment.header.segment_type, SegmentType::EndOfFile);
-        segments.push(segment);
-
-        if is_eof {
-            break;
-        }
-    }
-
-    Ok(())
 }
 
 fn parse_segments_random_access<'a>(
