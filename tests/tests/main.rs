@@ -28,8 +28,131 @@ mod svg;
 mod text;
 mod write;
 
-pub(crate) static WORKSPACE_PATH: LazyLock<PathBuf> =
+static WORKSPACE_PATH: LazyLock<PathBuf> =
     LazyLock::new(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")));
+
+fn load_pdf(path: &str) -> Pdf {
+    try_load_pdf(path, "").unwrap()
+}
+
+fn try_load_pdf(path: &str, password: &str) -> Result<Pdf, String> {
+    let content = std::fs::read(WORKSPACE_PATH.join(path))
+        .map_err(|err| format!("couldn't read {path}: {err}"))?;
+    Pdf::new_with_password(content, password)
+        .map_err(|err| format!("couldn't load {path}: {err:?}"))
+}
+
+fn interpreter_settings() -> InterpreterSettings {
+    InterpreterSettings {
+        font_resolver: Arc::new(|query| match query {
+            FontQuery::Standard(s) => Some((get_standard(s)?, 0)),
+            FontQuery::Fallback(f) => {
+                if let Some(data) = get_noto_fallback(f) {
+                    return Some((data, 0));
+                }
+
+                Some((get_standard(&f.pick_standard_font())?, 0))
+            }
+        }),
+        ..Default::default()
+    }
+}
+
+fn svg_render_settings() -> SvgRenderSettings {
+    SvgRenderSettings {
+        bg_color: [0, 0, 0, 0],
+    }
+}
+
+fn render_pdf(
+    pdf: &Pdf,
+    name: &str,
+    settings: InterpreterSettings,
+    render_settings: &RenderSettings,
+    range: Option<RangeInclusive<usize>>,
+) -> Vec<RgbaImage> {
+    hayro::render_pdf(pdf, 1.0, settings, render_settings, range)
+        .unwrap()
+        .into_iter()
+        .enumerate()
+        .map(|(idx, pixmap)| {
+            let (width, height) = (u32::from(pixmap.width()), u32::from(pixmap.height()));
+            let page = match pixmap.try_take_rgb8(ImageAlphaType::Alpha) {
+                Pixels::Rgb8(data) => RgbImage::from_raw(width, height, data).unwrap().convert(),
+                Pixels::Rgba8(data) => RgbaImage::from_raw(width, height, data).unwrap(),
+            };
+
+            if args::args().store {
+                let dir = WORKSPACE_PATH.join("store/pdf");
+                let _ = std::fs::create_dir_all(&dir);
+
+                std::fs::write(dir.join(format!("{name}_{idx}.png")), encode_png(&page)).unwrap();
+            }
+
+            page
+        })
+        .collect()
+}
+
+fn render_svg(
+    pdf: &Pdf,
+    name: &str,
+    interpreter_settings: InterpreterSettings,
+    render_settings: SvgRenderSettings,
+    range: Option<RangeInclusive<usize>>,
+) -> Vec<RgbaImage> {
+    let cache = hayro_svg::RenderCache::new();
+    pdf.pages()
+        .iter()
+        .enumerate()
+        .flat_map(|(idx, p)| {
+            if range.clone().is_some_and(|range| !range.contains(&idx)) {
+                return None;
+            }
+
+            let svg = hayro_svg::convert(p, &cache, &interpreter_settings, &render_settings);
+
+            if args::args().store {
+                let dir = WORKSPACE_PATH.join("store/svg");
+                let _ = std::fs::create_dir_all(&dir);
+
+                std::fs::write(dir.join(format!("{name}_{idx}.svg")), svg.as_bytes()).unwrap();
+            }
+
+            let tree = Tree::from_data(svg.as_bytes(), &Options::default(), &Resolvers::default())
+                .unwrap();
+            let mut rendered = Pixmap::new(
+                tree.size().width().ceil() as u32,
+                tree.size().height().ceil() as u32,
+            )
+            .unwrap();
+            resvg::render(&tree, Transform::default(), &mut rendered.as_mut());
+
+            // A workaround for https://github.com/linebender/resvg/issues/1069
+            let mut composited = Pixmap::new(rendered.width(), rendered.height()).unwrap();
+            composited.fill(Color::from_rgba8(255, 255, 255, 255));
+            composited.draw_pixmap(
+                0,
+                0,
+                rendered.as_ref(),
+                &PixmapPaint::default(),
+                Transform::default(),
+                None,
+            );
+
+            let data = composited
+                .pixels()
+                .iter()
+                .flat_map(|pixel| {
+                    let pixel = pixel.demultiply();
+                    [pixel.red(), pixel.green(), pixel.blue(), pixel.alpha()]
+                })
+                .collect();
+
+            Some(RgbaImage::from_raw(composited.width(), composited.height(), data).unwrap())
+        })
+        .collect::<Vec<_>>()
+}
 
 fn main() {
     if std::env::args().any(|arg| arg == "--bench") {
@@ -123,163 +246,18 @@ fn collect(args: &Args) -> (Vec<Test>, usize) {
     (tests, ignored)
 }
 
-pub(crate) fn load_pdf(path: &str) -> Pdf {
-    try_load_pdf(path, "").unwrap()
-}
-
-pub(crate) fn try_load_pdf(path: &str, password: &str) -> Result<Pdf, String> {
-    let content = std::fs::read(WORKSPACE_PATH.join(path))
-        .map_err(|err| format!("couldn't read {path}: {err}"))?;
-    Pdf::new_with_password(content, password)
-        .map_err(|err| format!("couldn't load {path}: {err:?}"))
-}
-
-pub(crate) fn interpreter_settings() -> InterpreterSettings {
-    InterpreterSettings {
-        font_resolver: Arc::new(|query| match query {
-            FontQuery::Standard(s) => Some((get_standard(s)?, 0)),
-            FontQuery::Fallback(f) => {
-                if let Some(data) = get_noto_fallback(f) {
-                    return Some((data, 0));
-                }
-
-                Some((get_standard(&f.pick_standard_font())?, 0))
-            }
-        }),
-        ..Default::default()
+fn visibility() {
+    #[expect(dead_code)]
+    fn decryption(error: &LoadPdfError) {
+        match error {
+            LoadPdfError::Decryption(d) => match d {
+                DecryptionError::PasswordProtected => {}
+                DecryptionError::InvalidEncryption => {}
+                DecryptionError::UnsupportedAlgorithm => {}
+            },
+            LoadPdfError::Invalid => {}
+        }
     }
-}
-
-fn read_font(name: &str) -> Option<FontData> {
-    let path = WORKSPACE_PATH.join("assets").join(name);
-    Some(Arc::new(std::fs::read(&path).ok()?))
-}
-
-fn get_noto_fallback(query: &hayro::hayro_interpret::font::FallbackFontQuery) -> Option<FontData> {
-    let family = &query.character_collection.as_ref()?.family;
-
-    let name = match family {
-        CidFamily::AdobeGB1 | CidFamily::AdobeCNS1 => {
-            if query.is_bold {
-                "NotoSansCJKsc-Bold.otf"
-            } else {
-                "NotoSansCJKsc-Regular.otf"
-            }
-        }
-        CidFamily::AdobeJapan1 => {
-            if query.is_bold {
-                "NotoSansCJKjp-Bold.otf"
-            } else {
-                "NotoSansCJKjp-Regular.otf"
-            }
-        }
-        CidFamily::AdobeKorea1 => {
-            if query.is_bold {
-                "NotoSansCJKkr-Bold.otf"
-            } else {
-                "NotoSansCJKkr-Regular.otf"
-            }
-        }
-        _ => return None,
-    };
-
-    read_font(name)
-}
-
-pub(crate) fn svg_render_settings() -> SvgRenderSettings {
-    SvgRenderSettings {
-        bg_color: [0, 0, 0, 0],
-    }
-}
-
-pub(crate) fn render_pdf(
-    pdf: &Pdf,
-    name: &str,
-    settings: InterpreterSettings,
-    render_settings: &RenderSettings,
-    range: Option<RangeInclusive<usize>>,
-) -> Vec<RgbaImage> {
-    hayro::render_pdf(pdf, 1.0, settings, render_settings, range)
-        .unwrap()
-        .into_iter()
-        .enumerate()
-        .map(|(idx, pixmap)| {
-            let (width, height) = (u32::from(pixmap.width()), u32::from(pixmap.height()));
-            let page = match pixmap.try_take_rgb8(ImageAlphaType::Alpha) {
-                Pixels::Rgb8(data) => RgbImage::from_raw(width, height, data).unwrap().convert(),
-                Pixels::Rgba8(data) => RgbaImage::from_raw(width, height, data).unwrap(),
-            };
-
-            if args::args().store {
-                let dir = WORKSPACE_PATH.join("store/pdf");
-                let _ = std::fs::create_dir_all(&dir);
-
-                std::fs::write(dir.join(format!("{name}_{idx}.png")), encode_png(&page)).unwrap();
-            }
-
-            page
-        })
-        .collect()
-}
-
-pub(crate) fn render_svg(
-    pdf: &Pdf,
-    name: &str,
-    interpreter_settings: InterpreterSettings,
-    render_settings: SvgRenderSettings,
-    range: Option<RangeInclusive<usize>>,
-) -> Vec<RgbaImage> {
-    let cache = hayro_svg::RenderCache::new();
-    pdf.pages()
-        .iter()
-        .enumerate()
-        .flat_map(|(idx, p)| {
-            if range.clone().is_some_and(|range| !range.contains(&idx)) {
-                return None;
-            }
-
-            let svg = hayro_svg::convert(p, &cache, &interpreter_settings, &render_settings);
-
-            if args::args().store {
-                let dir = WORKSPACE_PATH.join("store/svg");
-                let _ = std::fs::create_dir_all(&dir);
-
-                std::fs::write(dir.join(format!("{name}_{idx}.svg")), svg.as_bytes()).unwrap();
-            }
-
-            let tree = Tree::from_data(svg.as_bytes(), &Options::default(), &Resolvers::default())
-                .unwrap();
-            let mut rendered = Pixmap::new(
-                tree.size().width().ceil() as u32,
-                tree.size().height().ceil() as u32,
-            )
-            .unwrap();
-            resvg::render(&tree, Transform::default(), &mut rendered.as_mut());
-
-            // A workaround for https://github.com/linebender/resvg/issues/1069
-            let mut composited = Pixmap::new(rendered.width(), rendered.height()).unwrap();
-            composited.fill(Color::from_rgba8(255, 255, 255, 255));
-            composited.draw_pixmap(
-                0,
-                0,
-                rendered.as_ref(),
-                &PixmapPaint::default(),
-                Transform::default(),
-                None,
-            );
-
-            let data = composited
-                .pixels()
-                .iter()
-                .flat_map(|pixel| {
-                    let pixel = pixel.demultiply();
-                    [pixel.red(), pixel.green(), pixel.blue(), pixel.alpha()]
-                })
-                .collect();
-
-            Some(RgbaImage::from_raw(composited.width(), composited.height(), data).unwrap())
-        })
-        .collect::<Vec<_>>()
 }
 
 // Liberation fonts instead of `embed-fonts`, since they have better coverage.
@@ -330,16 +308,38 @@ fn get_standard(font: &StandardFont) -> Option<FontData> {
     }
 }
 
-fn visibility() {
-    #[expect(dead_code)]
-    fn decryption(error: &LoadPdfError) {
-        match error {
-            LoadPdfError::Decryption(d) => match d {
-                DecryptionError::PasswordProtected => {}
-                DecryptionError::InvalidEncryption => {}
-                DecryptionError::UnsupportedAlgorithm => {}
-            },
-            LoadPdfError::Invalid => {}
+fn get_noto_fallback(query: &hayro::hayro_interpret::font::FallbackFontQuery) -> Option<FontData> {
+    let family = &query.character_collection.as_ref()?.family;
+
+    let name = match family {
+        CidFamily::AdobeGB1 | CidFamily::AdobeCNS1 => {
+            if query.is_bold {
+                "NotoSansCJKsc-Bold.otf"
+            } else {
+                "NotoSansCJKsc-Regular.otf"
+            }
         }
-    }
+        CidFamily::AdobeJapan1 => {
+            if query.is_bold {
+                "NotoSansCJKjp-Bold.otf"
+            } else {
+                "NotoSansCJKjp-Regular.otf"
+            }
+        }
+        CidFamily::AdobeKorea1 => {
+            if query.is_bold {
+                "NotoSansCJKkr-Bold.otf"
+            } else {
+                "NotoSansCJKkr-Regular.otf"
+            }
+        }
+        _ => return None,
+    };
+
+    read_font(name)
+}
+
+fn read_font(name: &str) -> Option<FontData> {
+    let path = WORKSPACE_PATH.join("assets").join(name);
+    Some(Arc::new(std::fs::read(&path).ok()?))
 }

@@ -7,9 +7,6 @@ use std::sync::LazyLock;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
-const BASE_URL: &str = "https://hayro-assets.dev";
-const DOWNLOAD_THREADS: usize = 8;
-
 pub(crate) const FALLBACK_FONTS: [&str; 6] = [
     "assets/NotoSansCJKjp-Bold.otf",
     "assets/NotoSansCJKjp-Regular.otf",
@@ -64,16 +61,8 @@ pub(crate) fn fetch(tests: &[Test], offline: bool, ui: &mut Ui) -> HashMap<Strin
         .collect()
 }
 
-fn url(file: &str) -> Option<String> {
-    if let Some(path) = file.strip_prefix("downloads/") {
-        Some(format!("{BASE_URL}/{path}"))
-    } else if FALLBACK_FONTS.contains(&file) {
-        let name = file.strip_prefix("assets/")?;
-        Some(format!("{BASE_URL}/fonts/{name}"))
-    } else {
-        None
-    }
-}
+const BASE_URL: &str = "https://hayro-assets.dev";
+const DOWNLOAD_THREADS: usize = 8;
 
 static AGENT: LazyLock<ureq::Agent> = LazyLock::new(|| {
     ureq::Agent::config_builder()
@@ -86,6 +75,17 @@ static AGENT: LazyLock<ureq::Agent> = LazyLock::new(|| {
 pub(crate) fn download_reference(hash: &str, file: &Path) -> Result<u64, String> {
     let url = format!("{BASE_URL}/references/{hash}.png");
     download_one(&AGENT, &url, &file.to_string_lossy())
+}
+
+fn url(file: &str) -> Option<String> {
+    if let Some(path) = file.strip_prefix("downloads/") {
+        Some(format!("{BASE_URL}/{path}"))
+    } else if FALLBACK_FONTS.contains(&file) {
+        let name = file.strip_prefix("assets/")?;
+        Some(format!("{BASE_URL}/fonts/{name}"))
+    } else {
+        None
+    }
 }
 
 fn download<'a>(downloads: &[(&'a str, String)], ui: &mut Ui) -> Vec<(&'a str, String)> {

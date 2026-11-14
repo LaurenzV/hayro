@@ -6,10 +6,6 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Mutex, PoisonError};
 
-const TEMPLATE: &str = include_str!("report.html");
-
-static PAGES: Mutex<Vec<(String, Page)>> = Mutex::new(vec![]);
-
 pub(crate) enum Page {
     Changed {
         index: Option<usize>,
@@ -71,18 +67,14 @@ impl Page {
     }
 }
 
-pub(crate) fn html_path() -> PathBuf {
-    WORKSPACE_PATH.join("report.html")
-}
-
-pub(crate) fn files_dir() -> PathBuf {
-    WORKSPACE_PATH.join("report")
-}
-
 pub(crate) fn clear() {
     let _ = std::fs::remove_file(html_path());
     let _ = std::fs::remove_dir_all(files_dir());
 }
+
+static PAGES: Mutex<Vec<(String, Page)>> = Mutex::new(vec![]);
+
+const TEMPLATE: &str = include_str!("report.html");
 
 pub(crate) fn add(page: Page) {
     if let Some(test) = current_test() {
@@ -141,4 +133,12 @@ pub(crate) fn write(results: &[TestResult]) -> Option<PathBuf> {
     let path = html_path();
     std::fs::write(&path, TEMPLATE.replace("__REPORT_DATA__", &data)).ok()?;
     Some(path)
+}
+
+pub(crate) fn files_dir() -> PathBuf {
+    WORKSPACE_PATH.join("report")
+}
+
+fn html_path() -> PathBuf {
+    WORKSPACE_PATH.join("report.html")
 }

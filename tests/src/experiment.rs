@@ -14,53 +14,6 @@ use std::sync::LazyLock;
 use std::sync::atomic::AtomicU32;
 use walkdir::WalkDir;
 
-static IGNORE_LIST: LazyLock<HashSet<String>> = LazyLock::new(|| {
-    load_corpus_ignore_list().unwrap_or_else(|err| {
-        panic!("failed to load ignore list: {err}");
-    })
-});
-
-fn load_list(name: &str) -> std::io::Result<HashSet<String>> {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("assets")
-        .join(format!("{}.txt", name));
-    let data = fs::read_to_string(&path)?;
-
-    let mut set = HashSet::new();
-    for line in data.lines() {
-        let line = line.trim();
-        if line.is_empty() || line.starts_with("//") {
-            continue;
-        }
-
-        for entry in line.split(',') {
-            let entry = entry.trim();
-            if entry.is_empty() {
-                continue;
-            }
-            set.insert(entry.to_string());
-        }
-    }
-
-    Ok(set)
-}
-
-fn load_corpus_ignore_list() -> std::io::Result<HashSet<String>> {
-    load_list("corpus_ignore_list")
-}
-
-fn load_jpx_list() -> std::io::Result<HashSet<String>> {
-    load_list("jpx_images")
-}
-
-fn load_ccitt_list() -> std::io::Result<HashSet<String>> {
-    load_list("ccitt_ignore_list")
-}
-
-fn load_jbig2_list() -> std::io::Result<HashSet<String>> {
-    load_list("jbig2_ignore_list")
-}
-
 fn main() {
     let args: Vec<String> = env::args().collect();
 
@@ -71,28 +24,6 @@ fn main() {
 
     let folder = &args[1];
     check_cmaps(folder);
-}
-
-fn load_pdf_paths(folder: &str, mut custom_condition: impl FnMut(&str) -> bool) -> Vec<PathBuf> {
-    let mut pdf_paths: Vec<PathBuf> = WalkDir::new(folder)
-        .into_iter()
-        .map(|entry| entry.unwrap())
-        .filter(|entry| entry.file_type().is_file())
-        .map(|entry| entry.path().to_path_buf())
-        .filter(|path| {
-            let name = path.file_stem().unwrap().to_string_lossy().to_string();
-
-            path.extension()
-                .unwrap_or_default()
-                .eq_ignore_ascii_case("pdf")
-                && !IGNORE_LIST.contains(&name)
-                && custom_condition(&name)
-        })
-        .collect();
-
-    pdf_paths.sort();
-
-    pdf_paths
 }
 
 fn check_jpx_images(folder: &str) {
@@ -316,4 +247,73 @@ fn check_cmaps(folder: &str) {
             eprintln!("Processed {} PDFs, {} CMaps parsed", count, cmaps);
         }
     });
+}
+
+static IGNORE_LIST: LazyLock<HashSet<String>> = LazyLock::new(|| {
+    load_corpus_ignore_list().unwrap_or_else(|err| {
+        panic!("failed to load ignore list: {err}");
+    })
+});
+
+fn load_pdf_paths(folder: &str, mut custom_condition: impl FnMut(&str) -> bool) -> Vec<PathBuf> {
+    let mut pdf_paths: Vec<PathBuf> = WalkDir::new(folder)
+        .into_iter()
+        .map(|entry| entry.unwrap())
+        .filter(|entry| entry.file_type().is_file())
+        .map(|entry| entry.path().to_path_buf())
+        .filter(|path| {
+            let name = path.file_stem().unwrap().to_string_lossy().to_string();
+
+            path.extension()
+                .unwrap_or_default()
+                .eq_ignore_ascii_case("pdf")
+                && !IGNORE_LIST.contains(&name)
+                && custom_condition(&name)
+        })
+        .collect();
+
+    pdf_paths.sort();
+
+    pdf_paths
+}
+
+fn load_corpus_ignore_list() -> std::io::Result<HashSet<String>> {
+    load_list("corpus_ignore_list")
+}
+
+fn load_jpx_list() -> std::io::Result<HashSet<String>> {
+    load_list("jpx_images")
+}
+
+fn load_ccitt_list() -> std::io::Result<HashSet<String>> {
+    load_list("ccitt_ignore_list")
+}
+
+fn load_jbig2_list() -> std::io::Result<HashSet<String>> {
+    load_list("jbig2_ignore_list")
+}
+
+fn load_list(name: &str) -> std::io::Result<HashSet<String>> {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("assets")
+        .join(format!("{}.txt", name));
+    let data = fs::read_to_string(&path)?;
+
+    let mut set = HashSet::new();
+    for line in data.lines() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with("//") {
+            continue;
+        }
+
+        for entry in line.split(',') {
+            let entry = entry.trim();
+            if entry.is_empty() {
+                continue;
+            }
+            set.insert(entry.to_string());
+        }
+    }
+
+    Ok(set)
 }
