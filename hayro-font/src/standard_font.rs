@@ -95,14 +95,6 @@ impl StandardFont {
         (Arc::new(data), 0)
     }
 
-    pub(crate) fn code_to_name(&self, code: u8) -> Option<&'static str> {
-        match self {
-            Self::Symbol => symbol::get(code),
-            Self::ZapfDingBats => zapf_dings::get(code),
-            _ => standard::get(code),
-        }
-    }
-
     pub(crate) fn get_width(&self, mut name: &str) -> Option<f32> {
         // <https://github.com/apache/pdfbox/blob/129aafe26548c1ff935af9c55cb40a996186c35f/pdfbox/src/main/java/org/apache/pdfbox/pdmodel/font/PDSimpleFont.java#L340>
         if name == ".notdef" {
@@ -129,7 +121,15 @@ impl StandardFont {
         }
     }
 
-    pub(crate) fn is_bold(&self) -> bool {
+    fn code_to_name(&self, code: u8) -> Option<&'static str> {
+        match self {
+            Self::Symbol => symbol::get(code),
+            Self::ZapfDingBats => zapf_dings::get(code),
+            _ => standard::get(code),
+        }
+    }
+
+    fn is_bold(&self) -> bool {
         matches!(
             self,
             Self::HelveticaBold
@@ -141,7 +141,7 @@ impl StandardFont {
         )
     }
 
-    pub(crate) fn is_italic(&self) -> bool {
+    fn is_italic(&self) -> bool {
         matches!(
             self,
             Self::HelveticaOblique
@@ -153,14 +153,14 @@ impl StandardFont {
         )
     }
 
-    pub(crate) fn is_serif(&self) -> bool {
+    fn is_serif(&self) -> bool {
         matches!(
             self,
             Self::TimesRoman | Self::TimesBold | Self::TimesItalic | Self::TimesBoldItalic
         )
     }
 
-    pub(crate) fn is_monospace(&self) -> bool {
+    fn is_monospace(&self) -> bool {
         matches!(
             self,
             Self::Courier | Self::CourierBold | Self::CourierOblique | Self::CourierBoldOblique
@@ -227,39 +227,8 @@ impl StandardKind {
         )
     }
 
-    fn code_to_ps_name(&self, code: u8) -> Option<&str> {
-        let bf = self.base_font;
-
-        self.encodings
-            .get(&code)
-            .map(String::as_str)
-            .or_else(|| match self.encoding {
-                Encoding::BuiltIn => bf.code_to_name(code),
-                _ => self.encoding.map_code(code),
-            })
-    }
-
     pub(crate) fn map_code(&self, code: u8) -> GlyphId {
         self.code_to_glyph[code as usize]
-    }
-
-    fn lookup_glyph(&self, code: u8) -> GlyphId {
-        let Some(program) = &self.program else {
-            return GlyphId::NOTDEF;
-        };
-
-        self.code_to_ps_name(code)
-            .and_then(|c| {
-                program
-                    .glyph_by_name(c)
-                    .or_else(|| {
-                        glyph_names::get(c)
-                            .and_then(|c| c.chars().next())
-                            .and_then(|c| program.cmap_glyph(c))
-                    })
-                    .or_else(|| program.glyph_by_name(normalized_glyph_name(c)))
-            })
-            .unwrap_or(GlyphId::NOTDEF)
     }
 
     pub(crate) fn glyph_stretch(&self, glyph: GlyphId, code: u8) -> f64 {
@@ -323,6 +292,37 @@ impl StandardKind {
 
     pub(crate) fn is_monospace(&self) -> bool {
         self.base_font.is_monospace()
+    }
+
+    fn lookup_glyph(&self, code: u8) -> GlyphId {
+        let Some(program) = &self.program else {
+            return GlyphId::NOTDEF;
+        };
+
+        self.code_to_ps_name(code)
+            .and_then(|c| {
+                program
+                    .glyph_by_name(c)
+                    .or_else(|| {
+                        glyph_names::get(c)
+                            .and_then(|c| c.chars().next())
+                            .and_then(|c| program.cmap_glyph(c))
+                    })
+                    .or_else(|| program.glyph_by_name(normalized_glyph_name(c)))
+            })
+            .unwrap_or(GlyphId::NOTDEF)
+    }
+
+    fn code_to_ps_name(&self, code: u8) -> Option<&str> {
+        let bf = self.base_font;
+
+        self.encodings
+            .get(&code)
+            .map(String::as_str)
+            .or_else(|| match self.encoding {
+                Encoding::BuiltIn => bf.code_to_name(code),
+                _ => self.encoding.map_code(code),
+            })
     }
 }
 
