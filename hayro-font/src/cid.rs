@@ -13,7 +13,7 @@ use hayro_syntax::object::Dict;
 use hayro_syntax::object::Name;
 use hayro_syntax::object::Stream;
 use hayro_syntax::object::dict::keys::*;
-use hayro_syntax::object::{Array, Object};
+use hayro_syntax::object::{Array, Object, ObjectIdentifier};
 use kurbo::Vec2;
 use rustc_hash::FxHashMap;
 use std::collections::BTreeMap;
@@ -39,7 +39,11 @@ pub(crate) struct Type0Font {
 impl Type0Font {
     pub(crate) fn new(dict: &Dict<'_>, loader: &FontLoader<'_>) -> Option<Self> {
         let cmap_resolver = loader.cmap_resolver;
-        let cmap = read_encoding(&dict.get::<Object<'_>>(ENCODING)?, cmap_resolver)?;
+        let cmap = read_encoding(
+            &dict.get::<Object<'_>>(ENCODING)?,
+            cmap_resolver,
+            &mut Vec::new(),
+        )?;
 
         let horizontal = cmap.metadata().writing_mode != Some(WritingMode::Vertical);
 
@@ -510,8 +514,16 @@ fn read_cid_system_info(descendant_font: &Dict<'_>) -> Option<CharacterCollectio
     Some(CharacterCollection { family, supplement })
 }
 
-fn read_encoding(object: &Object<'_>, cmap_resolver: &CMapResolverFn) -> Option<CMap> {
-    // TODO: Support fetching CMaps referenced via `usecmap` in the PDF.
+fn read_encoding(
+    object: &Object<'_>,
+    cmap_resolver: &CMapResolverFn,
+    ancestors: &mut Vec<ObjectIdentifier>,
+) -> Option<CMap> {
+    const MAX_CMAP_DEPTH: usize = 16;
+    if ancestors.len() >= MAX_CMAP_DEPTH {
+        return None;
+    }
+
     match object {
         Object::Name(n) => {
             let cmap_type = hayro_cmap::CMapName::from_bytes(n.deref());
@@ -526,6 +538,21 @@ fn read_encoding(object: &Object<'_>, cmap_resolver: &CMapResolverFn) -> Option<
             }
         }
         Object::Stream(s) => {
+            if let Some(object) = s.dict().get::<Object<'_>>(USE_CMAP)
+                && !matches!(object, Object::Null(_))
+            {
+                ancestors.push(s.obj_id());
+                let base = read_encoding(&object, cmap_resolver, ancestors)?;
+                let name = object.into_name();
+                return CMap::parse_with_base(&s.decoded_data().ok()?, base, name.as_deref());
+            }
+
+            if let Some(reference) = s.dict().get_ref(USE_CMAP)
+                && (s.obj_id() == reference.into() || ancestors.contains(&reference.into()))
+            {
+                return None;
+            }
+
             let decoded = s.decoded_data().ok()?;
             let resolver = cmap_resolver.clone();
             CMap::parse(&decoded, move |n| (resolver)(n))
@@ -536,4 +563,70 @@ fn read_encoding(object: &Object<'_>, cmap_resolver: &CMapResolverFn) -> Option<
 
 fn is_variation_selector(c: char) -> bool {
     matches!(u32::from(c), 0xFE00..=0xFE0F | 0xE0100..=0xE01EF)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pdf_writer::{Name, Pdf, Ref};
+    use std::sync::Arc;
+
+    fn embedded_encoding(write: impl FnOnce(&mut Pdf, Ref, Ref)) -> Option<CMap> {
+        let mut pdf = Pdf::new();
+        pdf.catalog(Ref::new(1)).pages(Ref::new(2));
+        pdf.pages(Ref::new(2)).count(0).kids([]);
+
+        let child = Ref::new(3);
+        let parent = Ref::new(4);
+        write(&mut pdf, child, parent);
+
+        let pdf = hayro_syntax::Pdf::new(pdf.finish()).unwrap();
+        let object = pdf.xref().get(ObjectIdentifier::new(3, 0)).unwrap();
+        let resolver: CMapResolverFn = Arc::new(|name| {
+            (name == hayro_cmap::CMapName::H)
+                .then_some(b"1 begincidrange <0001> <0003> 1 endcidrange")
+        });
+        read_encoding(&object, &resolver, &mut Vec::new())
+    }
+
+    #[test]
+    fn embedded_base_cmaps() {
+        let cmap = embedded_encoding(|pdf, child, parent| {
+            pdf.cmap(
+                child,
+                b"/Parent usecmap 1 begincidchar <0001> 42 endcidchar",
+            )
+            .use_cmap_stream(parent);
+            pdf.cmap(
+                parent,
+                b"/CMapName /Parent def /H usecmap 1 begincidchar <0002> 17 endcidchar",
+            )
+            .use_cmap_predefined(Name(b"H"));
+        })
+        .unwrap();
+        assert_eq!(cmap.lookup_cid_code(1, 2), Some(42));
+        assert_eq!(cmap.lookup_cid_code(2, 2), Some(17));
+        assert_eq!(cmap.lookup_cid_code(3, 2), Some(3));
+    }
+
+    #[test]
+    fn undefined_base_cmap() {
+        let cmap = embedded_encoding(|pdf, child, missing| {
+            pdf.cmap(child, b"1 begincidchar <0001> 42 endcidchar")
+                .use_cmap_stream(missing);
+        })
+        .unwrap();
+        assert_eq!(cmap.lookup_cid_code(1, 2), Some(42));
+    }
+
+    #[test]
+    fn cyclic_base_cmaps() {
+        assert!(
+            embedded_encoding(|pdf, child, parent| {
+                pdf.cmap(child, b"").use_cmap_stream(parent);
+                pdf.cmap(parent, b"").use_cmap_stream(child);
+            })
+            .is_none()
+        );
+    }
 }

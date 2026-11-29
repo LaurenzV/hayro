@@ -10,11 +10,6 @@ use crate::{
     MAX_NESTING_DEPTH, Metadata, PartitionedRanges, Range, WritingMode,
 };
 
-struct Context<F> {
-    buf: Vec<u8>,
-    get_cmap: F,
-}
-
 pub(crate) fn parse_inner<'a>(
     data: &[u8],
     get_cmap: impl Fn(CMapName<'_>) -> Option<&'a [u8]> + Clone + 'a,
@@ -29,6 +24,16 @@ pub(crate) fn parse_inner<'a>(
         return bcmap::parse(data, get_cmap, depth);
     }
 
+    parse_text(data, None, |name| {
+        parse_inner(get_cmap(name)?, get_cmap.clone(), depth + 1)
+    })
+}
+
+pub(crate) fn parse_text(
+    data: &[u8],
+    supplied_base: Option<(CMap, Option<&[u8]>)>,
+    get_cmap: impl Fn(CMapName<'_>) -> Option<CMap>,
+) -> Option<CMap> {
     let mut scanner = Scanner::new(data);
     let mut ctx = Context {
         buf: Vec::new(),
@@ -105,13 +110,17 @@ pub(crate) fn parse_inner<'a>(
                         return None;
                     }
 
-                    let nested_data = (ctx.get_cmap)(CMapName::from_bytes(operand.as_bytes()))?;
-
-                    base = Some(Box::new(parse_inner(
-                        nested_data,
-                        ctx.get_cmap.clone(),
-                        depth + 1,
-                    )?));
+                    if let Some((supplied, name)) = &supplied_base {
+                        if *name != Some(operand.as_bytes())
+                            && supplied.metadata.name.as_deref() != Some(operand.as_bytes())
+                        {
+                            return None;
+                        }
+                    } else {
+                        base = Some(Box::new((ctx.get_cmap)(CMapName::from_bytes(
+                            operand.as_bytes(),
+                        ))?));
+                    }
                 }
                 _ => {}
             }
@@ -146,8 +155,13 @@ pub(crate) fn parse_inner<'a>(
         cid_ranges: ranges,
         notdef_ranges,
         bf_entries,
-        base,
+        base: supplied_base.map(|(base, _)| Box::new(base)).or(base),
     })
+}
+
+struct Context<F> {
+    buf: Vec<u8>,
+    get_cmap: F,
 }
 
 fn parse_writing_mode(scanner: &mut Scanner<'_>) -> Option<WritingMode> {
