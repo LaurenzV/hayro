@@ -15,6 +15,13 @@ const INLINE_TABLE_SIZE: usize = 43;
 pub(crate) struct HuffmanTable(Arc<InnerHuffmanTable>);
 
 impl HuffmanTable {
+    pub(crate) fn retained_bytes(&self) -> usize {
+        crate::shared_bytes::<InnerHuffmanTable>().saturating_add(match self.0.as_ref() {
+            InnerHuffmanTable::Inline { .. } => 0,
+            InnerHuffmanTable::Dynamic { nodes } => crate::vec_bytes(nodes),
+        })
+    }
+
     fn from_inline(nodes: [HuffmanNode; INLINE_TABLE_SIZE]) -> Self {
         Self(Arc::new(InnerHuffmanTable::Inline { nodes }))
     }
