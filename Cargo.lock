@@ -631,6 +631,7 @@ dependencies = [
  "hayro-cmap",
  "hayro-syntax",
  "kurbo",
+ "pdf-writer",
  "phf",
  "rustc-hash",
  "siphasher",
