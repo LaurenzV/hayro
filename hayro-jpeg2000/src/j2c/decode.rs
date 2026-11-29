@@ -230,6 +230,7 @@ impl DecompositionStorage<'_> {
 
 #[derive(Default)]
 pub(crate) struct TileDecodeContext {
+    pub(crate) horizontal_rows: [Vec<f32>; 2],
     pub(crate) idwt_output: IDWTOutput,
     pub(crate) idwt_scratch_buffer: Vec<f32>,
     pub(crate) bit_plane_decode_context: BitPlaneDecodeContext,

@@ -97,6 +97,7 @@ pub(crate) fn apply(
         &decompositions[0],
         transform,
         storage,
+        &mut tile_ctx.horizontal_rows,
         cancel,
     )?;
 
@@ -110,6 +111,7 @@ pub(crate) fn apply(
                 decomposition,
                 transform,
                 storage,
+                &mut tile_ctx.horizontal_rows,
                 cancel,
             )?
         } else {
@@ -119,6 +121,7 @@ pub(crate) fn apply(
                 decomposition,
                 transform,
                 storage,
+                &mut tile_ctx.horizontal_rows,
                 cancel,
             )?
         };
@@ -151,10 +154,11 @@ fn filter_2d(
     decomposition: &Decomposition,
     transform: WaveletTransform,
     storage: &DecompositionStorage<'_>,
+    rows: &mut [Vec<f32>; 2],
     cancel: Cancel<'_>,
 ) -> Result<IDWTTempOutput> {
     dispatch!(Level::new(), simd => {
-        filter_2d_inner(simd, input, coefficients, decomposition, transform, storage, cancel)
+        filter_2d_inner(simd, input, coefficients, decomposition, transform, storage, rows, cancel)
     })?;
 
     Ok(IDWTTempOutput {
@@ -170,6 +174,7 @@ fn filter_2d_inner<S: Simd>(
     decomposition: &Decomposition,
     transform: WaveletTransform,
     storage: &DecompositionStorage<'_>,
+    rows: &mut [Vec<f32>; 2],
     cancel: Cancel<'_>,
 ) -> Result<()> {
     let width = decomposition.rect.width() as usize;
@@ -191,6 +196,7 @@ fn filter_2d_inner<S: Simd>(
         decomposition,
         transform,
         storage,
+        rows,
         cancel,
     )?;
     filter_vertical(simd, coefficients, decomposition.rect, transform, cancel)
@@ -204,6 +210,7 @@ fn interleave_and_filter_horizontal<S: Simd>(
     decomposition: &Decomposition,
     transform: WaveletTransform,
     storage: &DecompositionStorage<'_>,
+    rows: &mut [Vec<f32>; 2],
     cancel: Cancel<'_>,
 ) -> Result<()> {
     let IntRect {
@@ -221,7 +228,17 @@ fn interleave_and_filter_horizontal<S: Simd>(
 
     let num_low = (u1.div_ceil(2) - u0.div_ceil(2)) as usize;
     let num_high = (u1 / 2 - u0 / 2) as usize;
-    let mut filter = HorizontalFilter::new(transform, u0.is_multiple_of(2), num_low, num_high);
+    let [low, high] = rows;
+    low.resize(num_low + 2, 0.0);
+    high.resize(num_high + 2, 0.0);
+    let mut filter = HorizontalFilter {
+        transform,
+        low_first: u0.is_multiple_of(2),
+        num_low,
+        num_high,
+        low,
+        high,
+    };
 
     let (first_low_row, first_high_row) = if v0.is_multiple_of(2) { (0, 1) } else { (1, 0) };
     filter.filter_rows(
@@ -246,27 +263,16 @@ fn interleave_and_filter_horizontal<S: Simd>(
     )
 }
 
-struct HorizontalFilter {
+struct HorizontalFilter<'a> {
     transform: WaveletTransform,
     low_first: bool,
     num_low: usize,
     num_high: usize,
-    low: Vec<f32>,
-    high: Vec<f32>,
+    low: &'a mut [f32],
+    high: &'a mut [f32],
 }
 
-impl HorizontalFilter {
-    fn new(transform: WaveletTransform, low_first: bool, num_low: usize, num_high: usize) -> Self {
-        Self {
-            transform,
-            low_first,
-            num_low,
-            num_high,
-            low: vec![0.0; num_low + 2],
-            high: vec![0.0; num_high + 2],
-        }
-    }
-
+impl HorizontalFilter<'_> {
     #[inline(always)]
     fn filter_rows<'a, S: Simd>(
         &mut self,
@@ -300,7 +306,7 @@ impl HorizontalFilter {
     }
 }
 
-impl<S: Simd> Lifting<S> for HorizontalFilter {
+impl<S: Simd> Lifting<S> for HorizontalFilter<'_> {
     #[inline(always)]
     fn num_samples(&self) -> usize {
         self.num_low + self.num_high
@@ -328,14 +334,7 @@ impl<S: Simd> Lifting<S> for HorizontalFilter {
         f_scalar: impl Fn(f32, f32, f32) -> f32,
     ) -> Result<()> {
         let offset = usize::from(self.low_first);
-        lift_band(
-            simd,
-            &mut self.low,
-            &mut self.high,
-            offset,
-            f_simd,
-            f_scalar,
-        );
+        lift_band(simd, self.low, self.high, offset, f_simd, f_scalar);
 
         Ok(())
     }
@@ -348,14 +347,7 @@ impl<S: Simd> Lifting<S> for HorizontalFilter {
         f_scalar: impl Fn(f32, f32, f32) -> f32,
     ) -> Result<()> {
         let offset = usize::from(!self.low_first);
-        lift_band(
-            simd,
-            &mut self.high,
-            &mut self.low,
-            offset,
-            f_simd,
-            f_scalar,
-        );
+        lift_band(simd, self.high, self.low, offset, f_simd, f_scalar);
 
         Ok(())
     }
