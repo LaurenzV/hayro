@@ -562,65 +562,34 @@ fn is_variation_selector(c: char) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use pdf_writer::{Name, Pdf, Ref};
     use std::sync::Arc;
 
-    fn embedded_encoding(write: impl FnOnce(&mut Pdf, Ref, Ref)) -> Option<CMap> {
-        let mut pdf = Pdf::new();
-        pdf.catalog(Ref::new(1)).pages(Ref::new(2));
-        pdf.pages(Ref::new(2)).count(0).kids([]);
+    const PDF: &[u8] = b"%PDF-1.7\n\
+1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n\
+2 0 obj << /Type /Pages /Kids [] /Count 0 >> endobj\n\
+3 0 obj << /Type /CMap /UseCMap 4 0 R /Length 51 >>\nstream\n/Parent usecmap 1 begincidchar <0001> 42 endcidchar\nendstream endobj\n\
+4 0 obj << /Type /CMap /UseCMap /H /Length 68 >>\nstream\n/CMapName /Parent def /H usecmap 1 begincidchar <0002> 17 endcidchar\nendstream endobj\n\
+5 0 obj << /Type /CMap /UseCMap 9 0 R /Length 35 >>\nstream\n1 begincidchar <0001> 42 endcidchar\nendstream endobj\n\
+6 0 obj << /Type /CMap /UseCMap 7 0 R /Length 0 >>\nstream\n\nendstream endobj\n\
+7 0 obj << /Type /CMap /UseCMap 6 0 R /Length 0 >>\nstream\n\nendstream endobj\n\
+trailer\n<< /Root 1 0 R >>\n%%EOF\n";
 
-        let child = Ref::new(3);
-        let parent = Ref::new(4);
-        write(&mut pdf, child, parent);
-
-        let pdf = hayro_syntax::Pdf::new(pdf.finish()).unwrap();
-        let object = pdf.xref().get(ObjectIdentifier::new(3, 0)).unwrap();
+    #[test]
+    fn embedded_base_cmaps() {
+        let pdf = hayro_syntax::Pdf::new(PDF.to_vec()).unwrap();
         let resolver: CMapResolverFn = Arc::new(|name| {
             (name == hayro_cmap::CMapName::H)
                 .then_some(b"1 begincidrange <0001> <0003> 1 endcidrange")
         });
-        read_encoding(&object, &resolver, &mut Vec::new())
-    }
-
-    #[test]
-    fn embedded_base_cmaps() {
-        let cmap = embedded_encoding(|pdf, child, parent| {
-            pdf.cmap(
-                child,
-                b"/Parent usecmap 1 begincidchar <0001> 42 endcidchar",
-            )
-            .use_cmap_stream(parent);
-            pdf.cmap(
-                parent,
-                b"/CMapName /Parent def /H usecmap 1 begincidchar <0002> 17 endcidchar",
-            )
-            .use_cmap_predefined(Name(b"H"));
-        })
-        .unwrap();
+        let encoding = |id| {
+            let object = pdf.xref().get(ObjectIdentifier::new(id, 0)).unwrap();
+            read_encoding(&object, &resolver, &mut Vec::new())
+        };
+        let cmap = encoding(3).unwrap();
         assert_eq!(cmap.lookup_cid_code(1, 2), Some(42));
         assert_eq!(cmap.lookup_cid_code(2, 2), Some(17));
         assert_eq!(cmap.lookup_cid_code(3, 2), Some(3));
-    }
-
-    #[test]
-    fn undefined_base_cmap() {
-        let cmap = embedded_encoding(|pdf, child, missing| {
-            pdf.cmap(child, b"1 begincidchar <0001> 42 endcidchar")
-                .use_cmap_stream(missing);
-        })
-        .unwrap();
-        assert_eq!(cmap.lookup_cid_code(1, 2), Some(42));
-    }
-
-    #[test]
-    fn cyclic_base_cmaps() {
-        assert!(
-            embedded_encoding(|pdf, child, parent| {
-                pdf.cmap(child, b"").use_cmap_stream(parent);
-                pdf.cmap(parent, b"").use_cmap_stream(child);
-            })
-            .is_none()
-        );
+        assert_eq!(encoding(5).unwrap().lookup_cid_code(1, 2), Some(42));
+        assert!(encoding(6).is_none());
     }
 }

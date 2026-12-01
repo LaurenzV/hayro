@@ -26,6 +26,3 @@ embed-fonts = []
 
 [lints]
 workspace = true
-
-[dev-dependencies]
-pdf-writer = { workspace = true }
