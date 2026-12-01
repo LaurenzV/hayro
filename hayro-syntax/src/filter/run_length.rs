@@ -22,6 +22,7 @@ pub(crate) fn decode(data: &[u8]) -> Option<Vec<u8>> {
             _ => {
                 let length = 257 - length as usize;
                 let byte = reader.read_byte()?;
+                decoded.reserve(length);
                 decoded.resize(decoded.len() + length, byte);
             }
         }
