@@ -432,6 +432,23 @@ mod tests {
     use crate::color::{AlphaColor, ColorSpace};
     use crate::encode::{EncodedMeshShading, EncodedShadingType};
 
+    fn pattern(patches: Vec<Patch>, background_color: AlphaColor) -> EncodedShadingPattern {
+        EncodedShadingPattern {
+            base_transform: Affine::IDENTITY,
+            color_space: ColorSpace::device_gray(),
+            background_color,
+            shading_type: EncodedShadingType::Mesh(EncodedMeshShading {
+                shading_type: ShadingType::PatchMesh {
+                    patches,
+                    function: None,
+                }
+                .into(),
+            }),
+            opacity: 1.,
+            transfer_function: None,
+        }
+    }
+
     #[test]
     fn device_gray_half_byte_patch() {
         let patch = Patch {
@@ -442,20 +459,7 @@ mod tests {
                 std::array::from_fn(|_| smallvec::smallvec![59.0 / 510.0])
             }),
         };
-        let pattern = EncodedShadingPattern {
-            base_transform: Affine::IDENTITY,
-            color_space: ColorSpace::device_gray(),
-            background_color: AlphaColor::BLACK,
-            shading_type: EncodedShadingType::Mesh(EncodedMeshShading {
-                shading_type: ShadingType::PatchMesh {
-                    patches: vec![patch],
-                    function: None,
-                }
-                .into(),
-            }),
-            opacity: 1.,
-            transfer_function: None,
-        };
+        let pattern = pattern(vec![patch], AlphaColor::BLACK);
         let texture = pattern.render_texture(Rect::new(0., 0., 24., 24.), 1.);
         let mut expected = [[30, 30, 30, 255]; 24 * 24];
         for (y, columns) in [
@@ -472,40 +476,19 @@ mod tests {
 
     #[test]
     fn shared_patch_edge_is_not_culled_at_pixel_center() {
-        let patch = |p00: Point, p10: Point, p01: Point, p11: Point| Patch {
-            control_points: [
-                [p00, p00, p10, p10],
-                [p00, p00, p10, p10],
-                [p01, p01, p11, p11],
-                [p01, p01, p11, p11],
-            ],
-            colors: std::array::from_fn(|_| std::array::from_fn(|_| smallvec::smallvec![1.0])),
+        let strip = |x0, y0, x1, y1| {
+            let row = |dy| [Point::new(x0, y0 + dy), Point::new(x1, y1 + dy)];
+            let [a, b] = row(0.);
+            let [c, d] = row(1.);
+            Patch {
+                control_points: [[a, a, b, b], [a, a, b, b], [c, c, d, d], [c, c, d, d]],
+                colors: std::array::from_fn(|_| std::array::from_fn(|_| smallvec::smallvec![1.0])),
+            }
         };
-        let left = patch(
-            Point::new(-1.0 / 32.0, 0.0),
-            Point::new(0.0, 0.0),
-            Point::new(-1.0 / 32.0, 1.0),
-            Point::new(0.0, 1.0),
-        );
-        let right = patch(
-            Point::new(0.0, 0.0),
-            Point::new(7.0 / 16.0, 2.0),
-            Point::new(0.0, 1.0),
-            Point::new(7.0 / 16.0, 3.0),
-        );
-        let shading_type = std::sync::Arc::new(ShadingType::PatchMesh {
-            patches: vec![left, right],
-            function: None,
-        });
-        let pattern = EncodedShadingPattern {
-            base_transform: Affine::IDENTITY,
-            color_space: ColorSpace::device_gray(),
-            background_color: AlphaColor::TRANSPARENT,
-            shading_type: EncodedShadingType::Mesh(EncodedMeshShading {
-                shading_type: shading_type.clone(),
-            }),
-            opacity: 1.,
-            transfer_function: None,
+        let patches = vec![strip(-1. / 32., 0., 0., 0.), strip(0., 0., 7. / 16., 2.)];
+        let pattern = pattern(patches, AlphaColor::TRANSPARENT);
+        let EncodedShadingType::Mesh(mesh) = &pattern.shading_type else {
+            unreachable!()
         };
         let transform = Affine::new([
             1.0,
@@ -516,7 +499,7 @@ mod tests {
             -0.894_090_960_019_853_6,
         ]);
         let mut canvas = Canvas::new(1, 1, [0.0; 4]);
-        draw_mesh(&mut canvas, &shading_type, transform, &pattern);
+        draw_mesh(&mut canvas, &mesh.shading_type, transform, &pattern);
         assert_eq!(canvas.pixels, [[1.0, 1.0, 1.0, 1.0]]);
     }
 }
