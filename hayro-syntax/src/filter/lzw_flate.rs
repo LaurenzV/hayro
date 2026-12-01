@@ -47,21 +47,25 @@ pub(crate) mod flate {
         }
 
         let mut out = Vec::with_capacity(data.len().clamp(512, WINDOW_SIZE));
+        let mut written = 0;
         let result = loop {
-            out.reserve(1);
+            if written == out.len() {
+                out.reserve(1);
+                out.resize(out.capacity(), 0);
+            }
             let (total_in, total_out) = (inflate.total_in(), inflate.total_out());
-            let result =
-                inflate.decompress_uninit(data, out.spare_capacity_mut(), InflateFlush::Finish);
+            let result = inflate.decompress(data, &mut out[written..], InflateFlush::Finish);
             let consumed = (inflate.total_in() - total_in) as usize;
             let produced = (inflate.total_out() - total_out) as usize;
-            // SAFETY: total_out counts the bytes initialized even when inflation fails.
-            unsafe { out.set_len(out.len() + produced) };
+            written += produced;
             data = &data[consumed..];
 
             match result {
                 Ok(Status::Ok | Status::BufError) if consumed != 0 || produced != 0 => {}
-                Ok(_) => break Ok(out),
-                Err(_) => break Err(out),
+                _ => {
+                    out.truncate(written);
+                    break if result.is_ok() { Ok(out) } else { Err(out) };
+                }
             }
         };
         let _ = INFLATER.try_with(|slot| slot.set(Some(inflate)));

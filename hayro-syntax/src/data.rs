@@ -91,12 +91,12 @@ impl Data {
         let stream = ctx.xref().get_with::<Stream<'_>>(id, ctx)?;
         let mut object_stream = ObjectStream::new(&stream)?;
 
+        object_stream.shrink_to_fit();
         let mut locked = self.map.get();
         if let Some(&idx) = locked.get(&id) {
             return self.object_streams.get(idx);
         }
 
-        object_stream.shrink_to_fit();
         let idx = locked.len();
         let object_stream = self.object_streams.get_or_init(idx, || object_stream);
         locked.insert(id, idx);
