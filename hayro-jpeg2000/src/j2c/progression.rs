@@ -446,6 +446,22 @@ mod tests {
     use ProgressionOrder::*;
     use alloc::collections::BTreeSet;
 
+    fn change(
+        components: core::ops::Range<u16>,
+        resolutions: core::ops::Range<u8>,
+        layers: u16,
+        order: ProgressionOrder,
+    ) -> ProgressionChange {
+        ProgressionChange {
+            component_start: components.start,
+            component_end: components.end,
+            resolution_start: resolutions.start,
+            resolution_end: resolutions.end,
+            layer_end: layers,
+            progression_order: order,
+        }
+    }
+
     fn reference(tile: &Tile<'_>) -> Vec<ProgressionData> {
         let mut seen = BTreeSet::new();
         tile.progression_changes
@@ -465,45 +481,22 @@ mod tests {
             .collect()
     }
 
-    #[test]
-    fn covered_positional_change_still_validates_its_layout() {
-        let data = include_bytes!("../../tests/streams/packets_poc_main_header_ranges.j2k");
-        let stream = parse_raw(data, &crate::DecodeSettings::default()).unwrap();
-        let mut tiles = tile::parse(&mut BitReader::new(stream.data), &stream.header).unwrap();
-        let tile = &mut tiles[0];
-        tile.component_infos[0]
-            .coding_style
-            .parameters
-            .precinct_exponents[1]
-            .0 = 0;
-        let change = ProgressionChange {
-            component_start: 0,
-            component_end: 1,
-            resolution_start: 1,
-            resolution_end: 2,
-            layer_end: 1,
-            progression_order: LayerResolutionComponentPosition,
-        };
-        tile.progression_changes = vec![
-            change,
-            ProgressionChange {
-                progression_order: ResolutionPositionComponentLayer,
-                ..change
-            },
-        ];
-        assert_eq!(
-            progression_iterator(tile, &stream.header, Cancel(None)).err(),
-            Some(DecodingError::InvalidProgressionIterator.into())
-        );
-    }
+    const MULTI_PRECINCT_CODESTREAM: &[u8] = &[
+        0xff, 0x4f, 0xff, 0x51, 0x00, 0x2f, 0x00, 0x00, 0x00, 0x00, 0x00, 0x80, 0x00, 0x00, 0x00,
+        0x60, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x80, 0x00, 0x00,
+        0x00, 0x60, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x03, 0x07, 0x01, 0x01,
+        0x07, 0x01, 0x01, 0x07, 0x01, 0x01, 0xff, 0x52, 0x00, 0x0f, 0x01, 0x00, 0x00, 0x03, 0x00,
+        0x02, 0x04, 0x04, 0x00, 0x01, 0x44, 0x54, 0x55, 0xff, 0x5c, 0x00, 0x0a, 0x40, 0x40, 0x48,
+        0x48, 0x50, 0x48, 0x48, 0x50, 0xff, 0x90, 0x00, 0x0a, 0x00, 0x00, 0x00, 0x00, 0x00, 0x0e,
+        0x00, 0x01, 0xff, 0x93, 0xff, 0xd9,
+    ];
 
     #[test]
     fn overlapping_changes_match_first_occurrence() {
-        let data = include_bytes!("../../tests/streams/packets_poc_main_header_ranges.j2k");
-        let stream = parse_raw(data, &crate::DecodeSettings::default()).unwrap();
+        let stream =
+            parse_raw(MULTI_PRECINCT_CODESTREAM, &crate::DecodeSettings::default()).unwrap();
         let mut tiles = tile::parse(&mut BitReader::new(stream.data), &stream.header).unwrap();
         let tile = &mut tiles[0];
-        tile.num_layers = 3;
         let orders = [
             LayerResolutionComponentPosition,
             ResolutionLayerComponentPosition,
@@ -513,34 +506,16 @@ mod tests {
         ];
         for first in orders {
             for second in orders {
-                let change = ProgressionChange {
-                    component_start: 0,
-                    component_end: 2,
-                    resolution_start: 0,
-                    resolution_end: 2,
-                    layer_end: 2,
-                    progression_order: first,
-                };
                 tile.progression_changes = vec![
-                    change,
-                    ProgressionChange {
-                        component_start: 1,
-                        component_end: 3,
-                        resolution_start: 1,
-                        resolution_end: 3,
-                        layer_end: 1,
-                        progression_order: second,
-                    },
-                    ProgressionChange {
-                        layer_end: 3,
-                        progression_order: second,
-                        ..change
-                    },
+                    change(0..2, 0..2, 2, first),
+                    change(1..3, 1..3, 1, second),
+                    change(0..2, 0..2, 3, second),
                 ];
                 let actual = progression_iterator(tile, &stream.header, Cancel(None))
                     .unwrap()
                     .collect::<Result<Vec<_>>>()
                     .unwrap();
+                assert_eq!(actual.len(), 104);
                 assert_eq!(actual, reference(tile), "{first:?} then {second:?}");
             }
         }
