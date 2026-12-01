@@ -178,31 +178,24 @@ mod tests {
     use super::*;
     use hayro_syntax::{Pdf, object::ObjectIdentifier};
 
-    fn test_spaces() -> Pdf {
-        Pdf::new(
-            b"%PDF-1.7
-1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj
-2 0 obj << /Type /Pages /Kids [] /Count 0 >> endobj
-4 0 obj [/DeviceN [/A /B /C] [/DeviceN [/X /Y /Z] /DeviceRGB 5 0 R] 5 0 R] endobj
-5 0 obj << /FunctionType 4 /Domain [0 1 0 1 0 1] /Range [0 1 0 1 0 1] /Length 12 >>
-stream
-{ 3 1 roll }
-endstream
-endobj
-6 0 obj [/DeviceN [/A /B /C] [/DeviceN [/Tint] /DeviceRGB 7 0 R] 5 0 R] endobj
-7 0 obj << /FunctionType 2 /Domain [0 1] /C0 [0 0 0] /C1 [1 1 1] /N 1 >> endobj
-trailer << /Root 1 0 R >>
-%%EOF"
-                .to_vec(),
-        )
-        .unwrap()
+    const PDF: &[u8] = b"%PDF-1.7\n\
+1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n\
+2 0 obj << /Type /Pages /Kids [] /Count 0 >> endobj\n\
+3 0 obj [/DeviceN [/A /B /C] [/DeviceN [/Tint] /DeviceRGB 6 0 R] 5 0 R] endobj\n\
+4 0 obj [/DeviceN [/A /B /C] [/DeviceN [/X /Y /Z] /DeviceRGB 5 0 R] 5 0 R] endobj\n\
+5 0 obj << /FunctionType 4 /Domain [0 1 0 1 0 1] /Range [0 1 0 1 0 1] /Length 12 >>\nstream\n{ 3 1 roll }\nendstream endobj\n\
+6 0 obj << /FunctionType 2 /Domain [0 1] /C0 [0 0 0] /C1 [1 1 1] /N 1 >> endobj\n\
+trailer\n<< /Root 1 0 R >>\n%%EOF\n";
+
+    fn device_n(id: u32) -> DeviceN {
+        let pdf = Pdf::new(PDF.to_vec()).unwrap();
+        let array = pdf.xref().get(ObjectIdentifier::new(id, 0)).unwrap();
+        DeviceN::new(&array, &Cache::new(), 0).unwrap()
     }
 
     #[test]
     fn partial_pixel_initializes_the_alternate_lookup() {
-        let pdf = test_spaces();
-        let array = pdf.xref().get(ObjectIdentifier::new(6, 0)).unwrap();
-        let space = DeviceN::new(&array, &Cache::new(), 0).unwrap();
+        let space = device_n(3);
         space.convert_inner(&[42, 7], &mut []).unwrap();
         let crate::color::ColorSpaceType::DeviceN(inner) = space.alternate_space.0.as_ref() else {
             panic!("expected DeviceN alternate")
@@ -212,9 +205,7 @@ trailer << /Root 1 0 R >>
 
     #[test]
     fn nested_tints_match_across_batches() {
-        let pdf = test_spaces();
-        let array = pdf.xref().get(ObjectIdentifier::new(4, 0)).unwrap();
-        let space = DeviceN::new(&array, &Cache::new(), 0).unwrap();
+        let space = device_n(4);
         for pixels in [0, BATCH_PIXELS, BATCH_PIXELS + 1] {
             let mut input: Vec<_> = (0..pixels * 3).map(|i| (i % 251) as u8).collect();
             let mut expected = input.clone();
@@ -225,10 +216,12 @@ trailer << /Root 1 0 R >>
             space.convert_in_place(&mut in_place).unwrap();
             assert_eq!(in_place, expected);
 
-            for trailing in [None, Some(42), Some(7)] {
-                input.extend(trailing);
+            input.extend([42, 7]);
+            for trailing in 0..=2 {
                 let mut output = vec![0xA5; expected.len()];
-                space.convert_inner(&input, &mut output).unwrap();
+                space
+                    .convert_inner(&input[..expected.len() + trailing], &mut output)
+                    .unwrap();
                 assert_eq!(output, expected);
             }
             assert!(space.convert_in_place(&mut input).is_none());
