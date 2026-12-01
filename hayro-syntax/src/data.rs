@@ -75,10 +75,10 @@ impl Data {
             data,
             object_streams: SegmentList::new(),
             #[cfg(feature = "images")]
-            jbig2_globals: Mutex::new(GlobalsCache::with_limits(
-                MAX_CACHED_GLOBALS,
-                MAX_CACHED_GLOBALS_BYTES,
-            )),
+            jbig2_globals: Mutex::new(GlobalsCache {
+                entries: Vec::new(),
+                total_bytes: 0,
+            }),
             map: Mutex::new(FxHashMap::default()),
         }
     }
@@ -103,20 +103,16 @@ impl Data {
             }
             Cow::Owned(_) => None,
         };
-        let max_bytes = {
-            let mut cache = self.jbig2_globals.get();
-            if let Some(hit) = cache.get(offset, &bytes) {
-                return Some(hit);
-            }
-            cache.max_bytes
-        };
+        if let Some(hit) = self.jbig2_globals.get().get(offset, &bytes) {
+            return Some(hit);
+        }
 
         let globals = Arc::new(
             hayro_jbig2::Globals::new(&bytes, &hayro_jbig2::DecodeSettings::default()).ok()?,
         );
         let key_bytes = if offset.is_some() { 0 } else { bytes.len() };
         let entry_bytes = globals.retained_bytes().saturating_add(key_bytes);
-        if entry_bytes > max_bytes {
+        if entry_bytes > MAX_CACHED_GLOBALS_BYTES {
             return Some(globals);
         }
 
@@ -124,8 +120,8 @@ impl Data {
         if let Some(hit) = cache.get(offset, &bytes) {
             return Some(hit);
         }
-        while cache.entries.len() >= cache.max_entries
-            || cache.total_bytes > max_bytes - entry_bytes
+        while cache.entries.len() >= MAX_CACHED_GLOBALS
+            || cache.total_bytes > MAX_CACHED_GLOBALS_BYTES - entry_bytes
         {
             let oldest = cache.entries.remove(0);
             cache.total_bytes -= oldest.bytes;
@@ -195,22 +191,10 @@ struct GlobalsEntry {
 struct GlobalsCache {
     entries: Vec<GlobalsEntry>,
     total_bytes: usize,
-    max_entries: usize,
-    max_bytes: usize,
 }
 
 #[cfg(feature = "images")]
 impl GlobalsCache {
-    fn with_limits(max_entries: usize, max_bytes: usize) -> Self {
-        assert!(max_entries > 0);
-        Self {
-            entries: Vec::new(),
-            total_bytes: 0,
-            max_entries,
-            max_bytes,
-        }
-    }
-
     fn get(&mut self, offset: Option<usize>, bytes: &[u8]) -> Option<Arc<hayro_jbig2::Globals>> {
         let index = self.entries.iter().position(|entry| match &entry.key {
             GlobalsKey::Range { offset: start, len } => {
@@ -226,168 +210,111 @@ impl GlobalsCache {
 #[cfg(all(test, feature = "images"))]
 mod tests {
     use super::*;
-    use alloc::format;
-    use alloc::vec;
 
-    const WHITE_PATTERN: &[u8] = &[
-        0, 0, 0, 0, 16, 0, 0, 0, 0, 0, 11, 1, 1, 1, 0, 0, 0, 0, 128, 8, 0, 128,
-    ];
-    const BLACK_PATTERN: &[u8] = &[
-        0, 0, 0, 0, 16, 0, 0, 0, 0, 0, 11, 1, 1, 1, 0, 0, 0, 0, 80, 1, 0, 16,
-    ];
-    const PAGE: &[u8] = &[
-        0, 0, 0, 1, 48, 0, 1, 0, 0, 0, 19, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0,
-        0, 0, 0, 2, 22, 32, 0, 1, 0, 0, 0, 38, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-        1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 3, 49, 0, 1, 0, 0,
-        0, 0,
-    ];
-    const HEADER: &[u8] = b"%PDF-1.5\n1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n2 0 obj << /Type /Pages /Kids [] /Count 0 >> endobj\n";
-
-    fn stream(bytes: &mut Vec<u8>, id: u32, contents: &[u8], params: &str) {
-        bytes.extend(
-            format!(
-                "{id} 0 obj << /Length {} {params} >>\nstream\n",
-                contents.len()
-            )
-            .bytes(),
-        );
-        bytes.extend(contents);
-        bytes.extend(b"\nendstream\nendobj\n");
+    fn pdf() -> crate::Pdf {
+        crate::Pdf::new(std::fs::read("../tests/pdfs/other/shared_jbig2_globals.pdf").unwrap())
+            .unwrap()
     }
 
-    fn decode(pdf: &crate::Pdf, id: u32) -> Option<Vec<u8>> {
-        pdf.xref()
-            .get::<Stream<'_>>(ObjectIdentifier::new(id, 0))?
-            .decoded()
-            .ok()
-            .map(Cow::into_owned)
+    fn stream(pdf: &crate::Pdf, id: u32) -> Stream<'_> {
+        pdf.xref().get(ObjectIdentifier::new(id, 0)).unwrap()
     }
 
     #[test]
     fn shared_jbig2_globals() {
-        let mut bytes = HEADER.to_vec();
-        for id in 3..=7 {
-            if id == 4 {
-                stream(
-                    &mut bytes,
-                    id,
-                    &miniz_oxide::deflate::compress_to_vec_zlib(BLACK_PATTERN, 6),
-                    "/Filter /FlateDecode",
-                );
-            } else {
-                stream(&mut bytes, id, WHITE_PATTERN, "");
-            }
-            stream(
-                &mut bytes,
-                id + 5,
-                PAGE,
-                &format!("/Filter /JBIG2Decode /DecodeParms << /JBIG2Globals {id} 0 R >>"),
-            );
-        }
-        stream(
-            &mut bytes,
-            13,
-            PAGE,
-            "/Filter /JBIG2Decode /DecodeParms << /JBIG2Globals 3 0 R >>",
-        );
-
-        let pdf = crate::Pdf::new(bytes).unwrap();
-        let decode = |id| decode(&pdf, id).unwrap();
+        let pdf = pdf();
+        let check = |id, pixel| assert_eq!(stream(&pdf, id).decoded().unwrap().as_ref(), [pixel]);
         let cache = &pdf.xref().data().unwrap().jbig2_globals;
-        let a = decode(8);
-        let first = Arc::downgrade(&cache.get().entries[0].globals);
-        let b = decode(9);
-        let second = Arc::downgrade(&cache.get().entries[1].globals);
-        assert_eq!(a, [255]);
-        assert!(matches!(
-            cache.get().entries[0].key,
-            GlobalsKey::Range { .. }
-        ));
-        assert_eq!(b, [0]);
-        assert!(matches!(cache.get().entries[1].key, GlobalsKey::Owned(_)));
-        assert_eq!(decode(13), a);
-        assert_eq!(decode(9), b);
+        check(8, 255);
+        let first = {
+            let cache = cache.get();
+            let [first] = cache.entries.as_slice() else {
+                panic!("expected one globals entry")
+            };
+            assert!(matches!(first.key, GlobalsKey::Range { .. }));
+            Arc::downgrade(&first.globals)
+        };
+        check(9, 0);
+        assert!(first.upgrade().is_some());
+        let second = {
+            let cache = cache.get();
+            let [first, second] = cache.entries.as_slice() else {
+                panic!("expected two globals")
+            };
+            assert!(matches!(first.key, GlobalsKey::Range { .. }));
+            assert!(matches!(second.key, GlobalsKey::Owned(_)));
+            Arc::downgrade(&second.globals)
+        };
+        check(13, 255);
+        check(9, 0);
         assert!(first.upgrade().is_some());
         assert!(second.upgrade().is_some());
-        for id in 10..=11 {
-            assert_eq!(decode(id), a);
+        for id in [10, 11, 13, 12] {
+            check(id, 255);
         }
-        assert_eq!(decode(13), a);
-        assert_eq!(decode(12), a);
         assert!(first.upgrade().is_some());
         assert!(second.upgrade().is_none());
         assert_eq!(cache.get().entries.len(), MAX_CACHED_GLOBALS);
-        assert_eq!(decode(9), b);
+        check(9, 0);
     }
 
     #[test]
     fn globals_byte_budget() {
-        let data = Data::new(WHITE_PATTERN.to_vec().into());
-        let size =
-            hayro_jbig2::Globals::new(WHITE_PATTERN, &hayro_jbig2::DecodeSettings::default())
-                .unwrap()
-                .retained_bytes();
-        *data.jbig2_globals.get() = GlobalsCache::with_limits(4, size + WHITE_PATTERN.len());
-        let first = data
-            .jbig2_globals(Cow::Borrowed(data.get().as_ref()))
-            .unwrap();
-        let second = data.jbig2_globals(Cow::Borrowed(BLACK_PATTERN)).unwrap();
+        let pdf = pdf();
+        let data = pdf.xref().data().unwrap();
+        let white = stream(&pdf, 3).raw_data();
+        let padded = |dictionary: &[u8], len| {
+            const END_OF_FILE: [u8; 11] = [0, 0, 0, 1, 51, 0, 0, 0, 0, 0, 0];
+            let mut bytes = vec![0; len];
+            bytes[..dictionary.len()].copy_from_slice(dictionary);
+            bytes[dictionary.len()..][..END_OF_FILE.len()].copy_from_slice(&END_OF_FILE);
+            Cow::Owned(bytes)
+        };
+        let first_len = MAX_CACHED_GLOBALS_BYTES / 2 + 1;
+        let second_len = first_len + 1;
+        let first = {
+            let first = data.jbig2_globals(padded(&white, first_len)).unwrap();
+            let cache = data.jbig2_globals.get();
+            assert_eq!(cache.entries.len(), 1);
+            assert_eq!(cache.total_bytes, first_len + first.retained_bytes());
+            assert!(cache.total_bytes > MAX_CACHED_GLOBALS_BYTES / 2);
+            Arc::downgrade(&first)
+        };
+        let second = data.jbig2_globals(padded(&white, second_len)).unwrap();
+        assert!(first.upgrade().is_none());
         {
             let cache = data.jbig2_globals.get();
             assert_eq!(cache.entries.len(), 1);
             assert!(Arc::ptr_eq(&cache.entries[0].globals, &second));
-            assert_eq!(cache.total_bytes, size + BLACK_PATTERN.len());
+            assert_eq!(cache.total_bytes, second_len + second.retained_bytes());
         }
-        let large = [WHITE_PATTERN, WHITE_PATTERN].concat();
-        let uncached = data.jbig2_globals(Cow::Owned(large)).unwrap();
-        let pixel = |globals: &hayro_jbig2::Globals| {
-            hayro_jbig2::Page::new_embedded(
-                PAGE,
-                Some(globals),
-                &hayro_jbig2::DecodeSettings::default(),
-            )
-            .unwrap()
-            .decode()
-            .unwrap()
-            .data_u8()
-            .unwrap()
-        };
-        assert_eq!(pixel(&uncached), pixel(&first));
+        let black = stream(&pdf, 4).decoded().unwrap();
+        let oversized = data
+            .jbig2_globals(padded(&black, MAX_CACHED_GLOBALS_BYTES + 1))
+            .unwrap();
+        let page_data = stream(&pdf, 9).raw_data();
+        let settings = hayro_jbig2::DecodeSettings::default();
+        let page =
+            hayro_jbig2::Page::new_embedded(&page_data, Some(&oversized), &settings).unwrap();
+        assert_eq!(page.decode().unwrap().data_u8().unwrap(), [0]);
+        {
+            let cache = data.jbig2_globals.get();
+            assert_eq!(cache.entries.len(), 1);
+            assert!(Arc::ptr_eq(&cache.entries[0].globals, &second));
+        }
         assert!(Arc::ptr_eq(
             &second,
-            &data
-                .jbig2_globals(Cow::Owned(BLACK_PATTERN.to_vec()))
-                .unwrap()
+            &data.jbig2_globals(padded(&white, second_len)).unwrap()
         ));
-        assert_eq!(data.jbig2_globals.get().entries.len(), 1);
     }
 
     #[test]
     fn globals_with_cyclic_decode_params() {
-        let mut bytes = HEADER.to_vec();
-        bytes.extend(b"3 0 obj << /JBIG2Globals 4 0 R /Predictor 2 /Columns 22 >> endobj\n");
-        stream(
-            &mut bytes,
-            4,
-            &miniz_oxide::deflate::compress_to_vec_zlib(BLACK_PATTERN, 6),
-            "/Filter /FlateDecode /DecodeParms 3 0 R",
-        );
-        stream(
-            &mut bytes,
-            5,
-            PAGE,
-            "/Filter /JBIG2Decode /DecodeParms 3 0 R",
-        );
-        stream(
-            &mut bytes,
-            6,
-            PAGE,
-            "/Filter /JBIG2Decode /DecodeParms << /JBIG2Globals 4 0 R >>",
-        );
-        for order in [[5, 6], [6, 5]] {
-            let pdf = crate::Pdf::new(bytes.clone()).unwrap();
+        for order in [[16, 17], [17, 16]] {
+            let pdf = pdf();
             for id in order {
-                assert_eq!(decode(&pdf, id), Some(vec![if id == 5 { 0 } else { 255 }]));
+                let pixels = stream(&pdf, id).decoded().unwrap();
+                assert_eq!(pixels.as_ref(), [if id == 16 { 0 } else { 255 }]);
             }
         }
     }
