@@ -680,6 +680,31 @@ mod tests {
         WaveletTransform,
     };
 
+    const TINY_CODESTREAM: &[u8] = &[
+        0xff, 0x4f, 0xff, 0x51, 0x00, 0x29, 0x00, 0x00, 0x00, 0x00, 0x00, 0x03, 0x00, 0x00, 0x00,
+        0x05, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x03, 0x00, 0x00,
+        0x00, 0x05, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x07, 0x01, 0x01,
+        0xff, 0x52, 0x00, 0x0c, 0x00, 0x00, 0x00, 0x01, 0x00, 0x03, 0x04, 0x04, 0x00, 0x01, 0xff,
+        0x5c, 0x00, 0x0d, 0x40, 0x40, 0x48, 0x48, 0x50, 0x48, 0x48, 0x50, 0x48, 0x48, 0x50, 0xff,
+        0x64, 0x00, 0x25, 0x00, 0x01, 0x43, 0x72, 0x65, 0x61, 0x74, 0x65, 0x64, 0x20, 0x62, 0x79,
+        0x20, 0x4f, 0x70, 0x65, 0x6e, 0x4a, 0x50, 0x45, 0x47, 0x20, 0x76, 0x65, 0x72, 0x73, 0x69,
+        0x6f, 0x6e, 0x20, 0x32, 0x2e, 0x35, 0x2e, 0x34, 0xff, 0x90, 0x00, 0x0a, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x30, 0x00, 0x01, 0xff, 0x93, 0xc0, 0x74, 0x10, 0x09, 0xc0, 0xf9, 0x00, 0x80,
+        0x03, 0xc1, 0xf3, 0x82, 0x80, 0x21, 0x80, 0x10, 0x80, 0x06, 0x67, 0x03, 0x07, 0xc0, 0xf9,
+        0x01, 0x40, 0x3a, 0x14, 0x00, 0x84, 0x03, 0xb0, 0x0e, 0xd4, 0x00, 0xff, 0xd9,
+    ];
+
+    fn tiny_tile(levels: u8, precinct: u8) -> Tile<'static> {
+        let stream =
+            crate::j2c::parse_raw(TINY_CODESTREAM, &crate::DecodeSettings::default()).unwrap();
+        let mut tile = Tile::new(0, &stream.header);
+        let params = &mut tile.component_infos[0].coding_style.parameters;
+        params.num_decomposition_levels = levels;
+        params.num_resolution_levels = levels + 1;
+        params.precinct_exponents = vec![(precinct, precinct); usize::from(levels + 1)];
+        tile
+    }
+
     #[test]
     fn blocks_at_grid_limit() {
         use crate::cancel::Cancel;
@@ -688,39 +713,8 @@ mod tests {
         let end = u32::MAX;
         let rect = IntRect::from_ltrb(end - 1, end - 1, end, end);
         for levels in 0..=2 {
-            let tile = Tile {
-                rect,
-                num_layers: 1,
-                tile_parts: vec![],
-                progression_order: ProgressionOrder::LayerResolutionComponentPosition,
-                progression_changes: vec![],
-                mct: false,
-                component_infos: vec![ComponentInfo {
-                    size_info: ComponentSizeInfo {
-                        precision: 8,
-                        horizontal_resolution: 1,
-                        vertical_resolution: 1,
-                    },
-                    coding_style: CodingStyleComponent {
-                        flags: CodingStyleFlags::default(),
-                        parameters: CodingStyleParameters {
-                            num_decomposition_levels: levels,
-                            num_resolution_levels: levels + 1,
-                            code_block_width: 2,
-                            code_block_height: 2,
-                            code_block_style: CodeBlockStyle::default(),
-                            transformation: WaveletTransform::Irreversible97,
-                            precinct_exponents: vec![(15, 15); usize::from(levels + 1)],
-                        },
-                    },
-                    quantization_info: QuantizationInfo {
-                        quantization_style: QuantizationStyle::NoQuantization,
-                        guard_bits: 0,
-                        step_sizes: vec![],
-                    },
-                    roi_shift: 0,
-                }],
-            };
+            let mut tile = tiny_tile(levels, 15);
+            tile.rect = rect;
             let mut storage = DecompositionStorage::default();
             build::build(&tile, &mut storage, 0, Cancel(None)).unwrap();
             assert_eq!(storage.code_blocks.len(), 1);
@@ -734,40 +728,7 @@ mod tests {
 
     #[test]
     fn empty_and_terminal_precincts_at_large_origins() {
-        let component = ComponentInfo {
-            size_info: ComponentSizeInfo {
-                precision: 8,
-                horizontal_resolution: 1,
-                vertical_resolution: 1,
-            },
-            coding_style: CodingStyleComponent {
-                flags: CodingStyleFlags::default(),
-                parameters: CodingStyleParameters {
-                    num_decomposition_levels: 4,
-                    num_resolution_levels: 5,
-                    code_block_width: 4,
-                    code_block_height: 4,
-                    code_block_style: CodeBlockStyle::default(),
-                    transformation: WaveletTransform::Reversible53,
-                    precinct_exponents: vec![(1, 1); 5],
-                },
-            },
-            quantization_info: QuantizationInfo {
-                quantization_style: QuantizationStyle::NoQuantization,
-                guard_bits: 0,
-                step_sizes: vec![],
-            },
-            roi_shift: 0,
-        };
-        let mut tile = Tile {
-            tile_parts: vec![],
-            component_infos: vec![component],
-            rect: IntRect::from_xywh(0, 0, 1, 1),
-            progression_order: ProgressionOrder::ResolutionPositionComponentLayer,
-            progression_changes: vec![],
-            num_layers: 1,
-            mct: false,
-        };
+        let mut tile = tiny_tile(4, 1);
         let max = u32::MAX;
         for (x, y, width, height) in [(max - 7, 0, 1, max), (0, max - 7, max, 1)] {
             tile.rect = IntRect::from_xywh(x, y, width, height);
