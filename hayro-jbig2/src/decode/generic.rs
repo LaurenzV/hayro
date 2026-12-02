@@ -3,7 +3,7 @@ use super::{
 };
 use crate::DecodeState;
 use crate::arithmetic_decoder::{ArithmeticDecoder, ArithmeticDecoderContext};
-use crate::bitmap::{Bitmap, WORD_BITS, WORD_SHIFT, Word};
+use crate::bitmap::{Bitmap, WORD_BITS, WORD_BYTES, WORD_SHIFT, Word};
 use crate::cancel::{Cancel, row_mask};
 use crate::error::{Cancelled, ParseError, RegionError, Result, TemplateError, bail};
 use crate::reader::Reader;
@@ -371,6 +371,24 @@ macro_rules! decode_loop {
     }};
 }
 
+impl Bitmap {
+    #[inline(always)]
+    fn get_row_byte(&self, row: u32, byte_idx: usize) -> u32 {
+        let word_idx = byte_idx / WORD_BYTES as usize;
+        let shift = (WORD_BYTES as usize - 1 - byte_idx % WORD_BYTES as usize) * u8::BITS as usize;
+        ((self.data[row as usize * self.stride as usize + word_idx] >> shift) & 0xff) as u8 as u32
+    }
+
+    #[inline(always)]
+    fn set_row_byte(&mut self, row: u32, byte_idx: usize, value: u8) {
+        let word_idx = byte_idx / WORD_BYTES as usize;
+        let shift = (WORD_BYTES as usize - 1 - byte_idx % WORD_BYTES as usize) * u8::BITS as usize;
+        let idx = row as usize * self.stride as usize + word_idx;
+        let mask = Word::from(0xff_u8) << shift;
+        self.data[idx] = (self.data[idx] & !mask) | ((value as Word) << shift);
+    }
+}
+
 macro_rules! decode_default_template_fast_loop {
     (
         $bitmap:expr,
@@ -386,6 +404,9 @@ macro_rules! decode_default_template_fast_loop {
         let mut ltp = false;
         let cancel: Cancel<'_> = $cancel;
         let check_mask = row_mask($bitmap.width);
+
+        let full_bytes = (($bitmap.width - 1) / BYTE_BITS) as usize;
+        let last_byte_bits = (($bitmap.width - 1) & (BYTE_BITS - 1)) + 1;
 
         for y in 0..$bitmap.height {
             if $decoder.is_exhausted() {
@@ -412,79 +433,116 @@ macro_rules! decode_default_template_fast_loop {
                 continue;
             }
 
-            let (previous, remaining) = $bitmap.data.split_at_mut(y as usize * stride);
-            let mut rows = previous.rchunks_exact(stride);
-            let prev1 = rows.next().unwrap_or_default();
-            let prev2 = rows.next().unwrap_or_default();
-            let params = $params;
-            let mut window1 = u64::from(prev1.first().copied().unwrap_or(0));
-            let mut window2 = u64::from(prev2.first().copied().unwrap_or(0));
-            let shift1 = WORD_BITS - params.prev1_lookahead;
-            let shift2 = WORD_BITS - params.prev2_lookahead;
-            let mut context = ((window1 >> shift1) as u32 * params.prev1_next_mask)
-                | ((window2 >> shift2) as u32 * params.prev2_next_mask);
+            let has_prev2 = y >= 2;
+            let has_prev1 = y >= 1;
+            let mut val_prev2 = if has_prev2 {
+                $bitmap.get_row_byte(y - 2, 0) << ($params).prev2_initial_shift
+            } else {
+                0
+            };
+            let mut val_prev1 = if has_prev1 {
+                $bitmap.get_row_byte(y - 1, 0)
+            } else {
+                0
+            };
+            let mut context = (val_prev2 & ($params).prev2_initial_mask)
+                | ((val_prev1 >> ($params).prev1_shift) & ($params).prev1_initial_mask);
 
-            for (word, output) in remaining[..stride].iter_mut().enumerate() {
-                window1 =
-                    (window1 << WORD_BITS) | u64::from(prev1.get(word + 1).copied().unwrap_or(0));
-                window2 =
-                    (window2 << WORD_BITS) | u64::from(prev2.get(word + 1).copied().unwrap_or(0));
-                let mut incoming1 = (window1 >> shift1) as u32;
-                let mut incoming2 = if params.prev2_next_mask == 0 {
-                    0
-                } else {
-                    (window2 >> shift2) as u32
-                };
-                let bits = ($bitmap.width - word as u32 * WORD_BITS).min(WORD_BITS);
-                let uniform = |context, mask, a: u32, b: u32| {
-                    if context == 0 && (a | b) & mask == 0 {
-                        Some(0)
-                    } else if context == params.full_context
-                        && a & mask == mask
-                        && (params.prev2_next_mask == 0 || b & mask == mask)
-                    {
-                        Some(1)
-                    } else {
-                        None
-                    }
-                };
-                if bits == WORD_BITS
-                    && let Some(color) = uniform(context, u32::MAX, incoming1, incoming2)
-                {
+            let mut byte_idx = 0;
+            while byte_idx < full_bytes {
+                if byte_idx % WORD_BYTES as usize == 0 && byte_idx + WORD_BYTES as usize <= full_bytes {
+                    let word = y as usize * stride + byte_idx / WORD_BYTES as usize;
                     let state = $contexts[context as usize];
-                    if state.mps() == color && $decoder.decode_mps_run(state, WORD_BITS) {
-                        *output = color.wrapping_neg();
+                    let fill = if state.mps() == 1 { Word::MAX } else { 0 };
+                    let uniform = |row: usize| {
+                        if y as usize >= row {
+                            let start = word - row * stride;
+                            $bitmap.data[start] == fill && $bitmap.data[start + 1] == fill
+                        } else {
+                            fill == 0
+                        }
+                    };
+                    if context == fill & ($params).full_context
+                        && uniform(1)
+                        && (($params).prev2_next_mask == 0 || uniform(2))
+                        && $decoder.decode_mps_run(state, WORD_BITS)
+                    {
+                        $bitmap.data[word] = fill;
+                        val_prev1 = fill;
+                        val_prev2 = fill << ($params).prev2_initial_shift;
+                        byte_idx += WORD_BYTES as usize;
                         continue;
                     }
                 }
 
-                let mut value = 0_u32;
-                for offset in (0..bits).step_by(BYTE_BITS as usize) {
-                    let count = (bits - offset).min(BYTE_BITS);
-                    if count == BYTE_BITS
-                        && let Some(color) = uniform(context, 0xff00_0000, incoming1, incoming2)
-                    {
-                        let state = $contexts[context as usize];
-                        if state.mps() == color && $decoder.decode_mps_run(state, BYTE_BITS) {
-                            value = value << BYTE_BITS | (color.wrapping_neg() & 0xff);
-                            incoming1 <<= BYTE_BITS;
-                            incoming2 <<= BYTE_BITS;
-                            continue;
-                        }
-                    }
-                    for _ in 0..count {
-                        let pixel = $decoder.read_bit(&mut $contexts[context as usize]);
-                        value = (value << 1) | pixel;
-                        context = ((context & params.shift_mask) << 1)
-                            | pixel
-                            | ((incoming1 >> WORD_SHIFT) * params.prev1_next_mask)
-                            | ((incoming2 >> WORD_SHIFT) * params.prev2_next_mask);
-                        incoming1 <<= 1;
-                        incoming2 <<= 1;
+                val_prev2 = if has_prev2 {
+                    (val_prev2 << BYTE_BITS)
+                        | ($bitmap.get_row_byte(y - 2, byte_idx + 1)
+                            << ($params).prev2_initial_shift)
+                } else {
+                    0
+                };
+                val_prev1 = if has_prev1 {
+                    (val_prev1 << BYTE_BITS) | $bitmap.get_row_byte(y - 1, byte_idx + 1)
+                } else {
+                    0
+                };
+
+                // A uniform context plus 8 MPS decodes without renormalization yields 8 pixels of that color.
+                let prev2_mask = ($params).prev2_next_mask * 0xff;
+                let prev1_mask = ($params).prev1_next_mask * 0xff;
+                let incoming_prev2 = val_prev2 & prev2_mask;
+                let incoming_prev1 = (val_prev1 >> ($params).prev1_shift) & prev1_mask;
+                let uniform_color = if context == 0 && incoming_prev2 == 0 && incoming_prev1 == 0 {
+                    Some(0)
+                } else if context == ($params).full_context
+                    && incoming_prev2 == prev2_mask
+                    && incoming_prev1 == prev1_mask
+                {
+                    Some(1)
+                } else {
+                    None
+                };
+
+                if let Some(color) = uniform_color {
+                    let state = $contexts[context as usize];
+
+                    if state.mps() == color && $decoder.decode_mps_run(state, BYTE_BITS) {
+                        $bitmap.set_row_byte(y, byte_idx, if color == 1 { 0xff } else { 0 });
+                        byte_idx += 1;
+                        continue;
                     }
                 }
-                *output = value << (WORD_BITS - bits);
+
+                let mut byte = 0;
+
+                for bit in (0..BYTE_BITS).rev() {
+                    let pixel = $decoder.read_bit(&mut $contexts[context as usize]);
+                    byte |= (pixel as u8) << bit;
+                    context = ((context & ($params).shift_mask) << 1)
+                        | pixel
+                        | ((val_prev2 >> bit) & ($params).prev2_next_mask)
+                        | ((val_prev1 >> (bit + ($params).prev1_shift))
+                            & ($params).prev1_next_mask);
+                }
+
+                $bitmap.set_row_byte(y, byte_idx, byte);
+                byte_idx += 1;
             }
+
+            val_prev2 <<= BYTE_BITS;
+            val_prev1 <<= BYTE_BITS;
+            let mut byte = 0;
+            for k in 0..last_byte_bits {
+                let pixel = $decoder.read_bit(&mut $contexts[context as usize]);
+                byte |= (pixel as u8) << (u8::BITS - 1 - k);
+                context = ((context & ($params).shift_mask) << 1)
+                    | pixel
+                    | ((val_prev2 >> (u8::BITS - 1 - k)) & ($params).prev2_next_mask)
+                    | ((val_prev1 >> (u8::BITS - 1 + ($params).prev1_shift - k))
+                        & ($params).prev1_next_mask);
+            }
+            $bitmap.set_row_byte(y, full_bytes, byte);
         }
     }};
 }
@@ -953,8 +1011,10 @@ impl<'a> ContextGatherer<'a> {
 
 #[derive(Clone, Copy)]
 struct DefaultTemplateFastParams {
-    prev1_lookahead: u32,
-    prev2_lookahead: u32,
+    prev2_initial_shift: u32,
+    prev2_initial_mask: u32,
+    prev1_shift: u32,
+    prev1_initial_mask: u32,
     shift_mask: u32,
     prev2_next_mask: u32,
     prev1_next_mask: u32,
@@ -962,8 +1022,10 @@ struct DefaultTemplateFastParams {
 }
 
 const DEFAULT_TEMPLATE0_FAST_PARAMS: DefaultTemplateFastParams = DefaultTemplateFastParams {
-    prev1_lookahead: 4,
-    prev2_lookahead: 3,
+    prev2_initial_shift: 6,
+    prev2_initial_mask: 0xf800,
+    prev1_shift: 0,
+    prev1_initial_mask: 0x07f0,
     shift_mask: 0x7bf7,
     prev2_next_mask: 0x0800,
     prev1_next_mask: 0x0010,
@@ -971,8 +1033,10 @@ const DEFAULT_TEMPLATE0_FAST_PARAMS: DefaultTemplateFastParams = DefaultTemplate
 };
 
 const DEFAULT_TEMPLATE1_FAST_PARAMS: DefaultTemplateFastParams = DefaultTemplateFastParams {
-    prev1_lookahead: 4,
-    prev2_lookahead: 3,
+    prev2_initial_shift: 4,
+    prev2_initial_mask: 0x1e00,
+    prev1_shift: 1,
+    prev1_initial_mask: 0x01f8,
     shift_mask: 0x0efb,
     prev2_next_mask: 0x0200,
     prev1_next_mask: 0x0008,
@@ -980,8 +1044,10 @@ const DEFAULT_TEMPLATE1_FAST_PARAMS: DefaultTemplateFastParams = DefaultTemplate
 };
 
 const DEFAULT_TEMPLATE2_FAST_PARAMS: DefaultTemplateFastParams = DefaultTemplateFastParams {
-    prev1_lookahead: 3,
-    prev2_lookahead: 2,
+    prev2_initial_shift: 1,
+    prev2_initial_mask: 0x0380,
+    prev1_shift: 3,
+    prev1_initial_mask: 0x007c,
     shift_mask: 0x01bd,
     prev2_next_mask: 0x0080,
     prev1_next_mask: 0x0004,
@@ -989,8 +1055,10 @@ const DEFAULT_TEMPLATE2_FAST_PARAMS: DefaultTemplateFastParams = DefaultTemplate
 };
 
 const DEFAULT_TEMPLATE3_FAST_PARAMS: DefaultTemplateFastParams = DefaultTemplateFastParams {
-    prev1_lookahead: 3,
-    prev2_lookahead: 0,
+    prev2_initial_shift: 0,
+    prev2_initial_mask: 0x0000,
+    prev1_shift: 1,
+    prev1_initial_mask: 0x03f0,
     shift_mask: 0x01f7,
     prev2_next_mask: 0x0000,
     prev1_next_mask: 0x0010,
