@@ -551,50 +551,39 @@ impl<'a> ResolutionTile<'a> {
             .num_decomposition_levels()
             - self.resolution;
 
-        let x_stride =
-            1_u32.checked_shl(self.precinct_exponent_x().checked_add(nl_minus_r)? as u32)?;
-        let y_stride =
-            1_u32.checked_shl(self.precinct_exponent_y().checked_add(nl_minus_r)? as u32)?;
+        let x_stride = 1_u64 << (self.precinct_exponent_x() + nl_minus_r);
+        let y_stride = 1_u64 << (self.precinct_exponent_y() + nl_minus_r);
+        let size_info = &self.component_tile.component_info.size_info;
+        let precinct_x_step = u64::from(size_info.horizontal_resolution) * x_stride;
+        let precinct_y_step = u64::from(size_info.vertical_resolution) * y_stride;
 
-        let precinct_x_step = (self
-            .component_tile
-            .component_info
-            .size_info
-            .horizontal_resolution as u32)
-            .checked_mul(x_stride)?;
+        let mut r_x = u64::from(self.component_tile.tile.rect.x0);
+        let mut r_y = u64::from(self.component_tile.tile.rect.y0);
 
-        let precinct_y_step = (self
-            .component_tile
-            .component_info
-            .size_info
-            .vertical_resolution as u32)
-            .checked_mul(y_stride)?;
-
-        let mut r_x = self.component_tile.tile.rect.x0;
-        let mut r_y = self.component_tile.tile.rect.y0;
-
-        if !r_x.is_multiple_of(precinct_x_step)
-            && (self.rect.x0 * (1 << nl_minus_r)).is_multiple_of(x_stride)
-        {
-            r_x = r_x.checked_next_multiple_of(precinct_x_step)?;
+        if self.rect.x0.is_multiple_of(1 << self.precinct_exponent_x()) {
+            r_x = r_x.next_multiple_of(precinct_x_step);
         }
 
-        if !r_y.is_multiple_of(precinct_y_step)
-            && (self.rect.y0 * (1 << nl_minus_r)).is_multiple_of(y_stride)
-        {
-            r_y = r_y.checked_next_multiple_of(precinct_y_step)?;
+        if self.rect.y0.is_multiple_of(1 << self.precinct_exponent_y()) {
+            r_y = r_y.next_multiple_of(precinct_y_step);
         }
 
-        let iter = (0..num_precincts_y).flat_map(move |y| {
+        let rows = if num_precincts_x == 0 {
+            0
+        } else {
+            num_precincts_y
+        };
+        let iter = (0..rows).flat_map(move |y| {
             let y0 = y * ppy_pow2 + y_start;
             let mut r_x = r_x;
 
             let res = (0..num_precincts_x).map(move |x| {
                 let x0 = x * ppx_pow2 + x_start;
 
+                // Every emitted precinct intersects the tile, so its position fits in u32.
                 let data = PrecinctData {
-                    r_x,
-                    r_y,
+                    r_x: r_x as u32,
+                    r_y: r_y as u32,
                     rect: IntRect::from_xywh(x0, y0, ppx_pow2, ppy_pow2),
                     idx: num_precincts_x as u64 * y as u64 + x as u64,
                 };
@@ -690,6 +679,76 @@ mod tests {
         CodingStyleParameters, ComponentSizeInfo, QuantizationInfo, QuantizationStyle, SizeData,
         WaveletTransform,
     };
+
+    const TINY_CODESTREAM: &[u8] = &[
+        0xff, 0x4f, 0xff, 0x51, 0x00, 0x29, 0x00, 0x00, 0x00, 0x00, 0x00, 0x03, 0x00, 0x00, 0x00,
+        0x05, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x03, 0x00, 0x00,
+        0x00, 0x05, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x07, 0x01, 0x01,
+        0xff, 0x52, 0x00, 0x0c, 0x00, 0x00, 0x00, 0x01, 0x00, 0x03, 0x04, 0x04, 0x00, 0x01, 0xff,
+        0x5c, 0x00, 0x0d, 0x40, 0x40, 0x48, 0x48, 0x50, 0x48, 0x48, 0x50, 0x48, 0x48, 0x50, 0xff,
+        0x64, 0x00, 0x25, 0x00, 0x01, 0x43, 0x72, 0x65, 0x61, 0x74, 0x65, 0x64, 0x20, 0x62, 0x79,
+        0x20, 0x4f, 0x70, 0x65, 0x6e, 0x4a, 0x50, 0x45, 0x47, 0x20, 0x76, 0x65, 0x72, 0x73, 0x69,
+        0x6f, 0x6e, 0x20, 0x32, 0x2e, 0x35, 0x2e, 0x34, 0xff, 0x90, 0x00, 0x0a, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x30, 0x00, 0x01, 0xff, 0x93, 0xc0, 0x74, 0x10, 0x09, 0xc0, 0xf9, 0x00, 0x80,
+        0x03, 0xc1, 0xf3, 0x82, 0x80, 0x21, 0x80, 0x10, 0x80, 0x06, 0x67, 0x03, 0x07, 0xc0, 0xf9,
+        0x01, 0x40, 0x3a, 0x14, 0x00, 0x84, 0x03, 0xb0, 0x0e, 0xd4, 0x00, 0xff, 0xd9,
+    ];
+
+    fn tiny_tile(levels: u8, precinct: u8) -> Tile<'static> {
+        let stream =
+            crate::j2c::parse_raw(TINY_CODESTREAM, &crate::DecodeSettings::default()).unwrap();
+        let mut tile = Tile::new(0, &stream.header);
+        let params = &mut tile.component_infos[0].coding_style.parameters;
+        params.num_decomposition_levels = levels;
+        params.num_resolution_levels = levels + 1;
+        params.precinct_exponents = vec![(precinct, precinct); usize::from(levels + 1)];
+        tile
+    }
+
+    #[test]
+    fn blocks_at_grid_limit() {
+        use crate::cancel::Cancel;
+        use crate::j2c::{build, decode::DecompositionStorage};
+
+        let end = u32::MAX;
+        let rect = IntRect::from_ltrb(end - 1, end - 1, end, end);
+        for levels in 0..=2 {
+            let mut tile = tiny_tile(levels, 15);
+            tile.rect = rect;
+            let mut storage = DecompositionStorage::default();
+            build::build(&tile, &mut storage, 0, Cancel(None)).unwrap();
+            assert_eq!(storage.code_blocks.len(), 1);
+            assert_eq!(storage.code_blocks[0].rect.area(), 1);
+            if levels == 0 {
+                assert_eq!(storage.precincts.len(), 1);
+                assert_eq!(storage.code_blocks[0].rect, rect);
+            }
+        }
+    }
+
+    #[test]
+    fn empty_and_terminal_precincts_at_large_origins() {
+        let mut tile = tiny_tile(4, 1);
+        let max = u32::MAX;
+        for (x, y, width, height) in [(max - 7, 0, 1, max), (0, max - 7, max, 1)] {
+            tile.rect = IntRect::from_xywh(x, y, width, height);
+            let resolution =
+                ResolutionTile::new(ComponentTile::new(&tile, &tile.component_infos[0]), 0);
+            assert_eq!(resolution.num_precincts(), 0);
+            assert!(resolution.precincts().unwrap().next().is_none());
+        }
+        for (x, y) in [(max - 31, 0), (0, max - 31)] {
+            tile.rect = IntRect::from_xywh(x, y, 1, 1);
+            let resolution =
+                ResolutionTile::new(ComponentTile::new(&tile, &tile.component_infos[0]), 0);
+            let positions: Vec<_> = resolution
+                .precincts()
+                .unwrap()
+                .map(|p| (p.r_x, p.r_y))
+                .collect();
+            assert_eq!(positions, [(x, y)]);
+        }
+    }
 
     #[test]
     fn test_jpeg2000_standard_example_b4() {

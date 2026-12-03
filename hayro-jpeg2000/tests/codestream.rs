@@ -355,3 +355,35 @@ fn coc_wavelet_per_component() {
         reference("main_rgb").tolerance(1),
     );
 }
+
+#[test]
+fn reference_grid_limit() {
+    for (case, width, samples) in [
+        ("pixel", 1, &[129][..]),
+        ("one_level", 1, &[129]),
+        ("subsampled", 1, &[129]),
+        ("mixed", 1, &[129, 127]),
+        ("deep", 1, &[129]),
+        ("deep_subsampled", 1, &[129]),
+        ("wide", 2, &[129, 127]),
+    ] {
+        for order in ["lrcp", "rpcl"] {
+            check_grid(&format!("codestream_grid_{case}_{order}"), width, samples);
+        }
+    }
+}
+
+#[test]
+fn rpcl_precinct_position_near_grid_limit() {
+    check_grid("codestream_grid_rpcl_boundary", 2, &[127, 129, 127, 128]);
+}
+
+fn check_grid(stream: &str, width: u32, samples: &[u8]) {
+    let settings = DecodeSettings {
+        strict: true,
+        ..Default::default()
+    };
+    let image = decode(stream, &settings).unwrap();
+    assert_eq!((image.width, image.height), (width, 1), "{stream}");
+    assert_eq!(image.samples, samples, "{stream}");
+}
