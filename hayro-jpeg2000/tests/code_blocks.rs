@@ -118,3 +118,11 @@ fn no_coding_passes() {
         reference("code_blocks_no_coding_passes"),
     );
 }
+
+#[test]
+fn short_stripes_two_layers() {
+    check(
+        "code_blocks_short_stripes_two_layers",
+        reference("main_r_crop_5_3_61_47"),
+    );
+}

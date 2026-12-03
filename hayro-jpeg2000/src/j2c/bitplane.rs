@@ -387,7 +387,9 @@ impl Default for BitPlaneDecodeContext {
 
 impl BitPlaneDecodeContext {
     fn can_use_fast_path(&self) -> bool {
-        self.height.is_multiple_of(4) && !self.style.vertically_causal_context
+        !self.style.vertically_causal_context
+            && !self.style.selective_arithmetic_coding_bypass
+            && !self.style.termination_on_each_pass
     }
 
     pub(crate) fn reset(
@@ -407,23 +409,24 @@ impl BitPlaneDecodeContext {
         self.coefficients
             .resize(num_coefficients, Coefficient::default());
 
-        self.neighbor_significances.clear();
-        self.neighbor_significances
-            .resize(num_coefficients, NeighborSignificances::default());
-
         self.coefficient_states.clear();
         self.coefficient_states
             .resize(num_coefficients, CoefficientState::default());
-
-        self.stripe_flags.clear();
-        self.stripe_flags
-            .resize((height.div_ceil(4) + 2) as usize * padded_width as usize, 0);
 
         self.width = width;
         self.padded_width = padded_width;
         self.height = height;
         self.sub_band_type = sub_band_type;
         self.style = *code_block_style;
+        if self.can_use_fast_path() {
+            self.stripe_flags.clear();
+            self.stripe_flags
+                .resize((height.div_ceil(4) + 2) as usize * padded_width as usize, 0);
+        } else {
+            self.neighbor_significances.clear();
+            self.neighbor_significances
+                .resize(num_coefficients, NeighborSignificances::default());
+        }
         self.reset_contexts();
 
         // Lenient on files whose missing bitplanes exceed the total (issue 399).
@@ -972,8 +975,6 @@ mod fast_path {
                             return None;
                         }
                     }
-
-                    reset_for_next_bitplane(ctx);
                 }
                 1 => significance_propagation_pass(ctx, decoder),
                 2 => magnitude_refinement_pass(ctx, decoder),
@@ -996,22 +997,7 @@ mod fast_path {
             #[inline(always)]
             |ctx, column| {
                 let mut flags = column.flags;
-                let use_rl = flags == 0;
-
-                macro_rules! cleanup {
-                    ($coefficient_in_stripe:expr) => {
-                        cleanup_coefficient(
-                            ctx,
-                            decoder,
-                            zero_contexts,
-                            column,
-                            &mut flags,
-                            $coefficient_in_stripe,
-                            true,
-                            false,
-                        )
-                    };
-                }
+                let use_rl = column.rows == 4 && flags == 0;
 
                 if use_rl {
                     let bit = decoder.read_bit(&mut ctx.contexts[17]);
@@ -1029,10 +1015,21 @@ mod fast_path {
                         );
                     }
                 } else {
-                    cleanup!(0);
-                    cleanup!(1);
-                    cleanup!(2);
-                    cleanup!(3);
+                    column.for_each_row(
+                        #[inline(always)]
+                        |row| {
+                            cleanup_coefficient(
+                                ctx,
+                                decoder,
+                                zero_contexts,
+                                column,
+                                &mut flags,
+                                row,
+                                true,
+                                false,
+                            );
+                        },
+                    );
                 }
 
                 flags & !FLAG_ZERO_CODED_ALL
@@ -1144,24 +1141,20 @@ mod fast_path {
             |ctx, column| {
                 let mut flags = column.flags;
 
-                macro_rules! propagate {
-                    ($coefficient_in_stripe:expr) => {
-                        significance_propagation_coefficient(
-                            ctx,
-                            decoder,
-                            zero_contexts,
-                            column,
-                            &mut flags,
-                            $coefficient_in_stripe,
-                        )
-                    };
-                }
-
                 if flags != 0 {
-                    propagate!(0);
-                    propagate!(1);
-                    propagate!(2);
-                    propagate!(3);
+                    column.for_each_row(
+                        #[inline(always)]
+                        |row| {
+                            significance_propagation_coefficient(
+                                ctx,
+                                decoder,
+                                zero_contexts,
+                                column,
+                                &mut flags,
+                                row,
+                            );
+                        },
+                    );
                 }
 
                 flags
@@ -1211,23 +1204,13 @@ mod fast_path {
             |ctx, column| {
                 let mut flags = column.flags;
 
-                macro_rules! refine {
-                    ($coefficient_in_stripe:expr) => {
-                        magnitude_refinement_coefficient(
-                            ctx,
-                            decoder,
-                            column,
-                            &mut flags,
-                            $coefficient_in_stripe,
-                        )
-                    };
-                }
-
                 if flags != 0 {
-                    refine!(0);
-                    refine!(1);
-                    refine!(2);
-                    refine!(3);
+                    column.for_each_row(
+                        #[inline(always)]
+                        |row| {
+                            magnitude_refinement_coefficient(ctx, decoder, column, &mut flags, row);
+                        },
+                    );
                 }
 
                 flags
@@ -1317,19 +1300,29 @@ mod fast_path {
         }
     }
 
-    #[inline(always)]
-    fn reset_for_next_bitplane(ctx: &mut BitPlaneDecodeContext) {
-        for flags in &mut ctx.stripe_flags {
-            *flags &= !FLAG_ZERO_CODED_ALL;
-        }
-    }
-
     #[derive(Copy, Clone)]
     struct StripeColumn {
+        rows: u32,
         flag_idx: usize,
         coefficient_idx: usize,
         flags: u32,
         stride: usize,
+    }
+
+    impl StripeColumn {
+        #[inline(always)]
+        fn for_each_row(self, mut action: impl FnMut(u32)) {
+            if self.rows == 4 {
+                action(0);
+                action(1);
+                action(2);
+                action(3);
+            } else {
+                for row in 0..self.rows {
+                    action(row);
+                }
+            }
+        }
     }
 
     #[inline(always)]
@@ -1337,29 +1330,35 @@ mod fast_path {
         ctx: &mut BitPlaneDecodeContext,
         mut action: impl FnMut(&mut BitPlaneDecodeContext, StripeColumn) -> u32,
     ) {
-        let width = ctx.width as usize;
+        for stripe in 0..ctx.height / 4 {
+            visit_stripe(ctx, stripe, 4, &mut action);
+        }
+        if !ctx.height.is_multiple_of(4) {
+            visit_stripe(ctx, ctx.height / 4, ctx.height % 4, &mut action);
+        }
+    }
+
+    #[inline(always)]
+    fn visit_stripe(
+        ctx: &mut BitPlaneDecodeContext,
+        stripe: u32,
+        rows: u32,
+        action: &mut impl FnMut(&mut BitPlaneDecodeContext, StripeColumn) -> u32,
+    ) {
         let stride = ctx.padded_width as usize;
-        let stripe_count = (ctx.height / 4) as usize;
         let padding = COEFFICIENTS_PADDING as usize;
-        let mut flag_base = padding * stride + padding;
-        let mut coefficient_base = padding * stride + padding;
-
-        for _ in 0..stripe_count {
-            for x in 0..width {
-                let flag_idx = flag_base + x;
-                let column = StripeColumn {
-                    flag_idx,
-                    coefficient_idx: coefficient_base + x,
-                    flags: ctx.stripe_flags[flag_idx],
-                    stride,
-                };
-                let flags = action(ctx, column);
-
-                ctx.stripe_flags[flag_idx] = flags;
-            }
-
-            flag_base += stride;
-            coefficient_base += 4 * stride;
+        let flag_base = (padding + stripe as usize) * stride + padding;
+        let coefficient_base = (padding + 4 * stripe as usize) * stride + padding;
+        for x in 0..ctx.width as usize {
+            let flag_idx = flag_base + x;
+            let column = StripeColumn {
+                rows,
+                flag_idx,
+                coefficient_idx: coefficient_base + x,
+                flags: ctx.stripe_flags[flag_idx],
+                stride,
+            };
+            ctx.stripe_flags[flag_idx] = action(ctx, column);
         }
     }
 
@@ -1492,5 +1491,104 @@ mod fast_path {
             | ((((flags & FLAG_SIGNIFICANT_RIGHT as usize) != 0) as usize) << 2)
             | ((((flags & FLAG_SIGNIFICANT_BOTTOM_RIGHT as usize) != 0) as usize) << 1)
             | (((flags & FLAG_SIGNIFICANT_BOTTOM as usize) != 0) as usize)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::j2c::{
+        build::{Layer, Segment},
+        rect::IntRect,
+    };
+
+    #[test]
+    fn packed_partial_stripes_match_general_passes() {
+        let data: [u8; 96] = core::array::from_fn(|i| (i * 197 + 39) as u8);
+        for height in 1..=7 {
+            for passes in 0..=16 {
+                for layers in 1..=2 {
+                    let block = CodeBlock {
+                        rect: IntRect::from_xywh(0, 0, 9, height),
+                        x_idx: 0,
+                        y_idx: 0,
+                        layers: 0..layers,
+                        has_been_included: true,
+                        missing_bit_planes: 0,
+                        number_of_coding_passes: passes,
+                        l_block: 3,
+                        non_empty_layer_count: layers as u8,
+                    };
+                    let mut storage = DecompositionStorage::default();
+                    for (i, bytes) in data.chunks(data.len() / layers).enumerate() {
+                        storage.layers.push(Layer {
+                            segments: Some(i..i + 1),
+                        });
+                        storage.segments.push(Segment {
+                            idx: 0,
+                            coding_pases: if layers == 1 {
+                                passes
+                            } else if i == 0 {
+                                passes / 2
+                            } else {
+                                passes - passes / 2
+                            },
+                            data_length: bytes.len() as u32,
+                            data: bytes,
+                        });
+                    }
+                    let mut packed = BitPlaneDecodeContext::default();
+                    packed
+                        .reset(
+                            &block,
+                            SubBandType::HighLow,
+                            &CodeBlockStyle::default(),
+                            6,
+                            true,
+                        )
+                        .unwrap();
+                    assert!(packed.can_use_fast_path());
+                    decode_inner(
+                        &block,
+                        &storage,
+                        &mut packed,
+                        &mut BitPlaneDecodeBuffers::default(),
+                    )
+                    .unwrap();
+
+                    let mut general = BitPlaneDecodeContext::default();
+                    general
+                        .reset(
+                            &block,
+                            SubBandType::HighLow,
+                            &CodeBlockStyle {
+                                termination_on_each_pass: true,
+                                ..Default::default()
+                            },
+                            6,
+                            true,
+                        )
+                        .unwrap();
+                    handle_coding_passes(
+                        0,
+                        passes,
+                        &mut general,
+                        &mut ArithmeticDecoder::new(&data),
+                    )
+                    .unwrap();
+                    for ((pc, ps), (gc, gs)) in
+                        packed.coefficient_rows().zip(general.coefficient_rows())
+                    {
+                        for i in 0..pc.len() {
+                            assert_eq!(
+                                (pc[i].0, ps[i].decoded_bit_position()),
+                                (gc[i].0, gs[i].decoded_bit_position()),
+                                "height {height}, passes {passes}, layers {layers}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
     }
 }
