@@ -282,7 +282,14 @@ impl StandardKind {
             Some(Width::Missing) => Some(self.missing_width),
             None => self
                 .code_to_ps_name(code)
-                .and_then(|c| self.base_font.get_width(c)),
+                .and_then(|c| self.base_font.get_width(c))
+                .or_else(|| {
+                    let glyph = self.map_code(code);
+                    if glyph == GlyphId::NOTDEF {
+                        return None;
+                    }
+                    self.program.substitute_advance_width(glyph)
+                }),
         }
     }
 
@@ -392,4 +399,42 @@ enum StandardFontFamily {
     Helvetica,
     Courier,
     Times,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{FontCache, FontResolverFn};
+    use hayro_syntax::object::FromBytes;
+    use std::sync::Arc;
+
+    const LARGE_EM_CFF: [u8; 73] = [
+        0x01, 0x00, 0x04, 0x01, 0x00, 0x01, 0x01, 0x01, 0x05, 0x54, 0x65, 0x73, 0x74, 0x00, 0x01,
+        0x01, 0x01, 0x19, 0x1e, 0x5c, 0x5f, 0x8b, 0x8b, 0x1e, 0x5c, 0x5f, 0x8b, 0x8b, 0x0c, 0x07,
+        0x8b, 0x8b, 0xef, 0xef, 0x05, 0xc1, 0x0f, 0x8b, 0xd4, 0x12, 0xc4, 0x11, 0x00, 0x01, 0x01,
+        0x01, 0x06, 0x41, 0x6c, 0x70, 0x68, 0x61, 0x00, 0x00, 0x00, 0x01, 0x87, 0x00, 0x02, 0x01,
+        0x01, 0x02, 0x0b, 0x0e, 0xf9, 0x66, 0x8b, 0x8b, 0x15, 0xef, 0xef, 0x05, 0x0e,
+    ];
+
+    fn alpha_width(data: &'static [u8]) -> f32 {
+        let dict = Dict::from_bytes(
+            b"<< /BaseFont /Helvetica /Encoding << /Differences [65 /Alpha] >> >>",
+        )
+        .unwrap();
+        let resolver: FontResolverFn = Arc::new(move |_| Some((Arc::new(data), 0)));
+        let cache = FontCache::new();
+        let font = StandardKind::new(&dict, &cache.program_loader(&resolver)).unwrap();
+
+        font.glyph_width(65).unwrap()
+    }
+
+    #[test]
+    fn standalone_substitute_advance() {
+        assert_eq!(
+            alpha_width(include_bytes!("../assets/FoxitSymbol.pfb")),
+            722.0
+        );
+        let width = alpha_width(&LARGE_EM_CFF);
+        assert!((width - 36.1).abs() < 0.01, "{width}");
+    }
 }
