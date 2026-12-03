@@ -27,39 +27,49 @@ pub(crate) mod flate {
 
     #[cfg(feature = "unsafe")]
     fn inflate(mut data: &[u8], zero_window: bool) -> Result<Vec<u8>, Vec<u8>> {
+        use core::cell::Cell;
         use zlib_rs::{Inflate, InflateFlush, Status};
 
+        std::thread_local! {
+            static INFLATER: Cell<Option<Inflate>> = const { Cell::new(None) };
+        }
         static ZEROS: [u8; WINDOW_SIZE] = [0; WINDOW_SIZE];
 
-        let mut inflate = Inflate::new(false, 15);
+        let mut inflate = match INFLATER.try_with(Cell::take) {
+            Ok(Some(mut inflate)) => {
+                inflate.reset(false);
+                inflate
+            }
+            _ => Inflate::new(false, 15),
+        };
         if zero_window {
             inflate.set_dictionary(&ZEROS).ok();
         }
-        let mut out = Vec::new();
+
+        let mut out = Vec::with_capacity(data.len().clamp(512, WINDOW_SIZE));
         let mut written = 0;
-
-        loop {
-            out.resize((out.len() * 2).max(WINDOW_SIZE), 0);
-
+        let result = loop {
+            if written == out.len() {
+                out.reserve(1);
+                out.resize(out.capacity(), 0);
+            }
             let (total_in, total_out) = (inflate.total_in(), inflate.total_out());
             let result = inflate.decompress(data, &mut out[written..], InflateFlush::Finish);
             let consumed = (inflate.total_in() - total_in) as usize;
             let produced = (inflate.total_out() - total_out) as usize;
             written += produced;
-            data = data.get(consumed..).unwrap_or_default();
+            data = &data[consumed..];
 
             match result {
                 Ok(Status::Ok | Status::BufError) if consumed != 0 || produced != 0 => {}
-                Ok(_) => {
+                _ => {
                     out.truncate(written);
-                    return Ok(out);
-                }
-                Err(_) => {
-                    out.truncate(written);
-                    return Err(out);
+                    break if result.is_ok() { Ok(out) } else { Err(out) };
                 }
             }
-        }
+        };
+        let _ = INFLATER.try_with(|slot| slot.set(Some(inflate)));
+        result
     }
 
     #[cfg(not(feature = "unsafe"))]
@@ -74,9 +84,10 @@ pub(crate) mod flate {
         let mut decompressor = Box::<DecompressorOxide>::default();
         let mut out = vec![0; start];
         let mut written = start;
+        let initial = data.len().clamp(512, WINDOW_SIZE);
 
         loop {
-            out.resize((out.len() * 2).max(WINDOW_SIZE), 0);
+            out.resize((out.len() * 2).max(initial), 0);
 
             let (status, consumed, produced) = decompress(
                 &mut decompressor,
@@ -96,6 +107,40 @@ pub(crate) mod flate {
                     TINFLStatus::Done | TINFLStatus::FailedCannotMakeProgress => Ok(out),
                     _ => Err(out),
                 };
+            }
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        use alloc::vec;
+
+        #[test]
+        fn independent_streams() {
+            let dictionary_match = [0xc3, 0x09, 0x00];
+            assert_eq!(inflate(&dictionary_match, true), Ok(vec![0; 25]));
+            assert_eq!(inflate(&dictionary_match, false), Err(vec![]));
+            assert_eq!(
+                inflate(&[0, 3, 0, 252, 255, 65, 66, 67, 7], false),
+                Err(b"ABC".to_vec())
+            );
+            assert_eq!(
+                inflate(&[1, 3, 0, 252, 255, 65, 66, 67], false),
+                Ok(b"ABC".to_vec())
+            );
+            assert_eq!(
+                inflate(&[1, 3, 0, 252, 255, 65, 66], false),
+                Ok(b"AB".to_vec())
+            );
+        }
+
+        #[test]
+        fn output_boundaries() {
+            for len in [511, 512, 513, WINDOW_SIZE - 1, WINDOW_SIZE, WINDOW_SIZE + 1] {
+                let plain = vec![42; len];
+                let compressed = miniz_oxide::deflate::compress_to_vec(&plain, 6);
+                assert_eq!(inflate(&compressed, false), Ok(plain));
             }
         }
     }

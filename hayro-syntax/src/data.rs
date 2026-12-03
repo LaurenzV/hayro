@@ -89,8 +89,9 @@ impl Data {
 
         // Decoding may resolve other objects, so do it without holding the cache lock.
         let stream = ctx.xref().get_with::<Stream<'_>>(id, ctx)?;
-        let object_stream = ObjectStream::new(&stream)?;
+        let mut object_stream = ObjectStream::new(&stream)?;
 
+        object_stream.shrink_to_fit();
         let mut locked = self.map.get();
         if let Some(&idx) = locked.get(&id) {
             return self.object_streams.get(idx);
