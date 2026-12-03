@@ -227,3 +227,94 @@ fn invalid_stuff_bit() {
         reference("packets_invalid_stuff_bit"),
     );
 }
+
+#[test]
+fn covered_poc_invalid_precinct() {
+    check_error(
+        "packets_poc_covered_invalid_precinct",
+        DecodeSettings::default(),
+        "a progression iterator was invalid",
+    );
+}
+
+mod poc_allocations {
+    use super::*;
+    use std::alloc::{GlobalAlloc, Layout, System};
+    use std::cell::Cell;
+
+    struct Counting;
+
+    #[derive(Clone, Copy, Default)]
+    struct Allocations {
+        live: isize,
+        peak: isize,
+        total: usize,
+    }
+
+    thread_local! {
+        static MEASUREMENT: Cell<Option<Allocations>> = const { Cell::new(None) };
+    }
+
+    unsafe impl GlobalAlloc for Counting {
+        unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+            let ptr = unsafe { System.alloc(layout) };
+            if !ptr.is_null()
+                && let Some(mut counts) = MEASUREMENT.get()
+            {
+                counts.live += layout.size() as isize;
+                counts.peak = counts.peak.max(counts.live);
+                counts.total += layout.size();
+                MEASUREMENT.set(Some(counts));
+            }
+            ptr
+        }
+
+        unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+            if let Some(mut counts) = MEASUREMENT.get() {
+                counts.live -= layout.size() as isize;
+                MEASUREMENT.set(Some(counts));
+            }
+            unsafe { System.dealloc(ptr, layout) }
+        }
+    }
+
+    #[global_allocator]
+    static ALLOCATOR: Counting = Counting;
+
+    fn measured_decode(stream: &str) -> (Vec<u8>, isize, usize) {
+        let data = read_stream(stream);
+        MEASUREMENT.set(Some(Allocations::default()));
+        let image = Image::new(&data, &DecodeSettings::default()).unwrap();
+        let mut ctx = DecoderContext::default();
+        let samples = image.decode(&mut ctx).unwrap().data_u8().unwrap();
+        let counts = MEASUREMENT.take().unwrap();
+        (samples, counts.peak, counts.total)
+    }
+
+    #[test]
+    fn repeated_changes_are_skipped() {
+        let (expected, once_peak, once) = measured_decode("packets_poc_alloc_single");
+        let (actual, many_peak, many) = measured_decode("packets_poc_alloc_repeated");
+        assert_eq!(actual, expected);
+        assert!(
+            many_peak < once_peak + once_peak / 2,
+            "peak grew from {once_peak} to {many_peak} bytes"
+        );
+        assert!(
+            many < 2 * once,
+            "1000 changes allocated {many} bytes in total, against {once} for one"
+        );
+    }
+
+    #[test]
+    fn consecutive_changes_release_the_previous_list() {
+        let (expected, once, _) = measured_decode("packets_poc_alloc_covered");
+        let (actual, split, _) = measured_decode("packets_poc_alloc_split");
+        assert_eq!(actual, expected);
+        assert_eq!(actual.len(), 4096);
+        assert!(
+            split < once + 4096,
+            "two changes peaked at {split} bytes, against {once} for one"
+        );
+    }
+}

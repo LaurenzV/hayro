@@ -1,10 +1,10 @@
 use alloc::boxed::Box;
-use alloc::collections::BTreeSet;
 use alloc::vec;
 use alloc::vec::Vec;
 
 use super::codestream::{Header, ProgressionOrder};
 use super::tile::{ComponentTile, ResolutionTile, Tile};
+use crate::cancel::Cancel;
 use crate::error::{DecodingError, Result};
 use core::cmp::Ordering;
 use core::iter;
@@ -17,6 +17,7 @@ pub(crate) struct ProgressionData {
     pub(crate) precinct: u64,
 }
 
+#[derive(Clone, Copy)]
 pub(crate) struct IteratorInput<'a> {
     layers: (u8, u8),
     tile: &'a Tile<'a>,
@@ -38,6 +39,8 @@ impl<'a> IteratorInput<'a> {
         let max_resolution = tile
             .component_infos
             .iter()
+            .take(usize::from(components.1))
+            .skip(usize::from(components.0))
             .map(|c| c.coding_style.parameters.num_resolution_levels)
             .max()
             .unwrap_or(0);
@@ -54,6 +57,13 @@ impl<'a> IteratorInput<'a> {
             resolutions,
             components,
         }
+    }
+
+    fn cells(self) -> impl Iterator<Item = (usize, usize)> + 'a {
+        (self.min_comp()..self.max_comp()).flat_map(move |c| {
+            (self.min_resolution()..self.max_resolution(c))
+                .map(move |r| (usize::from(c), usize::from(r)))
+        })
     }
 
     fn min_layer(&self) -> u8 {
@@ -114,51 +124,81 @@ impl<'a> IteratorInput<'a> {
     }
 }
 
+pub(crate) type PacketIterator<'a> = Box<dyn Iterator<Item = Result<ProgressionData>> + 'a>;
+
 pub(crate) fn progression_iterator<'a>(
     tile: &'a Tile<'a>,
-    header: &Header,
-) -> Result<Box<dyn Iterator<Item = ProgressionData> + 'a>> {
+    header: &'a Header,
+    cancel: Cancel<'a>,
+) -> Result<PacketIterator<'a>> {
     let progression_changes = if tile.progression_changes.is_empty() {
         &header.progression_changes
     } else {
         &tile.progression_changes
     };
-
+    let tile_input = IteratorInput::new(tile);
     if progression_changes.is_empty() {
-        return progression_order_iterator(IteratorInput::new(tile), tile.progression_order);
+        return Ok(Box::new(
+            progression_order_iterator(tile_input, tile.progression_order)?.map(Ok),
+        ));
     }
-
     let clamp = |value: u16| u8::try_from(value).unwrap_or(u8::MAX);
-
-    let iterators = progression_changes
-        .iter()
-        .map(|change| {
+    let inputs = move || {
+        progression_changes.iter().map(move |change| {
             let input = IteratorInput::new_with_custom_bounds(
                 tile,
                 (change.resolution_start, change.resolution_end),
                 (0, clamp(change.layer_end)),
                 (clamp(change.component_start), clamp(change.component_end)),
             );
-
-            progression_order_iterator(input, change.progression_order)
+            (input, change.progression_order)
         })
-        .collect::<Result<Vec<_>>>()?;
-
-    // Skip packets already emitted by an earlier progression change.
-    let mut included = BTreeSet::new();
-
-    Ok(Box::new(
-        iterators
-            .into_iter()
-            .flatten()
-            .filter(move |data| included.insert(*data)),
-    ))
+    };
+    check_precinct_layouts(tile_input, inputs(), cancel)?;
+    let mut changes = inputs();
+    let mut covered_layer: Vec<_> = tile
+        .component_infos
+        .iter()
+        .map(|c| vec![0_u8; usize::from(c.num_resolution_levels())])
+        .collect();
+    let mut current: Option<(Packets<'a>, IteratorInput<'a>)> = None;
+    let mut next_packet = move || -> Result<Option<ProgressionData>> {
+        loop {
+            if let Some((packets, input)) = &mut current {
+                for packet in packets {
+                    if packet.layer_num
+                        >= covered_layer[usize::from(packet.component)]
+                            [usize::from(packet.resolution)]
+                    {
+                        return Ok(Some(packet));
+                    }
+                    cancel.check()?;
+                }
+                for (c, r) in input.cells() {
+                    covered_layer[c][r] = covered_layer[c][r].max(input.max_layer());
+                }
+                current = None;
+            }
+            let Some((input, order)) = changes.next() else {
+                return Ok(None);
+            };
+            cancel.check()?;
+            if input
+                .cells()
+                .all(|(c, r)| covered_layer[c][r] >= input.max_layer())
+            {
+                continue;
+            }
+            current = Some((progression_order_iterator(input, order)?, input));
+        }
+    };
+    Ok(Box::new(iter::from_fn(move || next_packet().transpose())))
 }
 
 fn progression_order_iterator<'a>(
     input: IteratorInput<'a>,
     progression_order: ProgressionOrder,
-) -> Result<Box<dyn Iterator<Item = ProgressionData> + 'a>> {
+) -> Result<Packets<'a>> {
     Ok(match progression_order {
         ProgressionOrder::LayerResolutionComponentPosition => {
             Box::new(layer_resolution_component_position_progression(input))
@@ -361,4 +401,123 @@ pub(crate) fn component_position_resolution_layer_progression<'a>(
             .then_with(|| p.resolution.cmp(&s.resolution))
             .then_with(|| p.precinct_idx.cmp(&s.precinct_idx))
     })
+}
+
+type Packets<'a> = Box<dyn Iterator<Item = ProgressionData> + 'a>;
+
+fn check_precinct_layouts<'a>(
+    input: IteratorInput<'a>,
+    changes: impl Iterator<Item = (IteratorInput<'a>, ProgressionOrder)>,
+    cancel: Cancel<'_>,
+) -> Result<()> {
+    let mut checked = vec![0_u64; usize::from(input.max_comp())];
+    for (volume, order) in changes {
+        cancel.check()?;
+        if matches!(
+            order,
+            ProgressionOrder::LayerResolutionComponentPosition
+                | ProgressionOrder::ResolutionLayerComponentPosition
+        ) {
+            continue;
+        }
+        for (c, r) in volume.cells() {
+            let bit = 1_u64 << r;
+            if checked[c] & bit == 0 {
+                let component = ComponentTile::new(input.tile, &input.tile.component_infos[c]);
+                if ResolutionTile::new(component, r as u8)
+                    .precincts()
+                    .is_none()
+                {
+                    return Err(DecodingError::InvalidProgressionIterator.into());
+                }
+                checked[c] |= bit;
+            }
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::j2c::codestream::ProgressionChange;
+    use crate::j2c::{parse_raw, tile};
+    use crate::reader::BitReader;
+    use ProgressionOrder::*;
+    use alloc::collections::BTreeSet;
+
+    fn change(
+        components: core::ops::Range<u16>,
+        resolutions: core::ops::Range<u8>,
+        layers: u16,
+        order: ProgressionOrder,
+    ) -> ProgressionChange {
+        ProgressionChange {
+            component_start: components.start,
+            component_end: components.end,
+            resolution_start: resolutions.start,
+            resolution_end: resolutions.end,
+            layer_end: layers,
+            progression_order: order,
+        }
+    }
+
+    fn reference(tile: &Tile<'_>) -> Vec<ProgressionData> {
+        let mut seen = BTreeSet::new();
+        tile.progression_changes
+            .iter()
+            .flat_map(|change| {
+                progression_order_iterator(IteratorInput::new(tile), change.progression_order)
+                    .unwrap()
+                    .filter(move |p| {
+                        (usize::from(change.component_start)..usize::from(change.component_end))
+                            .contains(&usize::from(p.component))
+                            && (change.resolution_start..change.resolution_end)
+                                .contains(&p.resolution)
+                            && u16::from(p.layer_num) < change.layer_end
+                    })
+            })
+            .filter(|packet| seen.insert(*packet))
+            .collect()
+    }
+
+    const MULTI_PRECINCT_CODESTREAM: &[u8] = &[
+        0xff, 0x4f, 0xff, 0x51, 0x00, 0x2f, 0x00, 0x00, 0x00, 0x00, 0x00, 0x80, 0x00, 0x00, 0x00,
+        0x60, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x80, 0x00, 0x00,
+        0x00, 0x60, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x03, 0x07, 0x01, 0x01,
+        0x07, 0x01, 0x01, 0x07, 0x01, 0x01, 0xff, 0x52, 0x00, 0x0f, 0x01, 0x00, 0x00, 0x03, 0x00,
+        0x02, 0x04, 0x04, 0x00, 0x01, 0x44, 0x54, 0x55, 0xff, 0x5c, 0x00, 0x0a, 0x40, 0x40, 0x48,
+        0x48, 0x50, 0x48, 0x48, 0x50, 0xff, 0x90, 0x00, 0x0a, 0x00, 0x00, 0x00, 0x00, 0x00, 0x0e,
+        0x00, 0x01, 0xff, 0x93, 0xff, 0xd9,
+    ];
+
+    #[test]
+    fn overlapping_changes_match_first_occurrence() {
+        let stream =
+            parse_raw(MULTI_PRECINCT_CODESTREAM, &crate::DecodeSettings::default()).unwrap();
+        let mut tiles = tile::parse(&mut BitReader::new(stream.data), &stream.header).unwrap();
+        let tile = &mut tiles[0];
+        let orders = [
+            LayerResolutionComponentPosition,
+            ResolutionLayerComponentPosition,
+            ResolutionPositionComponentLayer,
+            PositionComponentResolutionLayer,
+            ComponentPositionResolutionLayer,
+        ];
+        for first in orders {
+            for second in orders {
+                tile.progression_changes = vec![
+                    change(0..2, 0..2, 2, first),
+                    change(1..3, 1..3, 1, second),
+                    change(0..2, 0..2, 3, second),
+                ];
+                let actual = progression_iterator(tile, &stream.header, Cancel(None))
+                    .unwrap()
+                    .collect::<Result<Vec<_>>>()
+                    .unwrap();
+                assert_eq!(actual.len(), 104);
+                assert_eq!(actual, reference(tile), "{first:?} then {second:?}");
+            }
+        }
+    }
 }
