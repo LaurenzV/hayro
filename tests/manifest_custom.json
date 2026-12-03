@@ -1538,5 +1538,30 @@
     "id": "pattern_tiling_uncolored_stroke",
     "file": "pdfs/custom/pattern_tiling_uncolored_stroke.pdf",
     "svg": true
+  },
+  {
+    "id": "pattern_cache_transfer",
+    "file": "pdfs/custom/pattern_cache_transfer.pdf",
+    "svg": true
+  },
+  {
+    "id": "pattern_cache_background",
+    "file": "pdfs/custom/pattern_cache_background.pdf",
+    "svg": true
+  },
+  {
+    "id": "pattern_cache_depth",
+    "file": "pdfs/custom/pattern_cache_depth.pdf",
+    "svg": true
+  },
+  {
+    "id": "glyph_cache_transfer",
+    "file": "pdfs/custom/glyph_cache_transfer.pdf",
+    "svg": true
+  },
+  {
+    "id": "glyph_cache_mask_depth",
+    "file": "pdfs/custom/glyph_cache_mask_depth.pdf",
+    "svg": true
   }
 ]
