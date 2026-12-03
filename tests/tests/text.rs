@@ -12,7 +12,7 @@ use hayro_syntax::object::{Dict, Object};
 use std::fmt::Write;
 
 pub(crate) fn tests() -> Vec<Test> {
-    let units: [(&str, fn()); 8] = [
+    let units: [(&str, fn()); 9] = [
         ("text::glyph_names", glyph_names),
         ("text::type3_glyph_names", type3_glyph_names),
         ("text::zapf_dingbats", zapf_dingbats),
@@ -21,6 +21,7 @@ pub(crate) fn tests() -> Vec<Test> {
         ("text::clip_mode", clip_mode),
         ("text::to_unicode_cid_ranges", to_unicode_cid_ranges),
         ("text::embedded_cid_font_ucs2", embedded_cid_font_ucs2),
+        ("text::symbolic_truetype_glyph_names", symbolic_truetype_glyph_names),
     ];
 
     units.map(|(name, run)| Test::unit(name, run)).into()
@@ -86,6 +87,18 @@ fn page_text(file: &[u8]) -> String {
     interpret_page(&pdf.pages()[0], &mut context, &mut collector);
 
     collector.0
+}
+
+fn symbolic_truetype_glyph_names() {
+    // A symbolic TrueType font without `/Encoding`: the text comes from the glyph names in
+    // the font's `post` table.
+    let file = &read("pdfs/custom/font_truetype_7.pdf");
+
+    let text = page_text(file);
+    assert!(
+        text.starts_with("١تﺎﻴﻠﻛ تاﺮﻴﻴﻐﺗ"),
+        "unexpected text: {text}"
+    );
 }
 
 fn glyph_names() {
