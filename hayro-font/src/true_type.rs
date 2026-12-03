@@ -161,7 +161,18 @@ impl TrueTypeFont {
         match &self.kind {
             Kind::Embedded(e) => e
                 .code_to_name(code as u8)
-                .and_then(|name| glyph_name_to_unicode(name, e.is_zapf_dingbats)),
+                .and_then(|name| glyph_name_to_unicode(name, e.is_zapf_dingbats))
+                .or_else(|| {
+                    // A `/Differences` name without a Unicode value is opaque, but the code is
+                    // still named by the base encoding. Names that resolve are never overridden.
+                    if e.differences.contains_key(&(code as u8)) {
+                        e.encoding
+                            .map_code(code as u8)
+                            .and_then(|name| glyph_name_to_unicode(name, e.is_zapf_dingbats))
+                    } else {
+                        None
+                    }
+                }),
             Kind::Standard(s) => s.char_code_to_unicode(code as u8),
         }
 

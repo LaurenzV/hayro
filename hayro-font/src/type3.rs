@@ -154,10 +154,20 @@ impl<'a> Type3Font<'a> {
             }
         }
 
-        u8::try_from(char_code)
-            .ok()
-            .and_then(|code| self.code_to_ps_name(code))
+        let code = u8::try_from(char_code).ok()?;
+        self.code_to_ps_name(code)
             .and_then(|name| glyph_name_to_unicode(name, false))
+            .or_else(|| {
+                // A `/Differences` name without a Unicode value (`/B8`) is opaque, but the code
+                // is still named by the base encoding. Names that resolve are never overridden.
+                if self.encodings.contains_key(&code) {
+                    self.encoding
+                        .map_code(code)
+                        .and_then(|name| glyph_name_to_unicode(name, false))
+                } else {
+                    None
+                }
+            })
     }
 
     pub(crate) fn cache_key(&self) -> u128 {

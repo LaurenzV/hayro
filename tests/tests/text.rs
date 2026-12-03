@@ -12,7 +12,7 @@ use hayro_syntax::object::{Dict, Object};
 use std::fmt::Write;
 
 pub(crate) fn tests() -> Vec<Test> {
-    let units: [(&str, fn()); 8] = [
+    let units: [(&str, fn()); 9] = [
         ("text::glyph_names", glyph_names),
         ("text::type3_glyph_names", type3_glyph_names),
         ("text::zapf_dingbats", zapf_dingbats),
@@ -21,6 +21,7 @@ pub(crate) fn tests() -> Vec<Test> {
         ("text::clip_mode", clip_mode),
         ("text::to_unicode_cid_ranges", to_unicode_cid_ranges),
         ("text::embedded_cid_font_ucs2", embedded_cid_font_ucs2),
+        ("text::type3_differences_base_name", type3_differences_base_name),
     ];
 
     units.map(|(name, run)| Test::unit(name, run)).into()
@@ -137,4 +138,11 @@ fn embedded_cid_font_ucs2() {
     let file = &read("pdfs/text/embedded_cid_font_ucs2.pdf");
 
     assert_eq!(page_text(file), "가나다あいう");
+}
+
+// The `/Differences` name `/B8` has no Unicode value, but the base encoding names the same code `A`.
+fn type3_differences_base_name() {
+    let file = &read("pdfs/text/type3_differences_base_name.pdf");
+
+    assert_eq!(page_text(file), "A");
 }
