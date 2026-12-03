@@ -17,6 +17,11 @@ pub(crate) fn decode(
         return None;
     }
 
+    #[cfg(feature = "std")]
+    if let Some(result) = super::dct_strips::decode(data, params, image_params) {
+        return Some(result);
+    }
+
     // Some JPEGs have bogus oversized dimensions, so patch them from the image dictionary.
     let data = maybe_patch_jpeg_dimensions(data, image_params)?;
 
@@ -86,6 +91,7 @@ pub(crate) fn decode(
         bits_per_component: 8,
         width,
         height,
+        region: None,
     };
 
     Some(FilterResult {

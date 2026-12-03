@@ -209,12 +209,16 @@ impl<'a> ImageXObject<'a> {
     pub(crate) fn decoded_image(
         &self,
         target_dimension: Option<(u32, u32)>,
+        region: Option<[u32; 4]>,
     ) -> Option<DecodedImage> {
         if self.kind.is_mask() {
             return None;
         }
 
-        decode_image(self, target_dimension)
+        // Masks are decoded separately and must match the image, so with a
+        // mask the image is always decoded completely.
+        let region = region.filter(|_| !self.has_mask());
+        decode_image(self, target_dimension, region)
     }
 
     pub(crate) fn width(&self) -> u32 {
@@ -229,7 +233,7 @@ impl<'a> ImageXObject<'a> {
         &self.stream
     }
 
-    fn has_mask(&self) -> bool {
+    pub(crate) fn has_mask(&self) -> bool {
         let dict = self.stream.dict();
 
         dict.contains_key(SMASK_IN_DATA) || dict.contains_key(SMASK) || dict.contains_key(MASK)

@@ -16,8 +16,9 @@ pub(crate) struct DecodedImage {
 pub(crate) fn decode_image(
     obj: &ImageXObject<'_>,
     target_dimension: Option<(u32, u32)>,
+    region: Option<[u32; 4]>,
 ) -> Option<DecodedImage> {
-    ImageDecoder::new(obj, target_dimension)?.decode()
+    ImageDecoder::new(obj, target_dimension, region)?.decode()
 }
 
 struct ImageDecoder<'a, 'b> {
@@ -29,8 +30,12 @@ struct ImageDecoder<'a, 'b> {
 }
 
 impl<'a, 'b> ImageDecoder<'a, 'b> {
-    fn new(obj: &'a ImageXObject<'b>, target_dimension: Option<(u32, u32)>) -> Option<Self> {
-        let ctx = decode_context(obj, target_dimension)?;
+    fn new(
+        obj: &'a ImageXObject<'b>,
+        target_dimension: Option<(u32, u32)>,
+        region: Option<[u32; 4]>,
+    ) -> Option<Self> {
+        let ctx = decode_context(obj, target_dimension, region)?;
         let color_key_mask = obj.stream.dict().get::<SmallVec<[u16; 4]>>(MASK);
 
         Some(Self {
@@ -144,6 +149,7 @@ impl<'a, 'b> ImageDecoder<'a, 'b> {
                 height: self.ctx.height,
                 interpolate: self.obj.interpolate,
                 scale_factors: self.ctx.scale_factors,
+                offset: self.ctx.offset,
             }));
         }
 
@@ -172,6 +178,7 @@ impl<'a, 'b> ImageDecoder<'a, 'b> {
             height: self.ctx.height,
             interpolate: self.obj.interpolate,
             scale_factors: self.ctx.scale_factors,
+            offset: self.ctx.offset,
         })
     }
 
@@ -209,6 +216,7 @@ impl<'a, 'b> ImageDecoder<'a, 'b> {
                 height: self.ctx.height,
                 interpolate: self.obj.interpolate,
                 scale_factors: self.ctx.scale_factors,
+                offset: self.ctx.offset,
             })
             // `SMask` takes precedence over `Mask`.
         } else if let Some(s_mask) = dict
@@ -278,6 +286,7 @@ impl<'a, 'b> ImageDecoder<'a, 'b> {
             height,
             interpolate: self.obj.interpolate,
             scale_factors: self.ctx.scale_factors,
+            offset: self.ctx.offset,
         })
     }
 }

@@ -2,6 +2,15 @@
 
 ## [Unreleased]
 
+### Added
+
+- `RasterImage::with_rgba_region` to hint which part of an image is visible, and
+  `ImageData::offset` to place partially decoded data. ([#PR][] by [@AUTHOR][])
+
+### Changed
+
+- Breaking change: `RgbData` and `LumaData` have a new field `offset`. ([#PR][] by [@AUTHOR][])
+
 ## [0.9.0] - 2026-11-02
 
 This release has an [MSRV] of 1.92.

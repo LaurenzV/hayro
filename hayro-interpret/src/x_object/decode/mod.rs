@@ -20,6 +20,7 @@ struct DecodeContext<'a> {
     width: u32,
     height: u32,
     scale_factors: (f32, f32),
+    offset: (f32, f32),
     color_space: ColorSpace,
     bits_per_component: u8,
     decode_arr: SmallVec<[(f32, f32); 4]>,
@@ -28,6 +29,7 @@ struct DecodeContext<'a> {
 fn decode_context<'a>(
     obj: &ImageXObject<'a>,
     target_dimension: Option<(u32, u32)>,
+    region: Option<[u32; 4]>,
 ) -> Option<DecodeContext<'a>> {
     let dict = obj.stream.dict();
     let dict_bpc = dict
@@ -43,6 +45,7 @@ fn decode_context<'a>(
         target_dimension,
         width: obj.width(),
         height: obj.height(),
+        region,
     };
 
     let decoded = obj
@@ -52,13 +55,17 @@ fn decode_context<'a>(
         .ok()?;
 
     let (mut scale_x, mut scale_y) = (1.0, 1.0);
+    let mut offset = (0.0, 0.0);
 
     let (width, height) = decoded
         .image_data
         .as_ref()
         .map(|d| {
-            scale_x = obj.width() as f32 / d.width as f32;
-            scale_y = obj.height() as f32 / d.height as f32;
+            // The data may cover only a part of the image.
+            let [x0, y0, x1, y1] = d.region.unwrap_or([0, 0, obj.width(), obj.height()]);
+            scale_x = (x1 - x0) as f32 / d.width as f32;
+            scale_y = (y1 - y0) as f32 / d.height as f32;
+            offset = (x0 as f32, y0 as f32);
 
             (d.width, d.height)
         })
@@ -105,6 +112,7 @@ fn decode_context<'a>(
         width,
         height,
         scale_factors: (scale_x, scale_y),
+        offset,
         color_space,
         bits_per_component,
         decode_arr,

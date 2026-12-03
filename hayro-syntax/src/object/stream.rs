@@ -49,6 +49,10 @@ pub struct ImageDecodeParams {
     pub width: u32,
     /// The height of the image as indicated by the image dictionary.
     pub height: u32,
+    /// The part of the image that is actually needed, in pixels of the full
+    /// image as `[x0, y0, x1, y1]`. This is only a hint: decoders may return a
+    /// larger part or the whole image, see [`ImageData::region`].
+    pub region: Option<[u32; 4]>,
 }
 
 impl<'a> Stream<'a> {
@@ -299,6 +303,9 @@ pub struct ImageData {
     pub width: u32,
     /// The height of the image.
     pub height: u32,
+    /// The part of the full image that the data covers, in pixels of the full
+    /// image as `[x0, y0, x1, y1]`. `None` means the whole image.
+    pub region: Option<[u32; 4]>,
 }
 
 /// The result of applying a filter.

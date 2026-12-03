@@ -2,6 +2,15 @@
 
 ## [Unreleased]
 
+### Added
+
+- `RenderSettings::partial_image_decoding` to decode only the visible part of large images, in
+  parallel and at a reduced resolution where possible. ([#PR][] by [@AUTHOR][])
+
+### Changed
+
+- Breaking change: `RenderSettings` has a new field. ([#PR][] by [@AUTHOR][])
+
 ## [0.9.0] - 2026-11-02
 
 This release has an [MSRV] of 1.92.

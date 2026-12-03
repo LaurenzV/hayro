@@ -342,7 +342,9 @@ impl<'a> Device<'a> for SvgRenderer<'a> {
                     raster.with_rgba(
                         |image, alpha| {
                             let (sx, sy) = image.scale_factors();
-                            transform *= Affine::scale_non_uniform(sx as f64, sy as f64);
+                            let (ox, oy) = image.offset();
+                            transform *= Affine::translate((ox as f64, oy as f64))
+                                * Affine::scale_non_uniform(sx as f64, sy as f64);
                             Self::draw_rgba_image(r, image, transform, alpha);
                         },
                         None,

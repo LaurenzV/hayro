@@ -2,6 +2,17 @@
 
 ## [Unreleased]
 
+### Added
+
+- Faster decoding of large baseline JPEGs with restart markers when a region is requested: only
+  the needed restart intervals are decoded, in parallel, and with DCT scaling if a much smaller
+  target dimension is requested. ([#PR][] by [@AUTHOR][])
+
+### Changed
+
+- Breaking change: `ImageDecodeParams` and `ImageData` have a new field `region`. ([#PR][] by
+  [@AUTHOR][])
+
 ## [0.9.0] - 2026-11-02
 
 This release has an [MSRV] of 1.92.

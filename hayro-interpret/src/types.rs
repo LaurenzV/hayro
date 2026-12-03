@@ -74,7 +74,31 @@ impl RasterImage<'_> {
         func: impl FnOnce(ImageData, Option<LumaData>),
         target_dimension: Option<(u32, u32)>,
     ) {
-        if let Some(decoded) = self.0.decoded_image(target_dimension) {
+        self.with_rgba_region(func, target_dimension, None);
+    }
+
+    /// Like [`Self::with_rgba`], with an additional hint which part of the
+    /// image is visible, as a rectangle in image pixels (y pointing down).
+    ///
+    /// Decoders may then decode only that part. Check
+    /// [`ImageData::offset`] and [`ImageData::scale_factors`] to place the
+    /// returned data. Images with masks are always decoded completely.
+    pub fn with_rgba_region(
+        &self,
+        func: impl FnOnce(ImageData, Option<LumaData>),
+        target_dimension: Option<(u32, u32)>,
+        region: Option<kurbo::Rect>,
+    ) {
+        let region = region.map(|r| {
+            let (w, h) = (self.0.width() as f64, self.0.height() as f64);
+            [
+                r.x0.clamp(0.0, w).floor() as u32,
+                r.y0.clamp(0.0, h).floor() as u32,
+                r.x1.clamp(0.0, w).ceil() as u32,
+                r.y1.clamp(0.0, h).ceil() as u32,
+            ]
+        });
+        if let Some(decoded) = self.0.decoded_image(target_dimension, region) {
             func(decoded.image, decoded.alpha);
         }
     }
@@ -152,6 +176,13 @@ pub struct RgbData {
     pub interpolate: bool,
     /// The x and y factors to scale the image by so that it covers its intended area.
     pub scale_factors: (f32, f32),
+    /// Where the data starts within the full image, in pixels of the full
+    /// image (before applying `scale_factors`).
+    ///
+    /// Usually `(0.0, 0.0)`. It differs if only a part of the image was
+    /// decoded (see `RasterImage::with_rgba_region`); the data then has to
+    /// be drawn translated by this offset.
+    pub offset: (f32, f32),
 }
 
 /// A structure holding 1-channel luma data.
@@ -167,6 +198,13 @@ pub struct LumaData {
     pub interpolate: bool,
     /// The x and y factors to scale the image by so that it covers its intended area.
     pub scale_factors: (f32, f32),
+    /// Where the data starts within the full image, in pixels of the full
+    /// image (before applying `scale_factors`).
+    ///
+    /// Usually `(0.0, 0.0)`. It differs if only a part of the image was
+    /// decoded (see `RasterImage::with_rgba_region`); the data then has to
+    /// be drawn translated by this offset.
+    pub offset: (f32, f32),
 }
 
 /// The color data of a raster image, either 3-channel RGB or 1-channel luma.
@@ -208,6 +246,14 @@ impl ImageData {
         match self {
             Self::Rgb(d) => d.scale_factors,
             Self::Luma(d) => d.scale_factors,
+        }
+    }
+
+    /// Where the data starts within the full image, see [`RgbData::offset`].
+    pub fn offset(&self) -> (f32, f32) {
+        match self {
+            Self::Rgb(d) => d.offset,
+            Self::Luma(d) => d.offset,
         }
     }
 }

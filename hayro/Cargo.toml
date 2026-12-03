@@ -17,7 +17,7 @@ image = { workspace = true, features = ["png"] }
 bytemuck = { workspace = true, features = ["bytemuck_derive"] }
 vello_cpu = { workspace = true }
 # We don't use `rdm` because it causes larger discrepancies between platforms.
-pic-scale = { workspace = true, features = ["neon", "sse", "avx"] }
+pic-scale = { workspace = true, features = ["neon", "sse", "avx", "threading"] }
 rustc-hash = { workspace = true }
 fearless_simd = { workspace = true }
 

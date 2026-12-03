@@ -12,7 +12,7 @@ readme = "README.md"
 [features]
 default = ["std", "images"]
 std = ["hayro-ccitt?/std", "hayro-jbig2?/std", "hayro-jpeg2000?/std", "dep:rustc-hash", "zune-jpeg?/std"]
-images = ["dep:zune-jpeg", "dep:hayro-ccitt", "dep:hayro-jbig2", "dep:hayro-jpeg2000"]
+images = ["dep:zune-jpeg", "dep:jpeg-decoder", "dep:hayro-ccitt", "dep:hayro-jbig2", "dep:hayro-jpeg2000"]
 unsafe = [
     "std",
     "dep:zlib-rs",
@@ -31,6 +31,7 @@ zlib-rs = { workspace = true, optional = true }
 memchr = { workspace = true, optional = true }
 
 zune-jpeg = { workspace = true, optional = true }
+jpeg-decoder = { workspace = true, optional = true }
 hayro-ccitt = { workspace = true, optional = true }
 hayro-jbig2 = { workspace = true, optional = true }
 hayro-jpeg2000 = { workspace = true, optional = true }
@@ -43,3 +44,4 @@ sha2 = "0.10"
 md5 = "0.8"
 aes = "0.8.4"
 cbc = "0.1.2"
+jpeg-encoder = "0.7.1"

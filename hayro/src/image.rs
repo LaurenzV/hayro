@@ -497,6 +497,7 @@ impl Renderer<'_> {
                                         height: stencil.height,
                                         interpolate: stencil.interpolate,
                                         scale_factors: stencil.scale_factors,
+                                        offset: stencil.offset,
                                     });
                                     let mut ctx = self.child_context(width, height);
                                     let mut sub_renderer = Renderer::new(&mut ctx, self.global);
@@ -535,14 +536,35 @@ impl Renderer<'_> {
                 );
             }
             hayro_interpret::Image::Raster(r) => {
-                r.with_rgba(
+                // Only the part of the image that is visible needs to be
+                // decoded. A margin of a few pixels keeps interpolation at
+                // the edges intact.
+                let region = (self.global.partial_image_decoding
+                    && transform.determinant().abs() > 1e-12)
+                    .then(|| {
+                        transform
+                            .inverse()
+                            .transform_rect_bbox(self.visible_rect())
+                            .inflate(4.0, 4.0)
+                            .intersect(local)
+                    });
+                if region.is_some_and(|r| r.width() <= 0.0 || r.height() <= 0.0) {
+                    self.ctx
+                        .set_aliasing_threshold(self.global.aliasing_threshold);
+                    return;
+                }
+
+                r.with_rgba_region(
                     |image, alpha| {
                         let (sx, sy) = image.scale_factors();
-                        transform *= Affine::scale_non_uniform(sx as f64, sy as f64);
+                        let (ox, oy) = image.offset();
+                        transform *= Affine::translate((ox as f64, oy as f64))
+                            * Affine::scale_non_uniform(sx as f64, sy as f64);
                         self.ctx.set_transform(transform);
                         self.draw_image(image, alpha);
                     },
                     Some((target_width, target_height)),
+                    region,
                 );
             }
         }

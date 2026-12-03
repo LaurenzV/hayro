@@ -4,6 +4,8 @@ pub(crate) mod ascii_hex;
 mod ccitt;
 #[cfg(feature = "images")]
 mod dct;
+#[cfg(all(feature = "images", feature = "std"))]
+mod dct_strips;
 #[cfg(feature = "images")]
 mod jbig2;
 #[cfg(feature = "images")]

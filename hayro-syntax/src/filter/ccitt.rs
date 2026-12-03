@@ -168,6 +168,7 @@ pub(crate) fn decode(
             bits_per_component: bpc,
             width: columns,
             height: if rows == 0 { decoded_rows } else { rows },
+            region: None,
         }),
     })
 }

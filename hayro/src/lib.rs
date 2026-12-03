@@ -81,6 +81,7 @@ pub(crate) struct GlobalState {
     aliasing_threshold: Option<u8>,
     hinting: bool,
     glyph_caching: bool,
+    partial_image_decoding: bool,
 }
 
 impl GlobalState {
@@ -90,11 +91,19 @@ impl GlobalState {
             outline_cache: cache.outline_cache.clone(),
             glyph_cache: cache.glyph_cache.clone(),
             hinting_cache: cache.hinting_cache.clone(),
-            scaler: Scaler::new(image::RESAMPLING_FUNCTION),
+            scaler: {
+                let mut scaler = Scaler::new(image::RESAMPLING_FUNCTION);
+                if settings.partial_image_decoding {
+                    // Large images are downscaled on all cores.
+                    scaler.set_threading_policy(pic_scale::ThreadingPolicy::Adaptive);
+                }
+                scaler
+            },
             force_image_interpolation: settings.force_image_interpolation,
             aliasing_threshold: settings.aliasing_threshold,
             hinting: settings.hinting,
             glyph_caching: settings.glyph_caching,
+            partial_image_decoding: settings.partial_image_decoding,
         }
     }
 }
@@ -105,6 +114,10 @@ pub(crate) struct Renderer<'a> {
     pub(crate) inside_pattern: bool,
     pub(crate) soft_mask_cache: FxHashMap<u128, Mask>,
     pub(crate) in_type3_glyph: bool,
+    /// Bounding boxes (device space) of the active clips, each already
+    /// intersected with the one below. Used to decode only the visible part
+    /// of large images.
+    pub(crate) clip_bounds: Vec<Rect>,
 }
 
 impl<'r> Renderer<'r> {
@@ -115,7 +128,16 @@ impl<'r> Renderer<'r> {
             inside_pattern: false,
             soft_mask_cache: FxHashMap::default(),
             in_type3_glyph: false,
+            clip_bounds: Vec::new(),
         }
+    }
+
+    /// The part of the target that is not clipped away, in device space.
+    fn visible_rect(&self) -> Rect {
+        let target = Rect::new(0.0, 0.0, self.ctx.width() as f64, self.ctx.height() as f64);
+        self.clip_bounds
+            .last()
+            .map_or(target, |c| c.intersect(target))
     }
 
     fn misses_target(&self, bbox: Rect) -> bool {
@@ -228,6 +250,14 @@ pub struct RenderSettings {
     pub hinting: bool,
     /// Whether rasterized glyphs should be cached and reused.
     pub glyph_caching: bool,
+    /// Whether large images may be decoded only partially: just the visible
+    /// part, in parallel, and at a reduced resolution (JPEG DCT scaling) if
+    /// they are shown much smaller.
+    ///
+    /// This can make pages with huge scans many times faster. The result may
+    /// differ slightly from a full decode because of different resampling.
+    /// Off by default.
+    pub partial_image_decoding: bool,
 }
 
 impl Default for RenderSettings {
@@ -237,6 +267,7 @@ impl Default for RenderSettings {
             aliasing_threshold: None,
             hinting: true,
             glyph_caching: true,
+            partial_image_decoding: false,
         }
     }
 }

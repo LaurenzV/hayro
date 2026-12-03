@@ -51,6 +51,7 @@ pub(crate) fn decode(
             bits_per_component: bpc,
             width: bitmap.width(),
             height: bitmap.height(),
+            region: None,
         }),
     })
 }
