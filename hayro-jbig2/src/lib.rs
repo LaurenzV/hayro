@@ -251,6 +251,37 @@ impl Globals {
         Self::from_segments(&segments, settings)
     }
 
+    /// Estimated heap bytes retained by the decoded dictionaries.
+    pub fn retained_bytes(&self) -> usize {
+        let d = &self.dictionaries;
+        let mut bytes = vec_bytes(&d.pattern_dictionaries)
+            .saturating_add(vec_bytes(&d.symbol_dictionaries))
+            .saturating_add(vec_bytes(&d.huffman_tables));
+        for (_, dict) in &d.pattern_dictionaries {
+            bytes = bytes.saturating_add(vec_bytes(&dict.patterns));
+            for bitmap in &dict.patterns {
+                bytes = bytes.saturating_add(vec_bytes(&bitmap.data));
+            }
+        }
+        for (_, dict) in &d.symbol_dictionaries {
+            bytes = bytes.saturating_add(vec_bytes(&dict.exported_symbols));
+            for bitmap in &dict.exported_symbols {
+                bytes = bytes
+                    .saturating_add(shared_bytes::<Bitmap>())
+                    .saturating_add(vec_bytes(&bitmap.data));
+            }
+            if let Some(ctx) = &dict.retained_contexts {
+                bytes = bytes
+                    .saturating_add(vec_bytes(&ctx.generic_region))
+                    .saturating_add(vec_bytes(&ctx.refinement_region));
+            }
+        }
+        for (_, table) in &d.huffman_tables {
+            bytes = bytes.saturating_add(table.retained_bytes());
+        }
+        bytes
+    }
+
     fn from_segments(segments: &[Segment<'_>], settings: &DecodeSettings) -> Result<Self> {
         let strict = settings.strict;
         let mut dictionaries = Dictionaries::default();
@@ -1014,4 +1045,36 @@ fn page_bitmap_area(
     )?;
 
     Ok(area)
+}
+
+fn vec_bytes<T>(items: &Vec<T>) -> usize {
+    items.capacity().saturating_mul(size_of::<T>())
+}
+
+fn shared_bytes<T>() -> usize {
+    size_of::<(usize, usize, T)>()
+}
+
+#[cfg(test)]
+mod retained_bytes_tests {
+    use super::*;
+
+    #[test]
+    fn retained_dictionaries() {
+        let symbol = [
+            0, 0, 0, 1, 0, 1, 1, 0, 0, 0, 21, 0, 0, 3, 255, 253, 255, 2, 254, 254, 254, 0, 0, 0, 0,
+            0, 0, 0, 0, 159, 255, 172,
+        ];
+        let pattern = [
+            0, 0, 0, 0, 16, 0, 0, 0, 0, 0, 11, 1, 1, 1, 0, 0, 0, 0, 128, 8, 0, 128,
+        ];
+        for bytes in [symbol.as_slice(), pattern.as_slice()] {
+            assert!(
+                Globals::new(bytes, &DecodeSettings::default())
+                    .unwrap()
+                    .retained_bytes()
+                    > 0
+            );
+        }
+    }
 }

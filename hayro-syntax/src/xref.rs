@@ -383,6 +383,14 @@ impl XRef {
         }
     }
 
+    #[cfg(feature = "images")]
+    pub(crate) fn data(&self) -> Option<&Data> {
+        match &self.0 {
+            Inner::Some(r) => Some(&r.data),
+            Inner::Dummy => None,
+        }
+    }
+
     pub(crate) fn metadata(&self) -> &Metadata {
         match &self.0 {
             Inner::Dummy => unreachable!(),

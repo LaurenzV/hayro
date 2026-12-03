@@ -10,16 +10,18 @@ pub(crate) fn decode(
     params: &Dict<'_>,
     image_params: &ImageDecodeParams,
 ) -> Option<FilterResult<'static>> {
-    let globals = params
+    let settings = hayro_jbig2::DecodeSettings::default();
+    let globals_data = params
         .get::<Stream<'_>>(JBIG2_GLOBALS)
         .and_then(|g| g.decoded_data().ok());
-
-    let settings = hayro_jbig2::DecodeSettings::default();
-    let globals = globals
-        .map(|globals| hayro_jbig2::Globals::new(&globals, &settings))
-        .transpose()
-        .ok()?;
-    let page = hayro_jbig2::Page::new_embedded(data, globals.as_ref(), &settings).ok()?;
+    let globals = match globals_data {
+        Some(bytes) => Some(match params.ctx().xref().data() {
+            Some(document) => document.jbig2_globals(bytes)?,
+            None => crate::sync::Arc::new(hayro_jbig2::Globals::new(&bytes, &settings).ok()?),
+        }),
+        None => None,
+    };
+    let page = hayro_jbig2::Page::new_embedded(data, globals.as_deref(), &settings).ok()?;
     let bitmap = page.decode().ok()?;
 
     // Expand to 8 bpc unless indexed, for easier RGBA8 conversion.
