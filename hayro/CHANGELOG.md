@@ -5,11 +5,11 @@
 ### Added
 
 - `RenderSettings::partial_image_decoding` to decode only the visible part of large images, in
-  parallel and at a reduced resolution where possible. ([#PR][] by [@AUTHOR][])
+  parallel and at a reduced resolution where possible. ([#1931][] by [@mathiasnoatzsch][])
 
 ### Changed
 
-- Breaking change: `RenderSettings` has a new field. ([#PR][] by [@AUTHOR][])
+- Breaking change: `RenderSettings` has a new field. ([#1931][] by [@mathiasnoatzsch][])
 
 ## [0.9.0] - 2026-11-02
 
@@ -43,6 +43,7 @@ This release has an [MSRV] of 1.92.
 
 [@alexwine36]: https://github.com/alexwine36
 [@LaurenzV]: https://github.com/LaurenzV
+[@mathiasnoatzsch]: https://github.com/mathiasnoatzsch
 [@Vantrongs]: https://github.com/Vantrongs
 [@yhay81]: https://github.com/yhay81
 [@zfsguy]: https://github.com/zfsguy
@@ -63,6 +64,7 @@ This release has an [MSRV] of 1.92.
 [#1705]: https://github.com/LaurenzV/hayro/pull/1705
 [#1706]: https://github.com/LaurenzV/hayro/pull/1706
 [#1709]: https://github.com/LaurenzV/hayro/pull/1709
+[#1931]: https://github.com/LaurenzV/hayro/pull/1931
 
 [MSRV]: ../README.md#minimum-supported-rust-version-msrv
 

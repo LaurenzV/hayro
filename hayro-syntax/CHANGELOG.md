@@ -6,12 +6,12 @@
 
 - Faster decoding of large baseline JPEGs with restart markers when a region is requested: only
   the needed restart intervals are decoded, in parallel, and with DCT scaling if a much smaller
-  target dimension is requested. ([#PR][] by [@AUTHOR][])
+  target dimension is requested. ([#1931][] by [@mathiasnoatzsch][])
 
 ### Changed
 
-- Breaking change: `ImageDecodeParams` and `ImageData` have a new field `region`. ([#PR][] by
-  [@AUTHOR][])
+- Breaking change: `ImageDecodeParams` and `ImageData` have a new field `region`. ([#1931][] by
+  [@mathiasnoatzsch][])
 
 ## [0.9.0] - 2026-11-02
 
@@ -55,6 +55,7 @@ This release has an [MSRV] of 1.92.
 [@breferrari]: https://github.com/breferrari
 [@Its-Just-Nans]: https://github.com/Its-Just-Nans
 [@LaurenzV]: https://github.com/LaurenzV
+[@mathiasnoatzsch]: https://github.com/mathiasnoatzsch
 [@maxence-lefebvre]: https://github.com/maxence-lefebvre
 [@ndbroadbent]: https://github.com/ndbroadbent
 [@peterudo]: https://github.com/peterudo
@@ -94,6 +95,7 @@ This release has an [MSRV] of 1.92.
 [#1685]: https://github.com/LaurenzV/hayro/pull/1685
 [#1686]: https://github.com/LaurenzV/hayro/pull/1686
 [#1688]: https://github.com/LaurenzV/hayro/pull/1688
+[#1931]: https://github.com/LaurenzV/hayro/pull/1931
 
 [MSRV]: ../README.md#minimum-supported-rust-version-msrv
 

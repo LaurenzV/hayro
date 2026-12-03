@@ -5,11 +5,12 @@
 ### Added
 
 - `RasterImage::with_rgba_region` to hint which part of an image is visible, and
-  `ImageData::offset` to place partially decoded data. ([#PR][] by [@AUTHOR][])
+  `ImageData::offset` to place partially decoded data. ([#1931][] by [@mathiasnoatzsch][])
 
 ### Changed
 
-- Breaking change: `RgbData` and `LumaData` have a new field `offset`. ([#PR][] by [@AUTHOR][])
+- Breaking change: `RgbData` and `LumaData` have a new field `offset`. ([#1931][] by
+  [@mathiasnoatzsch][])
 
 ## [0.9.0] - 2026-11-02
 
@@ -63,6 +64,7 @@ This release has an [MSRV] of 1.92.
 [@Its-Just-Nans]: https://github.com/Its-Just-Nans
 [@KoffeinFlummi]: https://github.com/KoffeinFlummi
 [@LaurenzV]: https://github.com/LaurenzV
+[@mathiasnoatzsch]: https://github.com/mathiasnoatzsch
 [@philkunz]: https://github.com/philkunz
 [@sensa-code]: https://github.com/sensa-code
 [@Vantrongs]: https://github.com/Vantrongs
@@ -115,6 +117,7 @@ This release has an [MSRV] of 1.92.
 [#1708]: https://github.com/LaurenzV/hayro/pull/1708
 [#1710]: https://github.com/LaurenzV/hayro/pull/1710
 [#1711]: https://github.com/LaurenzV/hayro/pull/1711
+[#1931]: https://github.com/LaurenzV/hayro/pull/1931
 
 [MSRV]: ../README.md#minimum-supported-rust-version-msrv
 
