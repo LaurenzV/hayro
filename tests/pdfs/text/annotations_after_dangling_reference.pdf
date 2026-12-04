@@ -1,0 +1,58 @@
+%PDF-1.7
+%‚„œ”
+1 0 obj
+<< /Type /Catalog /Pages 2 0 R >>
+endobj
+2 0 obj
+<< /Type /Pages /Kids [3 0 R] /Count 1 >>
+endobj
+3 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Resources << /Font << /F1 << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> >> >> /Annots [4 0 R 99 0 R 5 0 R] /Contents [6 0 R 99 0 R 7 0 R] >>
+endobj
+4 0 obj
+<< /Type /Annot /Subtype /FreeText /Rect [10 150 100 180] /AP << /N 8 0 R >> >>
+endobj
+5 0 obj
+<< /Type /Annot /Subtype /FreeText /Rect [10 110 100 140] /AP << /N 9 0 R >> >>
+endobj
+6 0 obj
+<<  /Length 38 >>
+stream
+BT /F1 14 Tf 10 60 Td (CONTENTA) Tj ET
+endstream
+endobj
+7 0 obj
+<<  /Length 38 >>
+stream
+BT /F1 14 Tf 10 30 Td (CONTENTB) Tj ET
+endstream
+endobj
+8 0 obj
+<< /Type /XObject /Subtype /Form /BBox [0 0 90 30] /Resources << /Font << /F1 << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> >> >> /Length 34 >>
+stream
+BT /F1 12 Tf 2 5 Td (ANNOT1) Tj ET
+endstream
+endobj
+9 0 obj
+<< /Type /XObject /Subtype /Form /BBox [0 0 90 30] /Resources << /Font << /F1 << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> >> >> /Length 34 >>
+stream
+BT /F1 12 Tf 2 5 Td (ANNOT2) Tj ET
+endstream
+endobj
+xref
+0 10
+0000000000 65535 f 
+0000000015 00000 n 
+0000000064 00000 n 
+0000000121 00000 n 
+0000000340 00000 n 
+0000000435 00000 n 
+0000000530 00000 n 
+0000000619 00000 n 
+0000000708 00000 n 
+0000000928 00000 n 
+trailer
+<< /Size 10 /Root 1 0 R >>
+startxref
+1148
+%%EOF
