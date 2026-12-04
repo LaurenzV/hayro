@@ -159,16 +159,12 @@ impl TrueTypeFont {
         }
 
         match &self.kind {
-            Kind::Embedded(e) => e
-                .code_to_name(code as u8)
-                .and_then(|name| glyph_name_to_unicode(name, e.is_zapf_dingbats)),
+            Kind::Embedded(e) => e.char_code_to_unicode(code as u8),
             Kind::Standard(s) => s.char_code_to_unicode(code as u8),
         }
 
-        // TODO: The test PDFs below fail (but mutool can render them correctly).
-        // There is likely some other strategy that requires processing the font tables
-        // tests/pdfs/custom/font_truetype_7.pdf
-        // tests/pdfs/custom/font_truetype_6.pdf
+        // TODO: `tests/pdfs/custom/font_truetype_6.pdf` still fails (but mutool can render it
+        // correctly): its fonts have a version 3 `post` table, so the glyphs have no names.
     }
 }
 
@@ -250,6 +246,34 @@ impl EmbeddedKind {
 
     fn map_code(&self, code: u8) -> GlyphId {
         self.code_to_glyph[code as usize]
+    }
+
+    fn char_code_to_unicode(&self, code: u8) -> Option<BfString> {
+        // A symbolic font without `/Encoding` has no encoding with character names: its codes
+        // select glyphs through the `cmap` (ISO 32000-1, 9.6.6.4). The name that
+        // `code_to_name` falls back to (StandardEncoding) would be a character the code merely
+        // resembles, so ask the font program for the name of the glyph the code selects.
+        if matches!(self.encoding, Encoding::BuiltIn)
+            && !self.is_non_symbolic()
+            && let Some(unicode) = self.unicode_from_glyph_name(code)
+        {
+            return Some(unicode);
+        }
+
+        self.code_to_name(code)
+            .and_then(|name| glyph_name_to_unicode(name, self.is_zapf_dingbats))
+    }
+
+    /// The Unicode value of the name that the font program gives to the glyph of `code`
+    /// (`post` table). `None` if the glyph has no name, or only a synthesized one.
+    fn unicode_from_glyph_name(&self, code: u8) -> Option<BfString> {
+        let glyph = self.map_code(code);
+        if glyph == GlyphId::NOTDEF {
+            return None;
+        }
+
+        let name = self.base_font.glyph_name(glyph)?;
+        glyph_name_to_unicode(&name, self.is_zapf_dingbats)
     }
 
     fn lookup_glyph(&self, code: u8, subtables: &[CmapSubtable<'_>]) -> GlyphId {
