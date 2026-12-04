@@ -193,6 +193,17 @@ impl EmbeddedKind {
         let is_zapf_dingbats = matches!(self.standard_font, Some(StandardFont::ZapfDingBats));
         self.code_to_ps_name(code)
             .and_then(|name| glyph_name_to_unicode(name, is_zapf_dingbats))
+            .or_else(|| {
+                // A `/Differences` name without a Unicode value is opaque, but the code is
+                // still named by the base encoding. Names that resolve are never overridden.
+                if self.encodings.contains_key(&code) {
+                    self.encoding
+                        .map_code(code)
+                        .and_then(|name| glyph_name_to_unicode(name, is_zapf_dingbats))
+                } else {
+                    None
+                }
+            })
     }
 }
 
