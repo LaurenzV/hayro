@@ -20,6 +20,8 @@ use smallvec::SmallVec;
 // `scn` with 32 DeviceN components and a pattern name.
 const OPERANDS_THRESHOLD: usize = 33;
 const INLINE_COLOR_COMPONENTS: usize = 4;
+// How many unreadable bytes in a row are skipped before the content stream is given up.
+const MAX_CONSECUTIVE_SKIPS: usize = 256;
 
 impl Debug for Operator<'_> {
     fn fmt(&self, f: &mut Formatter<'_>) -> core::fmt::Result {
@@ -81,15 +83,31 @@ pub struct UntypedIter<'a> {
     reader: Reader<'a>,
     stack: Stack<'a>,
     operator: Option<Operator<'a>>,
+    // Whether to skip a byte that cannot be read instead of ending the stream.
+    resync: bool,
 }
 
 impl<'a> UntypedIter<'a> {
     /// Create a new untyped iterator.
+    ///
+    /// If an operand cannot be read (for example a `TJ` array that lost its `]`, or a stray
+    /// `]`), the iterator skips the unreadable byte and the operands read so far, and goes on
+    /// with the next instruction, instead of ending the content stream there.
     pub fn new(data: &'a [u8]) -> Self {
+        Self::with_resync(data, true)
+    }
+
+    // An iterator that ends at the first token it cannot read.
+    pub(crate) fn new_strict(data: &'a [u8]) -> Self {
+        Self::with_resync(data, false)
+    }
+
+    fn with_resync(data: &'a [u8], resync: bool) -> Self {
         Self {
             reader: Reader::new(data),
             stack: Stack::new(),
             operator: None,
+            resync,
         }
     }
 
@@ -99,24 +117,61 @@ impl<'a> UntypedIter<'a> {
             reader: Reader::new(&[]),
             stack: Stack::new(),
             operator: None,
+            resync: true,
         }
     }
 
     /// Return the next instruction.
     #[allow(clippy::should_implement_trait)]
     pub fn next(&mut self) -> Option<Instruction<'_, 'a>> {
+        self.next_recovered().map(|(instruction, _)| instruction)
+    }
+
+    /// Like `next`, and tells whether unreadable bytes were skipped in front of the instruction.
+    pub(crate) fn next_recovered(&mut self) -> Option<(Instruction<'_, 'a>, bool)> {
         self.stack.clear();
 
-        let operator = read_instruction(&mut self.reader, &mut self.stack)?;
+        let mut skipped = 0;
+        let operator = loop {
+            match read_instruction(&mut self.reader, &mut self.stack) {
+                Ok(operator) => break operator,
+                Err(Unreadable::Token(start)) if self.resync && skipped < MAX_CONSECUTIVE_SKIPS => {
+                    // Every attempt starts after the byte that failed, so this makes progress.
+                    // The operands read so far belong to the damaged instruction.
+                    self.reader.jump(start + 1);
+                    self.stack.clear();
+                    skipped += 1;
+                }
+                Err(_) => {
+                    self.reader.jump_to_end();
+                    return None;
+                }
+            }
+        };
+
         self.operator = Some(operator);
-        Some(Instruction {
-            operands: &self.stack,
-            operator: self.operator.as_ref().unwrap(),
-        })
+        Some((
+            Instruction {
+                operands: &self.stack,
+                operator: self.operator.as_ref().unwrap(),
+            },
+            skipped > 0,
+        ))
     }
 }
 
-fn read_instruction<'a>(r: &mut Reader<'a>, stack: &mut Stack<'a>) -> Option<Operator<'a>> {
+// Why `read_instruction` stopped without an instruction.
+enum Unreadable {
+    // The data ended, or the content cannot be skipped over (inline image data, too many operands).
+    End,
+    // The token starting at this offset cannot be read.
+    Token(usize),
+}
+
+fn read_instruction<'a>(
+    r: &mut Reader<'a>,
+    stack: &mut Stack<'a>,
+) -> Result<Operator<'a>, Unreadable> {
     // Keeps the read position in a register; must be written back before calling out.
     let mut cur = r.clone();
 
@@ -125,7 +180,7 @@ fn read_instruction<'a>(r: &mut Reader<'a>, stack: &mut Stack<'a>) -> Option<Ope
 
         let Some(first) = cur.peek_byte() else {
             *r = cur;
-            return None;
+            return Err(Unreadable::End);
         };
 
         if matches!(first, b'.' | b'+' | b'-' | b'0'..=b'9') {
@@ -134,7 +189,7 @@ fn read_instruction<'a>(r: &mut Reader<'a>, stack: &mut Stack<'a>) -> Option<Ope
                 Some(number) => {
                     if stack.push(Object::Number(number)).is_none() {
                         *r = cur;
-                        return None;
+                        return Err(Unreadable::End);
                     }
                     continue;
                 }
@@ -144,22 +199,23 @@ fn read_instruction<'a>(r: &mut Reader<'a>, stack: &mut Stack<'a>) -> Option<Ope
 
         match first {
             b'.' | b'+' | b'-' | b'0'..=b'9' | b'/' | b'[' | b'<' | b'(' => {
+                let start = cur.offset();
                 *r = cur;
-                read_operand(r, stack)?;
+                read_operand(r, stack).ok_or(Unreadable::Token(start))?;
                 cur = r.clone();
             }
             _ => {
+                let start = cur.offset();
                 *r = cur;
                 let Some(operator) = r.read_without_context::<Operator<'a>>() else {
-                    r.jump_to_end();
-                    return None;
+                    return Err(Unreadable::Token(start));
                 };
 
                 if operator.as_ref() == b"BI" {
-                    read_inline_image(r, stack)?;
+                    read_inline_image(r, stack).ok_or(Unreadable::End)?;
                 }
 
-                return Some(operator);
+                return Ok(operator);
             }
         }
     }
@@ -266,7 +322,8 @@ fn read_inline_image<'a>(r: &mut Reader<'a>, stack: &mut Stack<'a>) -> Option<()
 }
 
 fn starts_with_content(data: &[u8]) -> bool {
-    let mut iter = TypedIter::new(data);
+    // Skipping unreadable bytes would make image data look like content.
+    let mut iter = TypedIter::from_untyped(UntypedIter::new_strict(data));
     let mut counter = 0;
 
     while let Some(op) = iter.next() {
@@ -352,22 +409,25 @@ impl<'a> TypedIter<'a> {
     /// Return the next typed instruction.
     #[allow(clippy::should_implement_trait)]
     pub fn next(&mut self) -> Option<TypedInstruction<'_, 'a>> {
-        let op = self.untyped.next()?;
+        let (op, recovered) = self.untyped.next_recovered()?;
         // TODO: Explore whether dispatching can be made more efficient.
         match TypedInstruction::dispatch(&op) {
             Some(op) => Some(op),
             // Abort on invalid path operators to avoid drawing garbage, and skip other operators.
+            // An instruction that follows skipped bytes has lost its operands to the damage, so
+            // it is skipped as well.
             None => {
-                if [
-                    &b"m"[..],
-                    &b"l"[..],
-                    &b"c"[..],
-                    &b"v"[..],
-                    &b"y"[..],
-                    &b"h"[..],
-                    &b"re"[..],
-                ]
-                .contains(&op.operator.0.deref())
+                if !recovered
+                    && [
+                        &b"m"[..],
+                        &b"l"[..],
+                        &b"c"[..],
+                        &b"v"[..],
+                        &b"y"[..],
+                        &b"h"[..],
+                        &b"re"[..],
+                    ]
+                    .contains(&op.operator.0.deref())
                 {
                     None
                 } else {
@@ -707,4 +767,98 @@ mod macros {
     pub(crate) use op3;
     pub(crate) use op4;
     pub(crate) use op6;
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::content::{TypedIter, UntypedIter};
+    use alloc::format;
+    use alloc::string::String;
+    use alloc::vec::Vec;
+
+    // The shown text of a content stream, as `ShowText`/`ShowTexts` instructions display it.
+    fn shown(data: &[u8]) -> Vec<String> {
+        let mut iter = TypedIter::new(data);
+        let mut shown = Vec::new();
+        while let Some(op) = iter.next() {
+            let op = format!("{op}");
+            if op.starts_with("ShowText") {
+                shown.push(op);
+            }
+        }
+        shown
+    }
+
+    fn operators(mut iter: UntypedIter<'_>) -> Vec<String> {
+        let mut operators = Vec::new();
+        while let Some(op) = iter.next() {
+            operators.push(format!("{}", op.operator));
+        }
+        operators
+    }
+
+    // The `]` of the second `TJ` array is lost. The array swallows `TJ 0 -20 Td [`, so the
+    // operand cannot be read, and the later, intact `TJ` must still be interpreted.
+    #[test]
+    fn continues_after_a_damaged_tj_array() {
+        let data = b"BT /F1 12 Tf 72 720 Td [(First) -250 (line)] TJ\n\
+            0 -20 Td [(Second) -250 (line) TJ\n\
+            0 -20 Td [(Third) -250 (line)] TJ ET";
+
+        let shown = shown(data);
+        assert_eq!(shown.len(), 2, "{shown:?}");
+        assert!(shown[0].contains("First"), "{shown:?}");
+        assert!(shown[1].contains("Third"), "{shown:?}");
+        assert_eq!(operators(UntypedIter::new(data)).last().unwrap(), "ET");
+    }
+
+    // A stray `]` cannot be read as an operand either.
+    #[test]
+    fn continues_after_a_stray_bracket() {
+        let data = b"BT (Hello) Tj (Second line) ] Tj 0 -20 Td (World) Tj ET";
+
+        let shown = shown(data);
+        assert_eq!(shown.len(), 2, "{shown:?}");
+        assert!(shown[0].contains("Hello"), "{shown:?}");
+        assert!(shown[1].contains("World"), "{shown:?}");
+    }
+
+    // The operands in front of the unreadable byte are dropped, so the operator that follows
+    // it cannot use them. A path operator that lost its operands that way is skipped, not
+    // treated as the end of the stream.
+    #[test]
+    fn skips_a_path_operator_that_lost_its_operands() {
+        let data = b"0 0 m 10 ] l 5 5 l S (after) Tj";
+
+        let shown = shown(data);
+        assert_eq!(shown.len(), 1, "{shown:?}");
+        assert!(shown[0].contains("after"), "{shown:?}");
+    }
+
+    // Control: a path operator without operands in an intact stream still ends it.
+    #[test]
+    fn path_operator_without_operands_still_ends_an_intact_stream() {
+        assert!(shown(b"0 0 m l (after) Tj").is_empty());
+    }
+
+    // Control: the strict iterator, used to tell image data from content, ends at the first
+    // byte it cannot read.
+    #[test]
+    fn strict_iterator_ends_at_an_unreadable_byte() {
+        let data = b"BT (Hello) Tj ] (World) Tj ET";
+
+        assert_eq!(operators(UntypedIter::new_strict(data)), ["BT", "Tj"]);
+        assert_eq!(operators(UntypedIter::new(data)), ["BT", "Tj", "Tj", "ET"]);
+    }
+
+    // Unreadable bytes only for the length of a skip budget do not turn the rest of the data
+    // into content.
+    #[test]
+    fn gives_up_after_many_unreadable_bytes() {
+        let mut data = Vec::from(&b"BT (Hello) Tj "[..]);
+        data.extend_from_slice(&[b']'; 300]);
+        data.extend_from_slice(b" (World) Tj ET");
+
+        assert_eq!(operators(UntypedIter::new(&data)), ["BT", "Tj"]);
+    }
 }
