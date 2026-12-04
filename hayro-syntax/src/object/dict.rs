@@ -193,7 +193,7 @@ impl Skippable for Dict<'_> {
             } else {
                 let Some(_) = r.skip::<Name<'_>>(is_content_stream) else {
                     // In case there is garbage in-between, be lenient and just try to skip it.
-                    r.skip_with_depth::<Object<'_>>(is_content_stream, depth + 1)?;
+                    skip_garbage(r, is_content_stream, depth + 1)?;
                     continue;
                 };
 
@@ -318,7 +318,7 @@ where
             let Some(name) = r.read_without_context::<Name<'_>>() else {
                 if start_tag.is_some() {
                     // Lenient: skip garbage between entries (not in inline dicts).
-                    r.skip_with_depth::<Object<'_>>(ctx.in_content_stream(), depth)?;
+                    skip_garbage(r, ctx.in_content_stream(), depth)?;
                     continue;
                 } else {
                     return None;
@@ -337,6 +337,12 @@ where
             }
         }
     }
+}
+
+fn skip_garbage(r: &mut Reader<'_>, is_content_stream: bool, depth: usize) -> Option<()> {
+    r.skip_with_depth::<Object<'_>>(is_content_stream, depth)
+        .map(|_| ())
+        .or_else(|| r.forward_tag(b")"))
 }
 
 object!(Dict<'a>, Dict);
