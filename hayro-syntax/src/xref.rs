@@ -882,8 +882,13 @@ fn xref_stream_subsection<'a>(
         let f_type = if f1_len == 0 {
             1
         } else {
-            // TODO: Support a first-field width other than 1.
-            xref_reader.read_bytes(1)?[0]
+            let mut f_type: u32 = 0;
+
+            for byte in xref_reader.read_bytes(f1_len as usize)? {
+                f_type = f_type.checked_mul(256)?.checked_add(u32::from(*byte))?;
+            }
+
+            f_type
         };
 
         let obj_number = start.checked_add(i)?;
@@ -930,8 +935,9 @@ fn xref_stream_subsection<'a>(
                     EntryType::ObjStream(obj_stream_number, index),
                 );
             }
+            // Any other type is reserved and means the null object.
             _ => {
-                return None;
+                xref_reader.skip_bytes(f2_len as usize + f3_len as usize)?;
             }
         }
     }
@@ -1102,6 +1108,35 @@ mod tests {
         let data = b"xref\n0 999999999999999999999\ntrailer\n<<>>";
         let mut reader = Reader::new(data);
         assert!(read_xref_table_trailer(&mut reader, &ReaderContext::dummy()).is_none());
+    }
+
+    #[test]
+    fn xref_stream_wide_type_field() {
+        let data = [0, 1, 0, 10, 0, 0, 1, 0, 20, 0];
+        let mut xref_map = FxHashMap::default();
+        let result = xref_stream_subsection(&mut Reader::new(&data), 0, 2, 2, 2, 1, &mut xref_map);
+        assert!(result.is_some());
+        assert!(matches!(
+            xref_map.get(&ObjectIdentifier::new(0, 0)),
+            Some(EntryType::Normal(10))
+        ));
+        assert!(matches!(
+            xref_map.get(&ObjectIdentifier::new(1, 0)),
+            Some(EntryType::Normal(20))
+        ));
+    }
+
+    #[test]
+    fn xref_stream_unknown_type_is_null() {
+        let data = [3, 0, 10, 0, 1, 0, 20, 0];
+        let mut xref_map = FxHashMap::default();
+        let result = xref_stream_subsection(&mut Reader::new(&data), 0, 2, 1, 2, 1, &mut xref_map);
+        assert!(result.is_some());
+        assert!(!xref_map.contains_key(&ObjectIdentifier::new(0, 0)));
+        assert!(matches!(
+            xref_map.get(&ObjectIdentifier::new(1, 0)),
+            Some(EntryType::Normal(20))
+        ));
     }
 
     #[test]
