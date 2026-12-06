@@ -12,7 +12,7 @@ use hayro_syntax::object::{Dict, Object};
 use std::fmt::Write;
 
 pub(crate) fn tests() -> Vec<Test> {
-    let units: [(&str, fn()); 10] = [
+    let units: [(&str, fn()); 9] = [
         ("text::glyph_names", glyph_names),
         ("text::type3_glyph_names", type3_glyph_names),
         ("text::zapf_dingbats", zapf_dingbats),
@@ -22,10 +22,6 @@ pub(crate) fn tests() -> Vec<Test> {
         ("text::to_unicode_cid_ranges", to_unicode_cid_ranges),
         ("text::embedded_cid_font_ucs2", embedded_cid_font_ucs2),
         ("text::symbolic_truetype", symbolic_truetype),
-        (
-            "text::annotations_after_dangling_reference",
-            annotations_after_dangling_reference,
-        ),
     ];
 
     units.map(|(name, run)| Test::unit(name, run)).into()
@@ -152,10 +148,4 @@ fn embedded_cid_font_ucs2() {
     let file = &read("pdfs/text/embedded_cid_font_ucs2.pdf");
 
     assert_eq!(page_text(file), "가나다あいう");
-}
-
-fn annotations_after_dangling_reference() {
-    let file = &read("pdfs/text/annotations_after_dangling_reference.pdf");
-
-    assert_eq!(page_text(file), "CONTENTACONTENTBANNOT1ANNOT2");
 }

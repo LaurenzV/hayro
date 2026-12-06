@@ -16,7 +16,7 @@ use bitflags::bitflags;
 use hayro_syntax::content::TypedIter;
 use hayro_syntax::content::ops::TypedInstruction;
 use hayro_syntax::object::dict::keys::{ANNOTS, AP, AS, F, N, OC, RECT};
-use hayro_syntax::object::{Array, Dict, MaybeRef, Name, Object, Rect, Stream, dict_or_stream};
+use hayro_syntax::object::{Array, Dict, Name, Object, Rect, Stream, dict_or_stream};
 use hayro_syntax::page::{Page, Resources};
 use kurbo::{Affine, Point, Shape};
 use rustc_hash::FxHashMap;
@@ -109,16 +109,8 @@ pub fn interpret_page<'a>(
     if render_content.contains(RenderContent::ANNOTATIONS)
         && let Some(annot_arr) = page.raw().get::<Array<'_>>(ANNOTS)
     {
-        for item in annot_arr.raw_iter() {
-            let annot = match item {
-                MaybeRef::Ref(id) => page.xref().get::<Dict<'_>>(id.into()),
-                MaybeRef::NotRef(Object::Dict(dict)) => Some(dict),
-                MaybeRef::NotRef(_) => None,
-            };
-
-            if let Some(annot) = annot {
-                interpret_annotation(&annot, resources, context, device);
-            }
+        for annot in annot_arr.filter_iter::<Dict<'_>>() {
+            interpret_annotation(&annot, resources, context, device);
         }
     }
 }
