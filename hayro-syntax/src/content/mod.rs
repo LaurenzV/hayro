@@ -264,11 +264,12 @@ fn read_inline_image<'a>(r: &mut Reader<'a>, stack: &mut Stack<'a>) -> Option<()
             r.read_bytes(2)?;
             r.skip_white_spaces();
 
-            break;
+            return Some(());
         }
     }
 
-    Some(())
+    r.jump_to_end();
+    None
 }
 
 fn starts_with_content(data: &[u8]) -> bool {

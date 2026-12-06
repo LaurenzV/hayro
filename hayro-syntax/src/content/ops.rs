@@ -364,4 +364,16 @@ f
             [b"First".to_vec(), b"Second".to_vec(), b"Third".to_vec()]
         );
     }
+
+    #[test]
+    fn inline_image_without_ei() {
+        let mut iter =
+            TypedIter::new(b"0 0 1 rg BI /W 2 /H 2 /BPC 8 /CS /G /F /AHx ID 0066CCFF > 0 1 0 rg");
+
+        assert!(matches!(
+            iter.next(),
+            Some(TypedInstruction::NonStrokeColorDeviceRgb(_))
+        ));
+        assert!(iter.next().is_none());
+    }
 }
