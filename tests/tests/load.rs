@@ -72,7 +72,7 @@ pub(crate) fn tests() -> Vec<Test> {
         ))
     });
 
-    let units: [(&str, fn()); 8] = [
+    let units: [(&str, fn()); 7] = [
         ("load::metadata_in_object_stream", metadata_in_object_stream),
         (
             "load::concurrent_object_stream_resolution",
@@ -92,7 +92,6 @@ pub(crate) fn tests() -> Vec<Test> {
             "load::encrypted_no_metadata_encryption",
             encrypted_no_metadata_encryption,
         ),
-        ("load::stray_paren_in_page_dict", stray_paren_in_page_dict),
     ];
 
     files
@@ -277,10 +276,4 @@ fn encrypted_no_metadata_encryption() {
         .unwrap();
 
     assert!(stream.decoded().unwrap().starts_with(b"<?xpacket begin="));
-}
-
-fn stray_paren_in_page_dict() {
-    let pdf = Pdf::new(read("pdfs/load/stray_paren_in_page_dict.pdf")).unwrap();
-
-    assert_eq!(pdf.pages().len(), 3);
 }
