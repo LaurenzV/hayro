@@ -97,41 +97,53 @@ impl GlyphId {
     }
 }
 
+/// A character code read from a string.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct CharCode {
+    /// The numeric value of the code.
+    pub value: u32,
+    /// The number of bytes the code was read from.
+    pub len: u8,
+}
+
+impl CharCode {
+    pub(crate) fn single_byte(byte: u8) -> Self {
+        Self {
+            value: byte as u32,
+            len: 1,
+        }
+    }
+
+    fn as_u8(self) -> u8 {
+        debug_assert!(self.value <= u8::MAX as u32);
+
+        self.value as u8
+    }
+}
+
 /// A PDF font.
 #[derive(Clone, Debug)]
 pub struct Font<'a>(FontType<'a>);
 
 impl<'a> Font<'a> {
     /// Map a character code to a glyph.
-    pub fn map_code(&self, code: u32) -> GlyphId {
+    pub fn map_code(&self, code: CharCode) -> GlyphId {
         match &self.0 {
-            FontType::Type1(f) => {
-                debug_assert!(code <= u8::MAX as u32);
-
-                f.map_code(code as u8)
-            }
-            FontType::TrueType(t) => {
-                debug_assert!(code <= u8::MAX as u32);
-
-                t.map_code(code as u8)
-            }
+            FontType::Type1(f) => f.map_code(code.as_u8()),
+            FontType::TrueType(t) => t.map_code(code.as_u8()),
             FontType::Type0(t) => t.map_code(code),
-            FontType::Type3(t) => {
-                debug_assert!(code <= u8::MAX as u32);
-
-                t.map_code(code as u8)
-            }
+            FontType::Type3(t) => t.map_code(code.as_u8()),
         }
     }
 
     /// Return the glyph that a glyph ID refers to.
-    pub fn glyph(&self, glyph: GlyphId, char_code: u32) -> FontGlyph<'a> {
+    pub fn glyph(&self, glyph: GlyphId, char_code: CharCode) -> FontGlyph<'a> {
         let font = match &self.0 {
             FontType::Type1(t) => OutlineFont::Type1(t.clone()),
             FontType::TrueType(t) => OutlineFont::TrueType(t.clone()),
             FontType::Type0(t) => OutlineFont::Type0(t.clone()),
             FontType::Type3(t) => {
-                return FontGlyph::Type3(Type3Glyph::new(t.clone(), glyph, char_code));
+                return FontGlyph::Type3(Type3Glyph::new(t.clone(), glyph, char_code.value));
             }
         };
 
@@ -139,39 +151,27 @@ impl<'a> Font<'a> {
     }
 
     /// Return the horizontal scale factor that fits a glyph to its expected width.
-    pub fn glyph_stretch(&self, glyph: GlyphId, code: u32) -> f64 {
+    pub fn glyph_stretch(&self, glyph: GlyphId, code: CharCode) -> f64 {
         match &self.0 {
-            FontType::Type1(t) => t.glyph_stretch(glyph, code as u8),
-            FontType::TrueType(t) => t.glyph_stretch(glyph, code as u8),
+            FontType::Type1(t) => t.glyph_stretch(glyph, code.as_u8()),
+            FontType::TrueType(t) => t.glyph_stretch(glyph, code.as_u8()),
             FontType::Type0(t) => t.glyph_stretch(glyph, code),
             FontType::Type3(_) => 1.0,
         }
     }
 
     /// Return the advance of a character code.
-    pub fn code_advance(&self, code: u32) -> Vec2 {
+    pub fn code_advance(&self, code: CharCode) -> Vec2 {
         match &self.0 {
-            FontType::Type1(t) => {
-                debug_assert!(code <= u8::MAX as u32);
-
-                Vec2::new(t.glyph_width(code as u8).unwrap_or(0.0) as f64, 0.0)
-            }
-            FontType::TrueType(t) => {
-                debug_assert!(code <= u8::MAX as u32);
-
-                Vec2::new(t.glyph_width(code as u8) as f64, 0.0)
-            }
+            FontType::Type1(t) => Vec2::new(t.glyph_width(code.as_u8()).unwrap_or(0.0) as f64, 0.0),
+            FontType::TrueType(t) => Vec2::new(t.glyph_width(code.as_u8()) as f64, 0.0),
             FontType::Type0(t) => t.code_advance(code),
-            FontType::Type3(t) => {
-                debug_assert!(code <= u8::MAX as u32);
-
-                Vec2::new(t.glyph_width(code) as f64, 0.0)
-            }
+            FontType::Type3(t) => Vec2::new(t.glyph_width(code.value) as f64, 0.0),
         }
     }
 
     /// Return the displacement of the glyph origin of a character code.
-    pub fn origin_displacement(&self, code: u32) -> Vec2 {
+    pub fn origin_displacement(&self, code: CharCode) -> Vec2 {
         match &self.0 {
             FontType::Type1(_) => Vec2::default(),
             FontType::TrueType(_) => Vec2::default(),
@@ -180,13 +180,13 @@ impl<'a> Font<'a> {
         }
     }
 
-    /// Read the next character code from a string, returning the code and its length.
-    pub fn read_code(&self, bytes: &[u8], offset: usize) -> (u32, usize) {
+    /// Read the next character code from a string.
+    pub fn read_code(&self, bytes: &[u8], offset: usize) -> CharCode {
         match &self.0 {
-            FontType::Type1(_) => (bytes[offset] as u32, 1),
-            FontType::TrueType(_) => (bytes[offset] as u32, 1),
             FontType::Type0(t) => t.read_code(bytes, offset),
-            FontType::Type3(_) => (bytes[offset] as u32, 1),
+            FontType::Type1(_) | FontType::TrueType(_) | FontType::Type3(_) => {
+                CharCode::single_byte(bytes[offset])
+            }
         }
     }
 
@@ -315,7 +315,7 @@ pub struct OutlineGlyph {
     program: FontProgram,
     hidden: bool,
     font: OutlineFont,
-    char_code: u32,
+    char_code: CharCode,
 }
 
 impl OutlineGlyph {
@@ -362,7 +362,7 @@ impl OutlineGlyph {
 
     /// Get the original character code that selected this glyph.
     pub fn char_code(&self) -> u32 {
-        self.char_code
+        self.char_code.value
     }
 
     /// Get the advance width for this glyph.
@@ -370,7 +370,7 @@ impl OutlineGlyph {
         self.font.glyph_advance_width(self.char_code)
     }
 
-    fn new(font: OutlineFont, id: GlyphId, char_code: u32) -> Self {
+    fn new(font: OutlineFont, id: GlyphId, char_code: CharCode) -> Self {
         Self {
             id,
             program: font.program(),

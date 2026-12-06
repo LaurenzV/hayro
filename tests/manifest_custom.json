@@ -128,6 +128,10 @@
     "file": "pdfs/custom/font_cid_7.pdf"
   },
   {
+    "id": "font_cid_code_length_collision",
+    "file": "pdfs/custom/font_cid_code_length_collision.pdf"
+  },
+  {
     "id": "font_cid_ucs2_sequences",
     "file": "pdfs/custom/font_cid_ucs2_sequences.pdf"
   },
