@@ -42,6 +42,20 @@ impl<'a> Array<'a> {
         ResolvedArrayIter::new(self.data, &self.ctx)
     }
 
+    /// Returns an iterator over the entries that resolve to `T`, skipping all others.
+    #[allow(
+        private_bounds,
+        reason = "users shouldn't be able to implement `ObjectLike` for custom objects."
+    )]
+    pub fn filter_iter<T>(&self) -> impl Iterator<Item = T> + 'a
+    where
+        T: ObjectLike<'a>,
+    {
+        let ctx = self.ctx.clone();
+        self.raw_iter()
+            .filter_map(move |item| item.resolve(&ctx)?.try_into().ok())
+    }
+
     /// Return a flex iterator over the items in the array.
     pub fn flex_iter(&self) -> FlexArrayIter<'a> {
         FlexArrayIter::new(self.data, &self.ctx)
@@ -455,6 +469,15 @@ mod tests {
     fn array_with_lone_plus() {
         let array = Array::from_bytes(b"[+ 1]").unwrap();
         assert_eq!(array.iter::<i32>().collect::<Vec<_>>(), vec![0, 1]);
+    }
+
+    #[test]
+    fn filter_iter_skips_other_entries() {
+        let array = Array::from_bytes(b"[1 /Name 2 99 0 R (3) 3]").unwrap();
+        assert_eq!(
+            array.filter_iter::<i32>().collect::<Vec<_>>(),
+            vec![1, 2, 3]
+        );
     }
 
     #[test]
