@@ -7,7 +7,7 @@ pub(crate) mod text;
 
 use crate::bitmap::Bitmap;
 use crate::decode::RefinementTemplate::{Template0, Template1};
-use crate::error::{DecodeError, ParseError, RegionError, Result, bail, err};
+use crate::error::{DecodeError, FormatError, ParseError, RegionError, Result, bail, err};
 use crate::reader::Reader;
 use alloc::vec;
 use alloc::vec::Vec;
@@ -85,7 +85,10 @@ pub(crate) struct RegionSegmentInfo {
     pub(crate) combination_operator: CombinationOperator,
 }
 
-pub(crate) fn parse_region_segment_info(reader: &mut Reader<'_>) -> Result<RegionSegmentInfo> {
+pub(crate) fn parse_region_segment_info(
+    reader: &mut Reader<'_>,
+    strict: bool,
+) -> Result<RegionSegmentInfo> {
     let width = reader.read_u32().ok_or(ParseError::UnexpectedEof)?;
     let height = reader.read_u32().ok_or(ParseError::UnexpectedEof)?;
     let x_location = reader.read_u32().ok_or(ParseError::UnexpectedEof)?;
@@ -97,6 +100,10 @@ pub(crate) fn parse_region_segment_info(reader: &mut Reader<'_>) -> Result<Regio
 
     if flags & 0x08 != 0 {
         bail!(DecodeError::Unsupported);
+    }
+
+    if strict && flags & 0xF0 != 0 {
+        bail!(FormatError::ReservedBits);
     }
 
     Ok(RegionSegmentInfo {

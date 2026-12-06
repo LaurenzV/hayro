@@ -10,7 +10,9 @@ use crate::DecodeState;
 use crate::arithmetic_decoder::{ArithmeticDecoder, ArithmeticDecoderContext};
 use crate::bitmap::Bitmap;
 use crate::cancel::{Cancel, WORD_WORK, WorkCounter};
-use crate::error::{HuffmanError, OverflowError, ParseError, Result, SymbolError, bail};
+use crate::error::{
+    FormatError, HuffmanError, OverflowError, ParseError, Result, SymbolError, bail,
+};
 use crate::huffman_table::{HuffmanTable, StandardHuffmanTables, TableLine};
 use crate::integer_decoder::IntegerDecoder;
 use crate::memory::MemoryBudget;
@@ -886,8 +888,16 @@ fn parse_text_region_flags(reader: &mut Reader<'_>) -> Result<TextRegionFlags> {
     })
 }
 
-fn parse_text_region_huffman_flags(reader: &mut Reader<'_>) -> Result<TextRegionHuffmanFlags> {
+fn parse_text_region_huffman_flags(
+    reader: &mut Reader<'_>,
+    strict: bool,
+) -> Result<TextRegionHuffmanFlags> {
     let flags_word = reader.read_u16().ok_or(ParseError::UnexpectedEof)?;
+
+    if strict && flags_word & 0x8000 != 0 {
+        bail!(FormatError::ReservedBits);
+    }
+
     let first_s_table = (flags_word & 0x03) as u8;
     let delta_s_table = ((flags_word >> 2) & 0x03) as u8;
     let delta_t_table = ((flags_word >> 4) & 0x03) as u8;
@@ -914,10 +924,10 @@ pub(crate) fn parse<'a>(
     num_symbols: u32,
     strict: bool,
 ) -> Result<TextRegionHeader<'a>> {
-    let region_info = parse_region_segment_info(reader)?;
+    let region_info = parse_region_segment_info(reader, strict)?;
     let flags = parse_text_region_flags(reader)?;
     let huffman_flags = if flags.use_huffman {
-        Some(parse_text_region_huffman_flags(reader)?)
+        Some(parse_text_region_huffman_flags(reader, strict)?)
     } else {
         None
     };

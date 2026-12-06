@@ -9,7 +9,7 @@ use crate::arithmetic_decoder::{ArithmeticDecoder, ArithmeticDecoderContext};
 use crate::bitmap::{Bitmap, MAX_DIMENSION, WORD_BITS, WORD_SHIFT, Word};
 use crate::cancel::{Cancel, row_mask};
 use crate::decode::generic::ContextGatherer;
-use crate::error::{OverflowError, ParseError, RegionError, Result, bail};
+use crate::error::{FormatError, OverflowError, ParseError, RegionError, Result, bail};
 use crate::reader::Reader;
 
 pub(crate) fn decode(
@@ -94,9 +94,17 @@ pub(crate) struct GenericRefinementRegionHeader<'a> {
     pub(crate) data: &'a [u8],
 }
 
-pub(crate) fn parse<'a>(reader: &mut Reader<'a>) -> Result<GenericRefinementRegionHeader<'a>> {
-    let region_info = parse_region_segment_info(reader)?;
+pub(crate) fn parse<'a>(
+    reader: &mut Reader<'a>,
+    strict: bool,
+) -> Result<GenericRefinementRegionHeader<'a>> {
+    let region_info = parse_region_segment_info(reader, strict)?;
     let flags = reader.read_byte().ok_or(ParseError::UnexpectedEof)?;
+
+    if strict && flags & 0xFC != 0 {
+        bail!(FormatError::ReservedBits);
+    }
+
     let template = RefinementTemplate::from_byte(flags);
     let tpgron = flags & 0x02 != 0;
     let adaptive_template_pixels = if template == RefinementTemplate::Template0 {

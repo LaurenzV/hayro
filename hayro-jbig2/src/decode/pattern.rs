@@ -3,7 +3,7 @@ use crate::DecodeState;
 use crate::arithmetic_decoder::{ArithmeticDecoder, ArithmeticDecoderContext};
 use crate::bitmap::{Bitmap, WORD_BITS, Word};
 use crate::cancel::{WORD_WORK, WorkCounter};
-use crate::error::{OverflowError, ParseError, Result};
+use crate::error::{FormatError, OverflowError, ParseError, Result, bail};
 use crate::reader::Reader;
 use alloc::vec::Vec;
 
@@ -151,6 +151,11 @@ pub(crate) fn parse<'a>(
     strict: bool,
 ) -> Result<PatternDictionaryHeader<'a>> {
     let flags_byte = reader.read_byte().ok_or(ParseError::UnexpectedEof)?;
+
+    if strict && flags_byte & 0xF8 != 0 {
+        bail!(FormatError::ReservedBits);
+    }
+
     let mmr = flags_byte & 0x01 != 0;
 
     let template = Template::from_byte(flags_byte >> 1);

@@ -83,7 +83,7 @@ pub(crate) fn decode_into(
 }
 
 pub(crate) fn parse<'a>(reader: &mut Reader<'a>, strict: bool) -> Result<HalftoneRegionHeader<'a>> {
-    let region_info = parse_region_segment_info(reader)?;
+    let region_info = parse_region_segment_info(reader, strict)?;
     let flags_byte = reader.read_byte().ok_or(ParseError::UnexpectedEof)?;
     let mmr = flags_byte & 0x01 != 0;
 
