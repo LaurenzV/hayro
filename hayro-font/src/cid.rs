@@ -4,7 +4,7 @@ use crate::FontLoader;
 use crate::GlyphId;
 use crate::generated::glyph_names;
 use crate::program::{FontProgram, ProgramKind};
-use crate::standard_font::select_standard_font;
+use crate::standard_font::{StandardMatch, select_standard_font};
 use crate::{
     FallbackFontQuery, FontFlags, FontQuery, read_to_unicode, stretch_factor, strip_subset_prefix,
 };
@@ -63,15 +63,27 @@ impl Type0Font {
             match load_program(&font_descriptor, loader) {
                 Some(program) => (program, false, false),
                 None => {
-                    let (query, is_standard) =
-                        if let Some((standard, _)) = select_standard_font(dict, &font_descriptor) {
-                            (FontQuery::Standard(standard), true)
-                        } else {
-                            let mut query = FallbackFontQuery::new(dict, &font_descriptor);
-                            query.character_collection = character_collection.clone();
+                    let is_cjk = character_collection.as_ref().is_some_and(|cc| {
+                        matches!(
+                            cc.family,
+                            CidFamily::AdobeJapan1
+                                | CidFamily::AdobeGB1
+                                | CidFamily::AdobeCNS1
+                                | CidFamily::AdobeKorea1
+                        )
+                    });
+                    // CJK font names often contain generic words like "Sans" or "Serif".
+                    let standard = select_standard_font(dict, &font_descriptor)
+                        .filter(|(_, kind)| !is_cjk || *kind != StandardMatch::Generic);
 
-                            (FontQuery::Fallback(query), false)
-                        };
+                    let (query, is_standard) = if let Some((standard, _)) = standard {
+                        (FontQuery::Standard(standard), true)
+                    } else {
+                        let mut query = FallbackFontQuery::new(dict, &font_descriptor);
+                        query.character_collection = character_collection.clone();
+
+                        (FontQuery::Fallback(query), false)
+                    };
 
                     (loader.programs.resolve(&query)?, true, is_standard)
                 }
@@ -541,4 +553,43 @@ fn read_encoding(object: &Object<'_>, cmap_resolver: &CMapResolverFn, depth: u32
 
 fn is_variation_selector(c: char) -> bool {
     matches!(u32::from(c), 0xFE00..=0xFE0F | 0xE0100..=0xE01EF)
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::standard_font::StandardFont;
+    use crate::{CMapResolverFn, FontCache, FontQuery, FontResolverFn};
+    use hayro_syntax::object::{Dict, FromBytes};
+    use std::sync::{Arc, Mutex};
+
+    fn query_for(base_font: &str, ordering: &str) -> String {
+        let data = format!(
+            "<< /Type /Font /Subtype /Type0 /BaseFont /{base_font} /Encoding /Identity-H \
+             /DescendantFonts [ << /Type /Font /Subtype /CIDFontType0 \
+             /CIDSystemInfo << /Registry (Adobe) /Ordering ({ordering}) /Supplement 0 >> >> ] >>"
+        );
+        let dict = Dict::from_bytes(data.as_bytes()).unwrap();
+        let queries = Arc::new(Mutex::new(vec![]));
+        let recorded = queries.clone();
+        let font_resolver: FontResolverFn = Arc::new(move |query| {
+            recorded.lock().unwrap().push(match query {
+                FontQuery::Standard(s) => format!("{s:?}"),
+                FontQuery::Fallback(f) => format!("{:?}", f.character_collection.as_ref()?.family),
+            });
+            Some(StandardFont::Helvetica.get_font_data())
+        });
+        let cmap_resolver: CMapResolverFn = Arc::new(|_| None);
+
+        let _ = FontCache::new().font(&dict, &font_resolver, &cmap_resolver);
+        queries.lock().unwrap().join(", ")
+    }
+
+    #[test]
+    fn non_embedded_cjk_fonts() {
+        assert_eq!(query_for("NotoSansKR-Regular", "Korea1"), "AdobeKorea1");
+        assert_eq!(query_for("SourceHanSerifSC", "GB1"), "AdobeGB1");
+        assert_eq!(query_for("TimesNewRomanPSMT", "GB1"), "TimesRoman");
+        assert_eq!(query_for("ArialMT", "Japan1"), "Helvetica");
+        assert_eq!(query_for("NotoSans-Regular", "Identity"), "Helvetica");
+    }
 }
