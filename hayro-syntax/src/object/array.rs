@@ -458,6 +458,21 @@ mod tests {
     }
 
     #[test]
+    fn array_with_stray_delimiters() {
+        let numbers = array_impl(b"[1 ) 2 } { > 3]")
+            .unwrap()
+            .into_iter()
+            .filter_map(|o| i32::try_from(o).ok())
+            .collect::<Vec<_>>();
+        assert_eq!(numbers, vec![1, 2, 3]);
+    }
+
+    #[test]
+    fn array_with_unclosed_dict_end() {
+        assert!(Array::from_bytes(b"[1 2 >> 3]").is_none());
+    }
+
+    #[test]
     fn array_with_unreadable_item() {
         let _ = array_ref_impl(b"[true <<>>stream false]");
     }

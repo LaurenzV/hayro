@@ -187,8 +187,9 @@ impl Skippable for Object<'_> {
             b'(' => String::skip(r, is_content_stream),
             b'.' | b'+' | b'-' | b'0'..=b'9' => Number::skip(r, is_content_stream),
             b'[' => Array::skip_with_depth(r, is_content_stream, depth),
-            // Lenient: skip content operators inside arrays.
-            _ => skip_name_like(r, false),
+            // Lenient: skip stray keywords and closing delimiters, e.g. content operators
+            // inside arrays.
+            _ => skip_stray_token(r),
         }
     }
 }
@@ -208,7 +209,7 @@ impl<'a> Readable<'a> for Object<'a> {
             b'[' => Self::Array(Array::read(r, ctx)?),
             // See the comment in `skip`.
             _ => {
-                skip_name_like(r, false)?;
+                skip_stray_token(r)?;
                 Self::Null(Null)
             }
         };
@@ -301,6 +302,14 @@ pub fn dict_or_stream<'a, 'b>(
         Some((stream.dict(), Some(stream)))
     } else {
         obj.cast_ref::<Dict<'a>>().map(|dict| (dict, None))
+    }
+}
+
+fn skip_stray_token(r: &mut Reader<'_>) -> Option<()> {
+    match r.peek_byte()? {
+        b')' | b']' | b'{' | b'}' => r.read_byte().map(|_| ()),
+        b'>' if r.peek_bytes(2) != Some(b">>") => r.read_byte().map(|_| ()),
+        _ => skip_name_like(r, false),
     }
 }
 
