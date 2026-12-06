@@ -132,6 +132,10 @@
     "file": "pdfs/custom/font_cid_code_length_collision.pdf"
   },
   {
+    "id": "font_cid_embedded_usecmap",
+    "file": "pdfs/custom/font_cid_embedded_usecmap.pdf"
+  },
+  {
     "id": "font_cid_ucs2_sequences",
     "file": "pdfs/custom/font_cid_ucs2_sequences.pdf"
   },

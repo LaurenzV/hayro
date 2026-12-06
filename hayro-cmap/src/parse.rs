@@ -29,6 +29,16 @@ pub(crate) fn parse_inner<'a>(
         return bcmap::parse(data, get_cmap, depth);
     }
 
+    parse_text(data, None, |name| {
+        parse_inner(get_cmap(name)?, get_cmap.clone(), depth + 1)
+    })
+}
+
+pub(crate) fn parse_text(
+    data: &[u8],
+    supplied_base: Option<CMap>,
+    get_cmap: impl Fn(CMapName<'_>) -> Option<CMap>,
+) -> Option<CMap> {
     let mut scanner = Scanner::new(data);
     let mut ctx = Context {
         buf: Vec::new(),
@@ -105,13 +115,11 @@ pub(crate) fn parse_inner<'a>(
                         return None;
                     }
 
-                    let nested_data = (ctx.get_cmap)(CMapName::from_bytes(operand.as_bytes()))?;
-
-                    base = Some(Box::new(parse_inner(
-                        nested_data,
-                        ctx.get_cmap.clone(),
-                        depth + 1,
-                    )?));
+                    if supplied_base.is_none() {
+                        base = Some(Box::new((ctx.get_cmap)(CMapName::from_bytes(
+                            operand.as_bytes(),
+                        ))?));
+                    }
                 }
                 _ => {}
             }
@@ -146,7 +154,7 @@ pub(crate) fn parse_inner<'a>(
         cid_ranges: ranges,
         notdef_ranges,
         bf_entries,
-        base,
+        base: supplied_base.map(Box::new).or(base),
     })
 }
 
