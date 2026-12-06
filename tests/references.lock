@@ -777,7 +777,7 @@ raster/pdfbox/2906_p2.png 6efc01bda5609390be38f5f73abe2262
 raster/pdfbox/2909.png 54defc7f01a61ba6b1ff86ec7417e432
 raster/pdfbox/2957.png 5e54d50774c0823e80e962bd46455f10
 raster/pdfbox/2958.png c54ea07b138fd34e3bbf5b8d8a1cce4a
-raster/pdfbox/2959.png 946483616cc918f100f7ad12423645c9
+raster/pdfbox/2959.png 7b8f9374829ea5e20727d2af15fa8536
 raster/pdfbox/2966.png 32d7d7a061acacf996c2dcf5ec7a5932
 raster/pdfbox/2990_p0.png 6bca849f77a5bd78750c2696a43c2cd2
 raster/pdfbox/2990_p1.png 0ba5993e82b6cfe9bfc43ea22f13c658
@@ -885,7 +885,7 @@ raster/pdfbox/3798_p3.png 4e6e51df8b89285e6bc1ec5bceca7cd2
 raster/pdfbox/3798_p4.png 68d12307df4aea46b9b8b721d35f386c
 raster/pdfbox/3813.png 0b35dbcb08853141d1d85f3159188b56
 raster/pdfbox/3874.png e643187f08b49de2b256ee65eae104f2
-raster/pdfbox/390.png b604c4ed24ecc45589ade7a0de8a1495
+raster/pdfbox/390.png 7a7f90f3540b457d7ab9c9d55f157202
 raster/pdfbox/3909_1.png 8ac4ace7d72d4e0d593d9e744e82030c
 raster/pdfbox/3909_2.png 6d3ebe850ceb895d82cf71eaff37e492
 raster/pdfbox/3922.png 769c951a8cb8bd9545caaa689040a0db
@@ -932,7 +932,7 @@ raster/pdfbox/4268.png ea83404a92ef5bda3f45c75844408c35
 raster/pdfbox/4277_p0.png 83dc26f98c4766b90769648318cf5e0b
 raster/pdfbox/4277_p1.png a7746b5d14e7b2b958920c99acb7b40d
 raster/pdfbox/4277_p2.png a580305b2e37c276052b16515e898cbc
-raster/pdfbox/4278.png cdcae866df265ac2f97ef0898b5e7d5c
+raster/pdfbox/4278.png 42891d6bccb97216894cd010b3a4379c
 raster/pdfbox/4279.png 1078b84dd9620b7ac7d2047e128edc2e
 raster/pdfbox/4320_p0.png 470c87ad50d2f14a252c199669a91a72
 raster/pdfbox/4320_p1.png ad95fa098ad623eae4621df88464b826
@@ -1326,7 +1326,7 @@ raster/pdfjs/High_Pressure_Measurement_WP_001287.png db5e9779dc8767cbb3a69df6dd5
 raster/pdfjs/IdentityToUnicodeMap_charCodeOf.png 08135c00a988f9628452aa4be96976d9
 raster/pdfjs/IndexedCS_negative_and_high.png 78003c85cf8be889e16e1a717b0eec55
 raster/pdfjs/ShowText_ShadingPattern.png 65d998481906c8877d52035bba63f399
-raster/pdfjs/Type3WordSpacing.png 57d4d803cf7dbd5e6f3a52ca17aadccd
+raster/pdfjs/Type3WordSpacing.png 109920111eb207956eb5ab9595ca8b2d
 raster/pdfjs/ZapfDingbats_p0.png cad91a719535300ec16a71fee813da72
 raster/pdfjs/ZapfDingbats_p1.png 86b19ac5ff7d298b5b94d2d2c84fc59b
 raster/pdfjs/aboutstacks.png f9b9c4750392d492cae0b4ab780e94b2
@@ -1739,7 +1739,7 @@ raster/pdfjs/issue14814.png 16e6823955cdc5677ef77aa37fa4a454
 raster/pdfjs/issue14821.png d631ffb75a068d39b4ef012c66d043e3
 raster/pdfjs/issue14881.png e6628fa3b7097a719cdead929ce78a96
 raster/pdfjs/issue14917.png e2d2fde9346a3493e980d150dacf0834
-raster/pdfjs/issue14953.png c5a4cb69353850e68e13e9d918074174
+raster/pdfjs/issue14953.png 5be7fb06dca51341f92ceb604692e5b9
 raster/pdfjs/issue14982.png 19ec04dcc106973cfc68704703707933
 raster/pdfjs/issue14990.png 33fd69d64587bb56db22c5546bfcc73b
 raster/pdfjs/issue15044.png 94290a5d0e07e6f30db1eaf910aa16d0
@@ -2066,7 +2066,7 @@ raster/pdfjs/issue6071.png c54ea07b138fd34e3bbf5b8d8a1cce4a
 raster/pdfjs/issue6081.png 686a558dc1b05eb1d15bbe44a7aeed74
 raster/pdfjs/issue6099.png d3616ababd30579a47fbe1e47d2ca9aa
 raster/pdfjs/issue6113.png 87f40a55cfc46c84e4bf13c7749095e7
-raster/pdfjs/issue6117.png 36350a425bbdc14116bddf61bf4165e1
+raster/pdfjs/issue6117.png 66c3438bf5712c7d4de2c7a2a4019a8a
 raster/pdfjs/issue6127.png a36fa84a22dfd02acd59c8ab9d8cd585
 raster/pdfjs/issue6132.png b725c3f6b8ecb092742750e2c2edc490
 raster/pdfjs/issue6165.png 64c3c8b9e696db989eab476158cb9cc6
