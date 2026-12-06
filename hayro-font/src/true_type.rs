@@ -162,9 +162,6 @@ impl TrueTypeFont {
             Kind::Embedded(e) => e.char_code_to_unicode(code as u8),
             Kind::Standard(s) => s.char_code_to_unicode(code as u8),
         }
-
-        // TODO: `tests/pdfs/custom/font_truetype_6.pdf` still fails (but mutool can render it
-        // correctly): its fonts have a version 3 `post` table, so the glyphs have no names.
     }
 }
 
@@ -249,31 +246,19 @@ impl EmbeddedKind {
     }
 
     fn char_code_to_unicode(&self, code: u8) -> Option<BfString> {
-        // A symbolic font without `/Encoding` has no encoding with character names: its codes
-        // select glyphs through the `cmap` (ISO 32000-1, 9.6.6.4). The name that
-        // `code_to_name` falls back to (StandardEncoding) would be a character the code merely
-        // resembles, so ask the font program for the name of the glyph the code selects.
+        // Symbolic fonts select glyphs by code, so the encoding's names need not match the glyph.
         if matches!(self.encoding, Encoding::BuiltIn)
             && !self.is_non_symbolic()
-            && let Some(unicode) = self.unicode_from_glyph_name(code)
+            && let Some(unicode) = self
+                .base_font
+                .glyph_name(self.map_code(code))
+                .and_then(|name| glyph_name_to_unicode(&name, self.is_zapf_dingbats))
         {
             return Some(unicode);
         }
 
         self.code_to_name(code)
             .and_then(|name| glyph_name_to_unicode(name, self.is_zapf_dingbats))
-    }
-
-    /// The Unicode value of the name that the font program gives to the glyph of `code`
-    /// (`post` table). `None` if the glyph has no name, or only a synthesized one.
-    fn unicode_from_glyph_name(&self, code: u8) -> Option<BfString> {
-        let glyph = self.map_code(code);
-        if glyph == GlyphId::NOTDEF {
-            return None;
-        }
-
-        let name = self.base_font.glyph_name(glyph)?;
-        glyph_name_to_unicode(&name, self.is_zapf_dingbats)
     }
 
     fn lookup_glyph(&self, code: u8, subtables: &[CmapSubtable<'_>]) -> GlyphId {

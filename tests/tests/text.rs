@@ -21,7 +21,7 @@ pub(crate) fn tests() -> Vec<Test> {
         ("text::clip_mode", clip_mode),
         ("text::to_unicode_cid_ranges", to_unicode_cid_ranges),
         ("text::embedded_cid_font_ucs2", embedded_cid_font_ucs2),
-        ("text::symbolic_truetype_glyph_names", symbolic_truetype_glyph_names),
+        ("text::symbolic_truetype", symbolic_truetype),
     ];
 
     units.map(|(name, run)| Test::unit(name, run)).into()
@@ -89,9 +89,7 @@ fn page_text(file: &[u8]) -> String {
     collector.0
 }
 
-fn symbolic_truetype_glyph_names() {
-    // A symbolic TrueType font without `/Encoding`: the text comes from the glyph names in
-    // the font's `post` table.
+fn symbolic_truetype() {
     let file = &read("pdfs/custom/font_truetype_7.pdf");
 
     let text = page_text(file);

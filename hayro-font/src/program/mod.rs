@@ -86,9 +86,6 @@ impl FontProgram {
         self.font().glyph_by_name(name).map(GlyphId::from_skrifa)
     }
 
-    /// The name the font program gives to a glyph (`post` or `CFF` table). Names that
-    /// are made up from the glyph ID (a `post` table of version 3) carry no meaning and are
-    /// treated as absent.
     pub(crate) fn glyph_name(&self, glyph: GlyphId) -> Option<String> {
         let name = self.font().glyph_name(glyph.to_skrifa())?;
         if name.is_synthesized() {
