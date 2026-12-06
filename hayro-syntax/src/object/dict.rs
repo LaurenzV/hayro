@@ -193,7 +193,7 @@ impl Skippable for Dict<'_> {
             } else {
                 let Some(_) = r.skip::<Name<'_>>(is_content_stream) else {
                     // In case there is garbage in-between, be lenient and just try to skip it.
-                    skip_garbage(r, is_content_stream, depth + 1)?;
+                    r.skip_with_depth::<Object<'_>>(is_content_stream, depth + 1)?;
                     continue;
                 };
 
@@ -318,7 +318,7 @@ where
             let Some(name) = r.read_without_context::<Name<'_>>() else {
                 if start_tag.is_some() {
                     // Lenient: skip garbage between entries (not in inline dicts).
-                    skip_garbage(r, ctx.in_content_stream(), depth)?;
+                    r.skip_with_depth::<Object<'_>>(ctx.in_content_stream(), depth)?;
                     continue;
                 } else {
                     return None;
@@ -337,12 +337,6 @@ where
             }
         }
     }
-}
-
-fn skip_garbage(r: &mut Reader<'_>, is_content_stream: bool, depth: usize) -> Option<()> {
-    r.skip_with_depth::<Object<'_>>(is_content_stream, depth)
-        .map(|_| ())
-        .or_else(|| r.forward_tag(b")"))
 }
 
 object!(Dict<'a>, Dict);
@@ -1143,6 +1137,15 @@ mod tests {
 
         assert_eq!(dict.get_ref("GS2"), Some(ObjRef::new(14, 0)));
         assert_eq!(dict.get_ref("GS3"), Some(ObjRef::new(15, 0)));
+    }
+
+    #[test]
+    fn stray_delimiters_in_between() {
+        let dict = dict_impl(b"<< /A 1 ) /B 2 ] } { > /C 3 R >>").unwrap();
+
+        assert_eq!(dict.get::<i32>("A"), Some(1));
+        assert_eq!(dict.get::<i32>("B"), Some(2));
+        assert_eq!(dict.get::<i32>("C"), Some(3));
     }
 
     #[test]
