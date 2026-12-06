@@ -28,7 +28,7 @@ use alloc::vec;
 use alloc::vec::Vec;
 use core::cmp::max;
 use core::iter;
-use core::ops::Deref;
+use core::ops::{Deref, Range};
 
 pub(crate) const XREF_ENTRY_LEN: usize = 20;
 
@@ -129,8 +129,8 @@ fn fallback_xref_map_inner<'a>(
                             && let Some(last_obj_num) = last_obj_num
                             && let Some(obj_stream) = ObjectStream::new(&stream)
                         {
-                            for (idx, (obj_num, offset)) in obj_stream.offsets.iter().enumerate() {
-                                if offset.is_none() {
+                            for (idx, (obj_num, range)) in obj_stream.members.iter().enumerate() {
+                                if range.is_none() {
                                     continue;
                                 }
 
@@ -977,59 +977,64 @@ fn get_decryptor(trailer_dict: &Dict<'_>, password: &[u8]) -> Result<Option<Decr
 
 pub(crate) struct ObjectStream {
     data: Vec<u8>,
-    offsets: Vec<(u32, Option<usize>)>,
+    members: Vec<(u32, Option<Range<usize>>)>,
 }
 
 impl ObjectStream {
     pub(crate) fn new(stream: &Stream<'_>) -> Option<Self> {
         let data = stream.decoded_data().ok()?.into_owned();
-        let offsets = Self::read_offsets(stream, &data).unwrap_or_default();
+        let members = Self::read_members(stream, &data).unwrap_or_default();
 
-        Some(Self { data, offsets })
+        Some(Self { data, members })
     }
 
-    fn read_offsets(stream: &Stream<'_>, data: &[u8]) -> Option<Vec<(u32, Option<usize>)>> {
+    fn read_members(stream: &Stream<'_>, data: &[u8]) -> Option<Vec<(u32, Option<Range<usize>>)>> {
         let num_objects = stream.dict().get::<usize>(N)?;
         let first_offset = stream.dict().get::<usize>(FIRST)?;
 
-        let mut r = Reader::new(data);
-
-        let mut offsets = vec![];
-        let mut last_offset = None;
+        let mut r = Reader::new(data.get(..first_offset)?);
+        let mut members = vec![];
+        let mut last_start = None;
 
         for _ in 0..num_objects {
             r.skip_white_spaces_and_comments();
             let obj_num = r.read_without_context::<u32>()?;
             r.skip_white_spaces_and_comments();
             let relative_offset = r.read_without_context::<usize>()?;
-            let offset = first_offset + relative_offset;
 
             // Offsets must strictly increase, or members could overlap.
-            if offset >= data.len() || last_offset.is_some_and(|last| offset <= last) {
-                offsets.push((obj_num, None));
-            } else {
-                let mut member = Reader::new(data);
-                member.jump(offset);
-                member.skip_white_spaces_and_comments();
-                last_offset = Some(member.offset());
-                offsets.push((obj_num, Some(member.offset())));
+            let start = first_offset
+                .checked_add(relative_offset)
+                .filter(|&start| start < data.len() && last_start.is_none_or(|last| start > last));
+            last_start = start.or(last_start);
+            members.push((obj_num, start.map(|start| start..data.len())));
+        }
+
+        let mut end = data.len();
+        for (_, member) in members.iter_mut().rev() {
+            if let Some(range) = member.take() {
+                let mut r = Reader::new(&data[range.start..end]);
+                r.skip_white_spaces_and_comments();
+                if !r.at_end() {
+                    *member = Some(range.start + r.offset()..end);
+                }
+                end = range.start;
             }
         }
 
-        Some(offsets)
+        Some(members)
     }
 
     fn obj_number(&self, index: u32) -> Option<u32> {
-        Some(self.offsets.get(index as usize)?.0)
+        Some(self.members.get(index as usize)?.0)
     }
 
     fn get<'a, T>(&'a self, index: u32, ctx: &ReaderContext<'a>) -> Option<T>
     where
         T: ObjectLike<'a>,
     {
-        let offset = self.offsets.get(index as usize)?.1?;
-        let mut r = Reader::new(&self.data);
-        r.jump(offset);
+        let range = self.members.get(index as usize)?.1.clone()?;
+        let mut r = Reader::new(&self.data[range]);
 
         let mut ctx = ctx.clone();
         ctx.set_in_object_stream(true);
@@ -1070,6 +1075,43 @@ fn parse_metadata(info_dict: &Dict<'_>) -> Metadata {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use alloc::format;
+
+    fn object_stream(count: usize, header: &str, body: &str) -> ObjectStream {
+        let first = header.len();
+        let len = first + body.len();
+        let data = format!(
+            "<< /N {count} /First {first} /Length {len} >> stream\n{header}{body}\nendstream"
+        );
+        let stream = Reader::new(data.as_bytes())
+            .read_indirect::<Stream<'_>>(&ReaderContext::dummy())
+            .unwrap();
+        ObjectStream::new(&stream).unwrap()
+    }
+
+    #[test]
+    fn object_stream_header_ends_at_first() {
+        let objects = object_stream(2, "1 0 ", "2 4 42");
+        assert!(objects.obj_number(1).is_none());
+    }
+
+    #[test]
+    fn object_stream_member_ends_at_next_start() {
+        let objects = object_stream(2, "1 0 2 3 ", "(a 42)");
+        let ctx = ReaderContext::dummy();
+        assert!(objects.get::<object::String<'_>>(0, &ctx).is_none());
+        assert_eq!(objects.get::<u32>(1, &ctx), Some(42));
+    }
+
+    #[test]
+    fn object_stream_duplicate_and_empty_slots() {
+        let objects = object_stream(4, "1 0 2 0 3 2 4 4 ", "11  42");
+        let ctx = ReaderContext::dummy();
+        assert_eq!(objects.get::<u32>(0, &ctx), Some(11));
+        assert!(objects.get::<Object<'_>>(1, &ctx).is_none());
+        assert!(objects.get::<Object<'_>>(2, &ctx).is_none());
+        assert_eq!(objects.get::<u32>(3, &ctx), Some(42));
+    }
 
     #[test]
     fn circular_prev_chain() {
