@@ -2,7 +2,7 @@ use crate::StrokeProps;
 use crate::color::{AlphaColor, ColorComponents, ColorSpace};
 use crate::context::Context;
 use crate::convert::{convert_line_cap, convert_line_join};
-use crate::font::{Font, UNITS_PER_EM};
+use crate::font::{CharCode, Font, UNITS_PER_EM};
 use crate::function::{Function, TransferFunction};
 use crate::interpret::text::TextRenderingMode;
 use crate::pattern::Pattern;
@@ -173,7 +173,7 @@ impl<'a> TextState<'a> {
         self.text_matrix *= Affine::new([1.0, 0.0, 0.0, 1.0, tx as f64, ty as f64]);
     }
 
-    pub(crate) fn apply_code_advance(&mut self, char_code: u32, code_len: usize) {
+    pub(crate) fn apply_code_advance(&mut self, char_code: CharCode) {
         let glyph_advance = self
             .font
             .as_ref()
@@ -181,7 +181,7 @@ impl<'a> TextState<'a> {
             .unwrap_or(Vec2::ZERO);
         let horizontal = self.font_horizontal();
 
-        let word_space = if char_code == 32 && code_len == 1 {
+        let word_space = if char_code == (CharCode { value: 32, len: 1 }) {
             self.word_space
         } else {
             0.0

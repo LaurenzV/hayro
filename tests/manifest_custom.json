@@ -54,6 +54,10 @@
     "file": "pdfs/custom/color_separation_3.pdf"
   },
   {
+    "id": "color_tint_u8_threshold",
+    "file": "pdfs/custom/color_tint_u8_threshold.pdf"
+  },
+  {
     "id": "color_space_icc_gray",
     "file": "pdfs/custom/color_space_icc_gray.pdf"
   },
@@ -122,6 +126,22 @@
   {
     "id": "font_cid_7",
     "file": "pdfs/custom/font_cid_7.pdf"
+  },
+  {
+    "id": "font_cid_code_length_collision",
+    "file": "pdfs/custom/font_cid_code_length_collision.pdf"
+  },
+  {
+    "id": "font_cid_embedded_usecmap",
+    "file": "pdfs/custom/font_cid_embedded_usecmap.pdf"
+  },
+  {
+    "id": "font_cid_ucs2_sequences",
+    "file": "pdfs/custom/font_cid_ucs2_sequences.pdf"
+  },
+  {
+    "id": "font_fallback_query",
+    "file": "pdfs/custom/font_fallback_query.pdf"
   },
   {
     "id": "font_standard_1",
@@ -732,6 +752,10 @@
     "file": "pdfs/custom/shading_operator_2.pdf"
   },
   {
+    "id": "stream_blanks_before_eol",
+    "file": "pdfs/custom/stream_blanks_before_eol.pdf"
+  },
+  {
     "id": "stream_ccit_not_enough_data",
     "file": "pdfs/custom/stream_ccit_not_enough_data.pdf"
   },
@@ -759,6 +783,10 @@
   {
     "id": "stream_jpx_6",
     "file": "pdfs/custom/stream_jpx_6.pdf"
+  },
+  {
+    "id": "stream_jpx_indexed_bpc",
+    "file": "pdfs/custom/stream_jpx_indexed_bpc.pdf"
   },
   {
     "id": "stream_jpx_raw_device_n",
@@ -1357,6 +1385,47 @@
     "password": "testpw"
   },
   {
+    "id": "owner_password_rc4_40",
+    "file": "pdfs/custom/owner_password_rc4_40.pdf",
+    "password": "owner"
+  },
+  {
+    "id": "owner_password_rc4_128",
+    "file": "pdfs/custom/owner_password_rc4_128.pdf",
+    "password": "owner"
+  },
+  {
+    "id": "owner_password_aes_128",
+    "file": "pdfs/custom/owner_password_aes_128.pdf",
+    "password": "owner"
+  },
+  {
+    "id": "encrypted_no_stmf",
+    "file": "pdfs/custom/encrypted_no_stmf.pdf"
+  },
+  {
+    "id": "encrypted_no_strf",
+    "file": "pdfs/custom/encrypted_no_strf.pdf"
+  },
+  {
+    "id": "encrypted_cf_identity_ignored",
+    "file": "pdfs/custom/encrypted_cf_identity_ignored.pdf"
+  },
+  {
+    "id": "password_wrong_empty_user",
+    "file": "pdfs/custom/password_wrong_empty_user.pdf",
+    "password": "wrong"
+  },
+  {
+    "id": "password_pdfdoc_encoding",
+    "file": "pdfs/custom/password_pdfdoc_encoding.pdf",
+    "password": "\u00e9t\u00e9\u20ac"
+  },
+  {
+    "id": "encrypted_no_metadata_encryption",
+    "file": "pdfs/custom/encrypted_no_metadata_encryption.pdf"
+  },
+  {
     "id": "password_1",
     "file": "pdfs/custom/password_1.pdf",
     "password": "supersecret"
@@ -1475,6 +1544,11 @@
   {
     "id": "pattern_tiling_clip_scaled",
     "file": "pdfs/custom/pattern_tiling_clip_scaled.pdf",
+    "svg": true
+  },
+  {
+    "id": "pattern_tiling_uncolored_stroke",
+    "file": "pdfs/custom/pattern_tiling_uncolored_stroke.pdf",
     "svg": true
   }
 ]

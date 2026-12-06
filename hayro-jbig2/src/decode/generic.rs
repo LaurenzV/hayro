@@ -448,7 +448,33 @@ macro_rules! decode_default_template_fast_loop {
             let mut context = (val_prev2 & ($params).prev2_initial_mask)
                 | ((val_prev1 >> ($params).prev1_shift) & ($params).prev1_initial_mask);
 
-            for byte_idx in 0..full_bytes {
+            let mut byte_idx = 0;
+            while byte_idx < full_bytes {
+                if byte_idx % WORD_BYTES as usize == 0 && byte_idx + WORD_BYTES as usize <= full_bytes {
+                    let word = y as usize * stride + byte_idx / WORD_BYTES as usize;
+                    let state = $contexts[context as usize];
+                    let fill = if state.mps() == 1 { Word::MAX } else { 0 };
+                    let uniform = |row: usize| {
+                        if y as usize >= row {
+                            let start = word - row * stride;
+                            $bitmap.data[start] == fill && $bitmap.data[start + 1] == fill
+                        } else {
+                            fill == 0
+                        }
+                    };
+                    if context == fill & ($params).full_context
+                        && uniform(1)
+                        && (($params).prev2_next_mask == 0 || uniform(2))
+                        && $decoder.decode_mps_run(state, WORD_BITS)
+                    {
+                        $bitmap.data[word] = fill;
+                        val_prev1 = fill;
+                        val_prev2 = fill << ($params).prev2_initial_shift;
+                        byte_idx += WORD_BYTES as usize;
+                        continue;
+                    }
+                }
+
                 val_prev2 = if has_prev2 {
                     (val_prev2 << BYTE_BITS)
                         | ($bitmap.get_row_byte(y - 2, byte_idx + 1)
@@ -483,6 +509,7 @@ macro_rules! decode_default_template_fast_loop {
 
                     if state.mps() == color && $decoder.decode_mps_run(state, BYTE_BITS) {
                         $bitmap.set_row_byte(y, byte_idx, if color == 1 { 0xff } else { 0 });
+                        byte_idx += 1;
                         continue;
                     }
                 }
@@ -500,6 +527,7 @@ macro_rules! decode_default_template_fast_loop {
                 }
 
                 $bitmap.set_row_byte(y, byte_idx, byte);
+                byte_idx += 1;
             }
 
             val_prev2 <<= BYTE_BITS;

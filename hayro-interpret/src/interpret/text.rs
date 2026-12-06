@@ -39,8 +39,8 @@ pub(crate) fn append_text_string<'a>(
 
     let mut cur_idx = 0;
     while cur_idx < bytes.len() {
-        let (code, adv) = font.read_code(bytes, cur_idx);
-        cur_idx += adv;
+        let code = font.read_code(bytes, cur_idx);
+        cur_idx += code.len as usize;
 
         if show_glyphs && ctx.ocg_state.is_visible() {
             let origin_displacement = font.origin_displacement(code);
@@ -54,7 +54,7 @@ pub(crate) fn append_text_string<'a>(
             ctx.glyph_scratch.push(PositionedGlyph { glyph, transform });
         }
 
-        ctx.text_state_mut().apply_code_advance(code, adv);
+        ctx.text_state_mut().apply_code_advance(code);
     }
 }
 

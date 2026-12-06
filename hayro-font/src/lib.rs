@@ -20,6 +20,7 @@ use crate::generated::{
     glyph_names, mac_expert, mac_os_roman, mac_roman, standard, tex_glyph_names, win_ansi,
     zapf_dings,
 };
+use crate::standard_font::style_from_name_and_descriptor;
 use crate::true_type::TrueTypeFont;
 use crate::type1::Type1Font;
 use crate::util::{CacheKey, hash128};
@@ -96,41 +97,53 @@ impl GlyphId {
     }
 }
 
+/// A character code read from a string.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct CharCode {
+    /// The numeric value of the code.
+    pub value: u32,
+    /// The number of bytes the code was read from.
+    pub len: u8,
+}
+
+impl CharCode {
+    pub(crate) fn single_byte(byte: u8) -> Self {
+        Self {
+            value: byte as u32,
+            len: 1,
+        }
+    }
+
+    fn as_u8(self) -> u8 {
+        debug_assert!(self.value <= u8::MAX as u32);
+
+        self.value as u8
+    }
+}
+
 /// A PDF font.
 #[derive(Clone, Debug)]
 pub struct Font<'a>(FontType<'a>);
 
 impl<'a> Font<'a> {
     /// Map a character code to a glyph.
-    pub fn map_code(&self, code: u32) -> GlyphId {
+    pub fn map_code(&self, code: CharCode) -> GlyphId {
         match &self.0 {
-            FontType::Type1(f) => {
-                debug_assert!(code <= u8::MAX as u32);
-
-                f.map_code(code as u8)
-            }
-            FontType::TrueType(t) => {
-                debug_assert!(code <= u8::MAX as u32);
-
-                t.map_code(code as u8)
-            }
+            FontType::Type1(f) => f.map_code(code.as_u8()),
+            FontType::TrueType(t) => t.map_code(code.as_u8()),
             FontType::Type0(t) => t.map_code(code),
-            FontType::Type3(t) => {
-                debug_assert!(code <= u8::MAX as u32);
-
-                t.map_code(code as u8)
-            }
+            FontType::Type3(t) => t.map_code(code.as_u8()),
         }
     }
 
     /// Return the glyph that a glyph ID refers to.
-    pub fn glyph(&self, glyph: GlyphId, char_code: u32) -> FontGlyph<'a> {
+    pub fn glyph(&self, glyph: GlyphId, char_code: CharCode) -> FontGlyph<'a> {
         let font = match &self.0 {
             FontType::Type1(t) => OutlineFont::Type1(t.clone()),
             FontType::TrueType(t) => OutlineFont::TrueType(t.clone()),
             FontType::Type0(t) => OutlineFont::Type0(t.clone()),
             FontType::Type3(t) => {
-                return FontGlyph::Type3(Type3Glyph::new(t.clone(), glyph, char_code));
+                return FontGlyph::Type3(Type3Glyph::new(t.clone(), glyph, char_code.value));
             }
         };
 
@@ -138,39 +151,27 @@ impl<'a> Font<'a> {
     }
 
     /// Return the horizontal scale factor that fits a glyph to its expected width.
-    pub fn glyph_stretch(&self, glyph: GlyphId, code: u32) -> f64 {
+    pub fn glyph_stretch(&self, glyph: GlyphId, code: CharCode) -> f64 {
         match &self.0 {
-            FontType::Type1(t) => t.glyph_stretch(glyph, code as u8),
-            FontType::TrueType(t) => t.glyph_stretch(glyph, code as u8),
+            FontType::Type1(t) => t.glyph_stretch(glyph, code.as_u8()),
+            FontType::TrueType(t) => t.glyph_stretch(glyph, code.as_u8()),
             FontType::Type0(t) => t.glyph_stretch(glyph, code),
             FontType::Type3(_) => 1.0,
         }
     }
 
     /// Return the advance of a character code.
-    pub fn code_advance(&self, code: u32) -> Vec2 {
+    pub fn code_advance(&self, code: CharCode) -> Vec2 {
         match &self.0 {
-            FontType::Type1(t) => {
-                debug_assert!(code <= u8::MAX as u32);
-
-                Vec2::new(t.glyph_width(code as u8).unwrap_or(0.0) as f64, 0.0)
-            }
-            FontType::TrueType(t) => {
-                debug_assert!(code <= u8::MAX as u32);
-
-                Vec2::new(t.glyph_width(code as u8) as f64, 0.0)
-            }
+            FontType::Type1(t) => Vec2::new(t.glyph_width(code.as_u8()).unwrap_or(0.0) as f64, 0.0),
+            FontType::TrueType(t) => Vec2::new(t.glyph_width(code.as_u8()) as f64, 0.0),
             FontType::Type0(t) => t.code_advance(code),
-            FontType::Type3(t) => {
-                debug_assert!(code <= u8::MAX as u32);
-
-                Vec2::new(t.glyph_width(code) as f64, 0.0)
-            }
+            FontType::Type3(t) => Vec2::new(t.glyph_width(code.value) as f64, 0.0),
         }
     }
 
     /// Return the displacement of the glyph origin of a character code.
-    pub fn origin_displacement(&self, code: u32) -> Vec2 {
+    pub fn origin_displacement(&self, code: CharCode) -> Vec2 {
         match &self.0 {
             FontType::Type1(_) => Vec2::default(),
             FontType::TrueType(_) => Vec2::default(),
@@ -179,13 +180,13 @@ impl<'a> Font<'a> {
         }
     }
 
-    /// Read the next character code from a string, returning the code and its length.
-    pub fn read_code(&self, bytes: &[u8], offset: usize) -> (u32, usize) {
+    /// Read the next character code from a string.
+    pub fn read_code(&self, bytes: &[u8], offset: usize) -> CharCode {
         match &self.0 {
-            FontType::Type1(_) => (bytes[offset] as u32, 1),
-            FontType::TrueType(_) => (bytes[offset] as u32, 1),
             FontType::Type0(t) => t.read_code(bytes, offset),
-            FontType::Type3(_) => (bytes[offset] as u32, 1),
+            FontType::Type1(_) | FontType::TrueType(_) | FontType::Type3(_) => {
+                CharCode::single_byte(bytes[offset])
+            }
         }
     }
 
@@ -314,7 +315,7 @@ pub struct OutlineGlyph {
     program: FontProgram,
     hidden: bool,
     font: OutlineFont,
-    char_code: u32,
+    char_code: CharCode,
 }
 
 impl OutlineGlyph {
@@ -361,7 +362,7 @@ impl OutlineGlyph {
 
     /// Get the original character code that selected this glyph.
     pub fn char_code(&self) -> u32 {
-        self.char_code
+        self.char_code.value
     }
 
     /// Get the advance width for this glyph.
@@ -369,7 +370,7 @@ impl OutlineGlyph {
         self.font.glyph_advance_width(self.char_code)
     }
 
-    fn new(font: OutlineFont, id: GlyphId, char_code: u32) -> Self {
+    fn new(font: OutlineFont, id: GlyphId, char_code: CharCode) -> Self {
         Self {
             id,
             program: font.program(),
@@ -436,50 +437,36 @@ pub struct FallbackFontQuery {
 }
 
 impl FallbackFontQuery {
-    pub(crate) fn new(dict: &Dict<'_>) -> Self {
+    pub(crate) fn new(dict: &Dict<'_>, descriptor: &Dict<'_>) -> Self {
         let post_script_name = dict
             .get::<Name<'_>>(BASE_FONT)
             .map(|n| strip_subset_prefix(n.as_str()).to_string());
+        let flags = descriptor
+            .get::<u32>(FLAGS)
+            .map(FontFlags::from_bits_truncate)
+            .unwrap_or(FontFlags::empty());
+        let (is_bold, is_italic) =
+            style_from_name_and_descriptor(post_script_name.as_deref().unwrap_or(""), descriptor);
 
-        let mut data = Self {
-            post_script_name,
-            ..Default::default()
-        };
-
-        if let Some(descriptor) = dict.get::<Dict<'_>>(FONT_DESC) {
-            data.font_name = dict
+        Self {
+            font_name: descriptor
                 .get::<Name<'_>>(FONT_NAME)
-                .map(|n| strip_subset_prefix(n.as_str()).to_string());
-            data.font_family = descriptor
+                .map(|n| strip_subset_prefix(n.as_str()).to_string()),
+            font_family: descriptor
                 .get::<Name<'_>>(FONT_FAMILY)
-                .map(|n| n.as_str().to_string());
-            data.font_stretch = descriptor
+                .map(|n| n.as_str().to_string()),
+            font_stretch: descriptor
                 .get::<Name<'_>>(FONT_STRETCH)
                 .map(|n| FontStretch::from_string(n.as_str()))
-                .unwrap_or(FontStretch::Normal);
-            data.font_weight = descriptor.get::<u32>(FONT_WEIGHT).unwrap_or(400);
-
-            if let Some(flags) = descriptor
-                .get::<u32>(FLAGS)
-                .map(FontFlags::from_bits_truncate)
-            {
-                data.is_serif = flags.contains(FontFlags::SERIF);
-                data.is_italic = flags.contains(FontFlags::ITALIC);
-                data.is_small_cap = flags.contains(FontFlags::SMALL_CAP);
-            }
+                .unwrap_or(FontStretch::Normal),
+            font_weight: descriptor.get::<u32>(FONT_WEIGHT).unwrap_or(400),
+            is_serif: flags.contains(FontFlags::SERIF),
+            is_italic: is_italic || flags.contains(FontFlags::ITALIC),
+            is_bold,
+            is_small_cap: flags.contains(FontFlags::SMALL_CAP),
+            post_script_name,
+            ..Default::default()
         }
-
-        data.is_italic |= data
-            .post_script_name
-            .as_ref()
-            .is_some_and(|s| s.contains("Italic"));
-
-        data.is_bold |= data
-            .post_script_name
-            .as_ref()
-            .is_some_and(|s| s.contains("Bold"));
-
-        data
     }
 
     /// Return the standard font that best matches the query.

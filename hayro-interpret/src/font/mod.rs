@@ -14,11 +14,11 @@ use std::ops::Deref;
 
 mod type3;
 
+pub(crate) use hayro_font::{CharCode, Font, FontCache, FontGlyph, UNITS_PER_EM};
 pub use hayro_font::{
     FallbackFontQuery, FontData, FontQuery, FontStretch, GlyphId, GlyphIdentifier, HintingCache,
     OutlineFontData, OutlineGlyph, StandardFont,
 };
-pub(crate) use hayro_font::{Font, FontCache, FontGlyph, UNITS_PER_EM};
 
 /// A glyph that can be drawn.
 pub enum Glyph<'a> {
@@ -146,14 +146,14 @@ impl CacheKey for GlyphIdentifier {
 pub(crate) fn get_glyph<'a>(
     font: &Font<'a>,
     glyph: GlyphId,
-    char_code: u32,
+    char_code: CharCode,
     ctx: &mut Context<'a>,
     resources: &Resources<'a>,
 ) -> Glyph<'a> {
     match font.glyph(glyph, char_code) {
         FontGlyph::Outline(outline) => Glyph::Outline(outline),
         FontGlyph::Type3(glyph) => {
-            let nesting_depth = ctx.nesting_depth() + 1;
+            let nesting_depth = ctx.nesting_depth().saturating_add(1);
 
             Glyph::Type3(Box::new(Type3Glyph {
                 stroke_paint: ctx.get_paint(true),

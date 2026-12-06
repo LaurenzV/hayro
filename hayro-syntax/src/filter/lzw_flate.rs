@@ -31,15 +31,17 @@ pub(crate) mod flate {
 
         static ZEROS: [u8; WINDOW_SIZE] = [0; WINDOW_SIZE];
 
+        // TODO: Reuse the inflater across streams instead of allocating its state for each one.
         let mut inflate = Inflate::new(false, 15);
         if zero_window {
             inflate.set_dictionary(&ZEROS).ok();
         }
         let mut out = Vec::new();
         let mut written = 0;
+        let initial = data.len().clamp(512, WINDOW_SIZE);
 
         loop {
-            out.resize((out.len() * 2).max(WINDOW_SIZE), 0);
+            out.resize((out.len() * 2).max(initial), 0);
 
             let (total_in, total_out) = (inflate.total_in(), inflate.total_out());
             let result = inflate.decompress(data, &mut out[written..], InflateFlush::Finish);
@@ -74,9 +76,10 @@ pub(crate) mod flate {
         let mut decompressor = Box::<DecompressorOxide>::default();
         let mut out = vec![0; start];
         let mut written = start;
+        let initial = data.len().clamp(512, WINDOW_SIZE);
 
         loop {
-            out.resize((out.len() * 2).max(WINDOW_SIZE), 0);
+            out.resize((out.len() * 2).max(initial), 0);
 
             let (status, consumed, produced) = decompress(
                 &mut decompressor,
