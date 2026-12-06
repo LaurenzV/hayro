@@ -15,7 +15,7 @@ use crate::decode::{
 };
 use crate::decode::{generic, generic_refinement};
 use crate::error::{
-    DecodeError, HuffmanError, OverflowError, ParseError, Result, SymbolError, bail,
+    DecodeError, FormatError, HuffmanError, OverflowError, ParseError, Result, SymbolError, bail,
 };
 use crate::huffman_table::{HuffmanTable, StandardHuffmanTables};
 use crate::integer_decoder::IntegerDecoder;
@@ -786,6 +786,11 @@ pub(crate) fn parse<'a>(
     strict: bool,
 ) -> Result<SymbolDictionaryHeader<'a>> {
     let flags_word = reader.read_u16().ok_or(ParseError::UnexpectedEof)?;
+
+    if strict && flags_word & 0xE000 != 0 {
+        bail!(FormatError::ReservedBits);
+    }
+
     let use_huffman = flags_word & 0x0001 != 0;
     let use_refagg = flags_word & 0x0002 != 0;
 

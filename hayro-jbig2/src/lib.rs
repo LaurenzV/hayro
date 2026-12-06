@@ -705,7 +705,7 @@ fn decode_segment(
                 bail!(SegmentError::InvalidReference);
             }
 
-            let header = generic_refinement::parse(&mut reader)?;
+            let header = generic_refinement::parse(&mut reader, strict)?;
 
             let page_area;
             let reference = match referred_segment {
@@ -729,7 +729,7 @@ fn decode_segment(
             let referred_segment =
                 page_state.get_refined_region(&seg.header.referred_to_segments, strict)?;
 
-            let header = generic_refinement::parse(&mut reader)?;
+            let header = generic_refinement::parse(&mut reader, strict)?;
 
             if let Some(referred_segment) = referred_segment
                 && page_state.can_decode_directly(page_bitmap, &header.region_info, false)
@@ -817,7 +817,7 @@ fn decode_dictionary_segment(
             dictionaries.store_symbol_dictionary(seg.header.segment_number, dictionary);
         }
         SegmentType::Tables => {
-            let table = HuffmanTable::read_custom(&mut reader)?;
+            let table = HuffmanTable::read_custom(&mut reader, strict)?;
             dictionaries.store_huffman_table(seg.header.segment_number, table);
         }
         SegmentType::Extension if strict => {

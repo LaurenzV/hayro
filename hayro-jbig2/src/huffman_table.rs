@@ -2,7 +2,7 @@ use alloc::vec;
 use alloc::vec::Vec;
 use core::num::NonZeroU32;
 
-use crate::error::{HuffmanError, ParseError, Result, bail};
+use crate::error::{FormatError, HuffmanError, ParseError, Result, bail};
 use crate::lazy::Lazy;
 use crate::reader::Reader;
 use crate::sync::Arc;
@@ -100,8 +100,12 @@ impl HuffmanTable {
         Ok(())
     }
 
-    pub(crate) fn read_custom(reader: &mut Reader<'_>) -> Result<Self> {
+    pub(crate) fn read_custom(reader: &mut Reader<'_>, strict: bool) -> Result<Self> {
         let flags = reader.read_byte().ok_or(ParseError::UnexpectedEof)?;
+
+        if strict && flags & 0x80 != 0 {
+            bail!(FormatError::ReservedBits);
+        }
 
         let has_out_of_band = (flags & 1) != 0;
         let prefix_length_bits = ((flags >> 1) & 7) + 1;

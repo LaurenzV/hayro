@@ -5,7 +5,7 @@ use crate::DecodeState;
 use crate::arithmetic_decoder::{ArithmeticDecoder, ArithmeticDecoderContext};
 use crate::bitmap::{Bitmap, WORD_BITS, WORD_BYTES, WORD_SHIFT, Word};
 use crate::cancel::{Cancel, row_mask};
-use crate::error::{Cancelled, ParseError, RegionError, Result, TemplateError, bail};
+use crate::error::{Cancelled, FormatError, ParseError, RegionError, Result, TemplateError, bail};
 use crate::reader::Reader;
 
 pub(crate) fn decode(
@@ -92,8 +92,13 @@ pub(crate) fn parse<'a>(
     had_unknown_length: bool,
     strict: bool,
 ) -> Result<GenericRegionHeader<'a>> {
-    let mut region_info = parse_region_segment_info(reader)?;
+    let mut region_info = parse_region_segment_info(reader, strict)?;
     let flags = reader.read_byte().ok_or(ParseError::UnexpectedEof)?;
+
+    if strict && flags & 0xE0 != 0 {
+        bail!(FormatError::ReservedBits);
+    }
+
     let mmr = flags & 0x01 != 0;
 
     let template = Template::from_byte(flags >> 1);
