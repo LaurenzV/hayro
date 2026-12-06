@@ -10,6 +10,11 @@ use crate::{
     MAX_NESTING_DEPTH, Metadata, PartitionedRanges, Range, WritingMode,
 };
 
+struct Context<F> {
+    buf: Vec<u8>,
+    get_cmap: F,
+}
+
 pub(crate) fn parse_inner<'a>(
     data: &[u8],
     get_cmap: impl Fn(CMapName<'_>) -> Option<&'a [u8]> + Clone + 'a,
@@ -31,7 +36,7 @@ pub(crate) fn parse_inner<'a>(
 
 pub(crate) fn parse_text(
     data: &[u8],
-    supplied_base: Option<(CMap, Option<&[u8]>)>,
+    supplied_base: Option<CMap>,
     get_cmap: impl Fn(CMapName<'_>) -> Option<CMap>,
 ) -> Option<CMap> {
     let mut scanner = Scanner::new(data);
@@ -110,13 +115,7 @@ pub(crate) fn parse_text(
                         return None;
                     }
 
-                    if let Some((supplied, name)) = &supplied_base {
-                        if *name != Some(operand.as_bytes())
-                            && supplied.metadata.name.as_deref() != Some(operand.as_bytes())
-                        {
-                            return None;
-                        }
-                    } else {
+                    if supplied_base.is_none() {
                         base = Some(Box::new((ctx.get_cmap)(CMapName::from_bytes(
                             operand.as_bytes(),
                         ))?));
@@ -155,13 +154,8 @@ pub(crate) fn parse_text(
         cid_ranges: ranges,
         notdef_ranges,
         bf_entries,
-        base: supplied_base.map(|(base, _)| Box::new(base)).or(base),
+        base: supplied_base.map(Box::new).or(base),
     })
-}
-
-struct Context<F> {
-    buf: Vec<u8>,
-    get_cmap: F,
 }
 
 fn parse_writing_mode(scanner: &mut Scanner<'_>) -> Option<WritingMode> {

@@ -103,7 +103,7 @@ pub(crate) fn parse<'a>(
                 base = Some(Box::new(parse::parse_inner(
                     base_data,
                     get_cmap.clone(),
-                    depth + 1,
+                    depth,
                 )?));
             }
             SEGMENT_WMODE => {

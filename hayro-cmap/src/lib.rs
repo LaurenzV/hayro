@@ -354,13 +354,9 @@ impl CMap {
         parse::parse_inner(data, get_cmap, 0)
     }
 
-    /// Attach the supplied base to a text cmap, requiring any `usecmap` operand to match `name` or the base's `CMapName`.
-    pub fn parse_with_base(data: &[u8], base: Self, name: Option<&[u8]>) -> Option<Self> {
-        if base.chain().count() >= MAX_NESTING_DEPTH as usize {
-            return None;
-        }
-
-        parse::parse_text(data, Some((base, name)), |_| None)
+    /// Parse a cmap that is based on `base`, ignoring its own `usecmap`.
+    pub fn parse_with_base(data: &[u8], base: Self) -> Option<Self> {
+        parse::parse_text(data, Some(base), |_| None)
     }
 
     /// Create an Identity-H cmap.
@@ -1107,23 +1103,10 @@ endnotdefchar
     #[test]
     fn normal_cid_precedes_child_notdef() {
         let base = CMap::parse(b"1 begincidchar <01> 17 endcidchar", |_| None).unwrap();
-        let cmap = CMap::parse_with_base(
-            b"1 beginnotdefrange <01> <02> 42 endnotdefrange",
-            base,
-            None,
-        )
-        .unwrap();
+        let cmap =
+            CMap::parse_with_base(b"1 beginnotdefrange <01> <02> 42 endnotdefrange", base).unwrap();
         assert_eq!(cmap.lookup_cid_code(1, 1), Some(17));
         assert_eq!(cmap.lookup_cid_code(2, 1), Some(42));
-    }
-
-    #[test]
-    fn supplied_base_depth_limit() {
-        let mut base = CMap::identity_h();
-        for _ in 1..MAX_NESTING_DEPTH {
-            base = CMap::parse_with_base(b"", base, None).unwrap();
-        }
-        assert!(CMap::parse_with_base(b"", base, None).is_none());
     }
 
     #[test]
@@ -1480,7 +1463,6 @@ mod bcmap_tests {
     #[test]
     fn embedded_v_cmap() {
         let data = load_embedded(CMapName::V).expect("embedded V cmap not found");
-        assert!(parse::parse_inner(data, get_embedded_cmap, MAX_NESTING_DEPTH - 1).is_none());
         let cmap = CMap::parse(data, get_embedded_cmap).expect("failed to parse V cmap");
         assert_eq!(cmap.metadata().writing_mode, Some(WritingMode::Vertical));
         assert_eq!(
