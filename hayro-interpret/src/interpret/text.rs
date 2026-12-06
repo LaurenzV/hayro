@@ -107,8 +107,13 @@ pub(crate) fn show_glyph_run<'a>(ctx: &mut Context<'a>, device: &mut impl Device
         };
 
         match render_mode {
-            TextRenderingMode::Invisible | TextRenderingMode::Clip => {
-                // Invisible and clipping-only text still reach text extraction devices.
+            TextRenderingMode::Invisible => {
+                // Invisible text still reaches the device, e.g. for text extraction.
+                device.draw_glyph_run(&run, fill_props, &DrawMode::Invisible);
+            }
+            TextRenderingMode::Clip => {
+                // TODO: Pass clipping-only text with its own draw mode, so that devices
+                // can tell it apart from invisible text.
                 device.draw_glyph_run(&run, fill_props, &DrawMode::Invisible);
             }
             _ if matches!(&*run.glyphs[0], Glyph::Type3(_)) => {
