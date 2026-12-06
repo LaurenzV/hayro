@@ -159,16 +159,9 @@ impl TrueTypeFont {
         }
 
         match &self.kind {
-            Kind::Embedded(e) => e
-                .code_to_name(code as u8)
-                .and_then(|name| glyph_name_to_unicode(name, e.is_zapf_dingbats)),
+            Kind::Embedded(e) => e.char_code_to_unicode(code as u8),
             Kind::Standard(s) => s.char_code_to_unicode(code as u8),
         }
-
-        // TODO: The test PDFs below fail (but mutool can render them correctly).
-        // There is likely some other strategy that requires processing the font tables
-        // tests/pdfs/custom/font_truetype_7.pdf
-        // tests/pdfs/custom/font_truetype_6.pdf
     }
 }
 
@@ -250,6 +243,22 @@ impl EmbeddedKind {
 
     fn map_code(&self, code: u8) -> GlyphId {
         self.code_to_glyph[code as usize]
+    }
+
+    fn char_code_to_unicode(&self, code: u8) -> Option<BfString> {
+        // Symbolic fonts select glyphs by code, so the encoding's names need not match the glyph.
+        if matches!(self.encoding, Encoding::BuiltIn)
+            && !self.is_non_symbolic()
+            && let Some(unicode) = self
+                .base_font
+                .glyph_name(self.map_code(code))
+                .and_then(|name| glyph_name_to_unicode(&name, self.is_zapf_dingbats))
+        {
+            return Some(unicode);
+        }
+
+        self.code_to_name(code)
+            .and_then(|name| glyph_name_to_unicode(name, self.is_zapf_dingbats))
     }
 
     fn lookup_glyph(&self, code: u8, subtables: &[CmapSubtable<'_>]) -> GlyphId {

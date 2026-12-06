@@ -86,6 +86,15 @@ impl FontProgram {
         self.font().glyph_by_name(name).map(GlyphId::from_skrifa)
     }
 
+    pub(crate) fn glyph_name(&self, glyph: GlyphId) -> Option<String> {
+        let name = self.font().glyph_name(glyph.to_skrifa())?;
+        if name.is_synthesized() {
+            return None;
+        }
+
+        Some(name.as_str().to_string())
+    }
+
     pub(crate) fn glyph_by_cid(&self, cid: u32) -> Option<GlyphId> {
         self.font().glyph_by_cid(cid).map(GlyphId::from_skrifa)
     }
