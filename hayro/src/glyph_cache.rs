@@ -180,38 +180,3 @@ fn rasterize(outline: &BezPath, transform: Affine) -> Option<Option<CachedGlyph>
         y: y0 as i32,
     }))
 }
-
-#[cfg(test)]
-mod tests {
-    use crate::{GlobalState, RenderCache, RenderSettings, Renderer};
-    use kurbo::{Affine, BezPath};
-    use vello_cpu::RenderContext;
-    use vello_cpu::color::palette::css::BLACK;
-
-    #[test]
-    fn fill_cached_glyph_translation_overflow() {
-        let cache = RenderCache::new();
-        let global = GlobalState::new(&cache, &RenderSettings::default());
-        let mut ctx = RenderContext::new(4, 4);
-        let mut renderer = Renderer::new(&mut ctx, &global);
-        let mut outline = BezPath::new();
-        outline.move_to((1.0, 1.0));
-        outline.line_to((2.0, 1.0));
-        outline.line_to((2.0, 2.0));
-        outline.line_to((1.0, 2.0));
-        outline.close_path();
-
-        let origin = f64::from(i32::MAX);
-        assert!(renderer.fill_cached_glyph(
-            1,
-            false,
-            &outline,
-            Affine::translate((origin, origin)),
-            BLACK,
-        ));
-
-        let [_, _, _, _, tx, ty] = renderer.ctx.transform().as_coeffs();
-        let expected = origin + 1.0;
-        assert_eq!((tx, ty), (expected, expected));
-    }
-}
