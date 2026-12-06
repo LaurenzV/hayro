@@ -7,6 +7,7 @@ use crate::content::ops::TypedInstruction;
 use crate::object;
 use crate::object::dict::InlineImageDict;
 use crate::object::name::{Name, skip_name_like};
+use crate::object::skip_stray_token;
 use crate::object::{Array, Number, Object, Stream};
 use crate::reader::Reader;
 use crate::reader::{Readable, ReaderContext, ReaderExt, Skippable};
@@ -151,6 +152,11 @@ fn read_instruction<'a>(r: &mut Reader<'a>, stack: &mut Stack<'a>) -> Option<Ope
             _ => {
                 *r = cur;
                 let Some(operator) = r.read_without_context::<Operator<'a>>() else {
+                    if skip_stray_token(r).is_some() {
+                        cur = r.clone();
+                        continue;
+                    }
+
                     r.jump_to_end();
                     return None;
                 };
@@ -258,11 +264,12 @@ fn read_inline_image<'a>(r: &mut Reader<'a>, stack: &mut Stack<'a>) -> Option<()
             r.read_bytes(2)?;
             r.skip_white_spaces();
 
-            break;
+            return Some(());
         }
     }
 
-    Some(())
+    r.jump_to_end();
+    None
 }
 
 fn starts_with_content(data: &[u8]) -> bool {

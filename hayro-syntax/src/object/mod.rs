@@ -305,7 +305,7 @@ pub fn dict_or_stream<'a, 'b>(
     }
 }
 
-fn skip_stray_token(r: &mut Reader<'_>) -> Option<()> {
+pub(crate) fn skip_stray_token(r: &mut Reader<'_>) -> Option<()> {
     match r.peek_byte()? {
         b')' | b']' | b'{' | b'}' => r.read_byte().map(|_| ()),
         b'>' if r.peek_bytes(2) != Some(b">>") => r.read_byte().map(|_| ()),
