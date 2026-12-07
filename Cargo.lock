@@ -578,7 +578,6 @@ dependencies = [
  "bytemuck",
  "fearless_simd",
  "hayro-interpret",
- "image",
  "kurbo",
  "pic-scale",
  "rustc-hash",
