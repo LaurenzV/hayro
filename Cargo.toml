@@ -54,7 +54,7 @@ rustc-hash = { version = "2" }
 siphasher = "1"
 skrifa = { version = "0.50.0", features = ["type1"] }
 smallvec = { version = "1" }
-pdf-writer = { version = "0.15" }
+pdf-writer = { git = "https://github.com/typst/pdf-writer", rev = "1aa52ae50f18a8a3d6b8b0048b7be4af07953cf1" }
 xmlwriter = { version = "0.1" }
 base64 = { version = "0.22" }
 zune-jpeg = { version = "0.5", default-features = false }
