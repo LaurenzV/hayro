@@ -572,7 +572,7 @@ dependencies = [
 
 [[package]]
 name = "hayro"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "ab_glyph_rasterizer",
  "bytemuck",
@@ -598,14 +598,14 @@ dependencies = [
 
 [[package]]
 name = "hayro-ccitt"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "image",
 ]
 
 [[package]]
 name = "hayro-cmap"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "brotli",
  "hayro-postscript",
@@ -624,7 +624,7 @@ dependencies = [
 
 [[package]]
 name = "hayro-font"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "bitflags",
  "hayro-cmap",
@@ -649,7 +649,7 @@ dependencies = [
 
 [[package]]
 name = "hayro-interpret"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "bitflags",
  "hayro-cmap",
@@ -666,7 +666,7 @@ dependencies = [
 
 [[package]]
 name = "hayro-jbig2"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "fearless_simd",
  "hayro-ccitt",
@@ -675,7 +675,7 @@ dependencies = [
 
 [[package]]
 name = "hayro-jpeg2000"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "fearless_simd",
  "image",
@@ -689,7 +689,7 @@ version = "0.2.0"
 
 [[package]]
 name = "hayro-svg"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "base64 0.22.1",
  "hayro-interpret",
@@ -702,7 +702,7 @@ dependencies = [
 
 [[package]]
 name = "hayro-syntax"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "aes",
  "cbc",
@@ -744,7 +744,7 @@ dependencies = [
 
 [[package]]
 name = "hayro-write"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "flate2",
  "hayro-syntax",

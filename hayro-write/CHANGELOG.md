@@ -2,6 +2,14 @@
 
 ## [Unreleased]
 
+## [0.10.0] - 2026-12-07
+
+This release has an [MSRV] of 1.92.
+
+### Changed
+
+- Breaking change: updated the re-exported `hayro-syntax` to 0.10. See its changelog for details.
+
 ## [0.9.0] - 2026-11-02
 
 This release has an [MSRV] of 1.92.
@@ -26,5 +34,6 @@ This release has an [MSRV] of 1.92.
 
 [MSRV]: ../README.md#minimum-supported-rust-version-msrv
 
-[Unreleased]: https://github.com/LaurenzV/hayro/compare/hayro-write-v0.9.0...HEAD
+[Unreleased]: https://github.com/LaurenzV/hayro/compare/hayro-write-v0.10.0...HEAD
+[0.10.0]: https://github.com/LaurenzV/hayro/compare/hayro-write-v0.9.0...hayro-write-v0.10.0
 [0.9.0]: https://github.com/LaurenzV/hayro/compare/hayro-write-v0.8.0...hayro-write-v0.9.0

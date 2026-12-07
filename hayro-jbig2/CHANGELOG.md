@@ -2,6 +2,46 @@
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-07
+
+This release has an [MSRV] of 1.92.
+
+### Added
+
+- Support for cancelling decoding through `DecodeSettings::cancel`. ([#1798][] by [@LaurenzV][])
+- A limit for the memory that decoding may use, set through `DecodeSettings::memory_limit` and 1 GiB
+  by default. ([#1789][], [#1825][] by [@LaurenzV][])
+
+### Changed
+
+- Breaking change: `Page::decode` returns a `PageBitmap` instead of passing the pixels to a
+  `Decoder`. ([#1783][] by [@LaurenzV][])
+- Breaking change: `DecodeSettings` has new `memory_limit` and `cancel` fields and no longer
+  implements `Copy`. ([#1789][], [#1798][] by [@LaurenzV][])
+- Breaking change: new `DecodeError::MemoryLimitExceeded` and `DecodeError::Cancelled` variants.
+  ([#1789][], [#1798][] by [@LaurenzV][])
+- Stop decoding once arithmetic-coded data is exhausted, and no longer limit the number of instances
+  in text regions. ([#1372][] by [@melnik0v][])
+- Limit the sides of bitmaps to 2^22 pixels. ([#1797][] by [@LaurenzV][])
+- Strict mode rejects reserved flag bits. ([#1944][] by [@LaurenzV][])
+- Performance improvements. ([#1775][], [#1777][], [#1780][], [#1781][], [#1785][] by [@LaurenzV][],
+  [#1921][] by [@Vantrongs][])
+
+### Removed
+
+- Breaking change: the `Decoder` trait, `DecoderContext` and `Page::decode_with`. ([#1783][],
+  [#1787][] by [@LaurenzV][])
+
+### Fixed
+
+- Fix the AT pixel of pattern dictionaries with patterns wider than 128 pixels. ([#1858][] by
+  [@isaackearl][])
+- Fix halftone regions whose pattern dictionary has a single pattern. ([#1859][] by [@isaackearl][])
+- Fix a race and a deadlock when registering the `image` decoding hook. ([#1894][] by
+  [@Vantrongs][])
+- Fix excessive time and memory use on malformed files. ([#1773][], [#1774][], [#1776][], [#1778][]
+  by [@LaurenzV][])
+
 ## [0.4.0] - 2026-11-02
 
 This release has an [MSRV] of 1.92.
@@ -42,8 +82,12 @@ This release has an [MSRV] of 1.92.
   [#1552][] by [@LaurenzV][], [#1671][] by [@bitemyapp][])
 
 [@bitemyapp]: https://github.com/bitemyapp
+[@isaackearl]: https://github.com/isaackearl
 [@LaurenzV]: https://github.com/LaurenzV
+[@melnik0v]: https://github.com/melnik0v
+[@Vantrongs]: https://github.com/Vantrongs
 
+[#1372]: https://github.com/LaurenzV/hayro/pull/1372
 [#1440]: https://github.com/LaurenzV/hayro/pull/1440
 [#1444]: https://github.com/LaurenzV/hayro/pull/1444
 [#1448]: https://github.com/LaurenzV/hayro/pull/1448
@@ -81,8 +125,29 @@ This release has an [MSRV] of 1.92.
 [#1630]: https://github.com/LaurenzV/hayro/pull/1630
 [#1631]: https://github.com/LaurenzV/hayro/pull/1631
 [#1671]: https://github.com/LaurenzV/hayro/pull/1671
+[#1773]: https://github.com/LaurenzV/hayro/pull/1773
+[#1774]: https://github.com/LaurenzV/hayro/pull/1774
+[#1775]: https://github.com/LaurenzV/hayro/pull/1775
+[#1776]: https://github.com/LaurenzV/hayro/pull/1776
+[#1777]: https://github.com/LaurenzV/hayro/pull/1777
+[#1778]: https://github.com/LaurenzV/hayro/pull/1778
+[#1780]: https://github.com/LaurenzV/hayro/pull/1780
+[#1781]: https://github.com/LaurenzV/hayro/pull/1781
+[#1783]: https://github.com/LaurenzV/hayro/pull/1783
+[#1785]: https://github.com/LaurenzV/hayro/pull/1785
+[#1787]: https://github.com/LaurenzV/hayro/pull/1787
+[#1789]: https://github.com/LaurenzV/hayro/pull/1789
+[#1797]: https://github.com/LaurenzV/hayro/pull/1797
+[#1798]: https://github.com/LaurenzV/hayro/pull/1798
+[#1825]: https://github.com/LaurenzV/hayro/pull/1825
+[#1858]: https://github.com/LaurenzV/hayro/pull/1858
+[#1859]: https://github.com/LaurenzV/hayro/pull/1859
+[#1894]: https://github.com/LaurenzV/hayro/pull/1894
+[#1921]: https://github.com/LaurenzV/hayro/pull/1921
+[#1944]: https://github.com/LaurenzV/hayro/pull/1944
 
 [MSRV]: ../README.md#minimum-supported-rust-version-msrv
 
-[Unreleased]: https://github.com/LaurenzV/hayro/compare/hayro-jbig2-v0.4.0...HEAD
+[Unreleased]: https://github.com/LaurenzV/hayro/compare/hayro-jbig2-v0.5.0...HEAD
+[0.5.0]: https://github.com/LaurenzV/hayro/compare/hayro-jbig2-v0.4.0...hayro-jbig2-v0.5.0
 [0.4.0]: https://github.com/LaurenzV/hayro/compare/hayro-jbig2-v0.3.1...hayro-jbig2-v0.4.0

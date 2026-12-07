@@ -2,6 +2,30 @@
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-07
+
+This release has an [MSRV] of 1.92.
+
+### Added
+
+- `Image::from_codestream` for raw codestreams with a known number of colour channels. ([#1821][] by
+  [@LaurenzV][])
+- Support for cancelling decoding through `DecodeSettings::cancel`. ([#1762][], [#1800][] by
+  [@LaurenzV][])
+
+### Changed
+
+- Breaking change: `DecodedImage::data_u8` and `DecodedImage::store_u8_into` return a `Result`.
+  ([#1762][] by [@LaurenzV][])
+- Breaking change: `DecodeSettings` has a new `cancel` field and no longer implements `Copy`.
+  ([#1762][], [#1800][] by [@LaurenzV][])
+- Breaking change: new `DecodeError::Cancelled` variant. ([#1762][] by [@LaurenzV][])
+
+### Fixed
+
+- Fix a race and a deadlock when registering the `image` decoding hook. ([#1894][] by
+  [@Vantrongs][])
+
 ## [0.5.0] - 2026-11-02
 
 This release has an [MSRV] of 1.92.
@@ -34,6 +58,7 @@ This release has an [MSRV] of 1.92.
   [@LaurenzV][])
 
 [@LaurenzV]: https://github.com/LaurenzV
+[@Vantrongs]: https://github.com/Vantrongs
 
 [#1397]: https://github.com/LaurenzV/hayro/pull/1397
 [#1398]: https://github.com/LaurenzV/hayro/pull/1398
@@ -58,8 +83,13 @@ This release has an [MSRV] of 1.92.
 [#1627]: https://github.com/LaurenzV/hayro/pull/1627
 [#1628]: https://github.com/LaurenzV/hayro/pull/1628
 [#1648]: https://github.com/LaurenzV/hayro/pull/1648
+[#1762]: https://github.com/LaurenzV/hayro/pull/1762
+[#1800]: https://github.com/LaurenzV/hayro/pull/1800
+[#1821]: https://github.com/LaurenzV/hayro/pull/1821
+[#1894]: https://github.com/LaurenzV/hayro/pull/1894
 
 [MSRV]: ../README.md#minimum-supported-rust-version-msrv
 
-[Unreleased]: https://github.com/LaurenzV/hayro/compare/hayro-jpeg2000-v0.5.0...HEAD
+[Unreleased]: https://github.com/LaurenzV/hayro/compare/hayro-jpeg2000-v0.6.0...HEAD
+[0.6.0]: https://github.com/LaurenzV/hayro/compare/hayro-jpeg2000-v0.5.0...hayro-jpeg2000-v0.6.0
 [0.5.0]: https://github.com/LaurenzV/hayro/compare/hayro-jpeg2000-v0.4.1...hayro-jpeg2000-v0.5.0
