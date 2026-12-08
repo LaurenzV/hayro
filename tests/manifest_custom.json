@@ -1508,6 +1508,11 @@
     "file": "pdfs/custom/color_space_icc_same_dict.pdf"
   },
   {
+    "id": "shading_pattern_cache_key",
+    "svg": true,
+    "file": "pdfs/custom/shading_pattern_cache_key.pdf"
+  },
+  {
     "id": "shading_mesh_same_dict",
     "svg": true,
     "file": "pdfs/custom/shading_mesh_same_dict.pdf"
