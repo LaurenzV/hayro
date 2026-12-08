@@ -384,50 +384,18 @@ pub(crate) struct ResolutionTile<'a> {
 
 impl<'a> ResolutionTile<'a> {
     pub(crate) fn new(component_tile: ComponentTile<'a>, resolution: u8) -> Self {
-        assert!(
-            component_tile
-                .component_info
-                .coding_style
-                .parameters
-                .num_resolution_levels
-                > resolution
+        let component = component_tile.component_info;
+        assert!(component.num_resolution_levels() > resolution);
+        let shift = component.num_decomposition_levels() - resolution;
+        let divisor = 1_u64 << shift;
+        let scaled = |v| u64::from(v).div_ceil(divisor) as u32;
+        let rect = IntRect::from_ltrb(
+            scaled(component_tile.rect.x0),
+            scaled(component_tile.rect.y0),
+            scaled(component_tile.rect.x1),
+            scaled(component_tile.rect.y1),
         );
-
-        let rect = {
-            let n_l = component_tile
-                .component_info
-                .coding_style
-                .parameters
-                .num_decomposition_levels;
-
-            let tx0 = (component_tile.rect.x0 as u64)
-                .div_ceil(2_u64.pow(n_l as u32 - resolution as u32)) as u32;
-            let ty0 = (component_tile.rect.y0 as u64)
-                .div_ceil(2_u64.pow(n_l as u32 - resolution as u32)) as u32;
-            let tx1 = (component_tile.rect.x1 as u64)
-                .div_ceil(2_u64.pow(n_l as u32 - resolution as u32)) as u32;
-            let ty1 = (component_tile.rect.y1 as u64)
-                .div_ceil(2_u64.pow(n_l as u32 - resolution as u32)) as u32;
-
-            IntRect::from_ltrb(tx0, ty0, tx1, ty1)
-        };
-
-        let decomposition_level = {
-            if resolution == 0 {
-                component_tile
-                    .component_info
-                    .coding_style
-                    .parameters
-                    .num_decomposition_levels
-            } else {
-                component_tile
-                    .component_info
-                    .coding_style
-                    .parameters
-                    .num_decomposition_levels
-                    - (resolution - 1)
-            }
-        };
+        let decomposition_level = shift + u8::from(resolution > 0);
 
         ResolutionTile {
             resolution,
@@ -545,68 +513,28 @@ impl<'a> ResolutionTile<'a> {
         let ppx_pow2 = 1_u32 << ppx;
         let ppy_pow2 = 1_u32 << ppy;
 
-        let nl_minus_r = self
-            .component_tile
-            .component_info
-            .num_decomposition_levels()
-            - self.resolution;
+        let tile = self.component_tile.tile;
+        let size = &self.component_tile.component_info.size_info;
+        let scale_x = u64::from(size.horizontal_resolution) << self.decomposition_level;
+        let scale_y = u64::from(size.vertical_resolution) << self.decomposition_level;
 
-        let x_stride =
-            1_u32.checked_shl(self.precinct_exponent_x().checked_add(nl_minus_r)? as u32)?;
-        let y_stride =
-            1_u32.checked_shl(self.precinct_exponent_y().checked_add(nl_minus_r)? as u32)?;
-
-        let precinct_x_step = (self
-            .component_tile
-            .component_info
-            .size_info
-            .horizontal_resolution as u32)
-            .checked_mul(x_stride)?;
-
-        let precinct_y_step = (self
-            .component_tile
-            .component_info
-            .size_info
-            .vertical_resolution as u32)
-            .checked_mul(y_stride)?;
-
-        let mut r_x = self.component_tile.tile.rect.x0;
-        let mut r_y = self.component_tile.tile.rect.y0;
-
-        if !r_x.is_multiple_of(precinct_x_step)
-            && (self.rect.x0 * (1 << nl_minus_r)).is_multiple_of(x_stride)
-        {
-            r_x = r_x.checked_next_multiple_of(precinct_x_step)?;
-        }
-
-        if !r_y.is_multiple_of(precinct_y_step)
-            && (self.rect.y0 * (1 << nl_minus_r)).is_multiple_of(y_stride)
-        {
-            r_y = r_y.checked_next_multiple_of(precinct_y_step)?;
-        }
-
-        let iter = (0..num_precincts_y).flat_map(move |y| {
+        let rows = if num_precincts_x == 0 {
+            0
+        } else {
+            num_precincts_y
+        };
+        let iter = (0..rows).flat_map(move |y| {
             let y0 = y * ppy_pow2 + y_start;
-            let mut r_x = r_x;
-
-            let res = (0..num_precincts_x).map(move |x| {
+            (0..num_precincts_x).map(move |x| {
                 let x0 = x * ppx_pow2 + x_start;
 
-                let data = PrecinctData {
-                    r_x,
-                    r_y,
+                PrecinctData {
+                    r_x: u64::from(tile.rect.x0).max(u64::from(x0) * scale_x) as u32,
+                    r_y: u64::from(tile.rect.y0).max(u64::from(y0) * scale_y) as u32,
                     rect: IntRect::from_xywh(x0, y0, ppx_pow2, ppy_pow2),
                     idx: num_precincts_x as u64 * y as u64 + x as u64,
-                };
-
-                r_x = (r_x + 1).next_multiple_of(precinct_x_step);
-
-                data
-            });
-
-            r_y = (r_y + 1).next_multiple_of(precinct_y_step);
-
-            res
+                }
+            })
         });
 
         Some(iter)
