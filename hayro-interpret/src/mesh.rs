@@ -290,92 +290,83 @@ fn draw_patches<const N: usize>(
     depth: u32,
     colors: &impl MeshColors<N>,
 ) {
+    let segments = 1 << depth;
     for patch in patches {
-        let ranges = [[0.0, 1.0]; 2];
-        draw_patch_piece(canvas, patch, patch.points, ranges, [depth; 2], colors);
+        draw_patch_rows(
+            canvas,
+            patch,
+            patch.points,
+            [0., 1.],
+            segments,
+            segments,
+            colors,
+        );
     }
 }
 
-fn draw_patch_piece<const N: usize>(
+fn draw_patch_rows<const N: usize>(
     canvas: &mut Canvas,
     patch: &CanvasPatch<'_>,
     points: [[Point; 4]; 4],
-    [u_range, v_range]: [[f32; 2]; 2],
-    [u_depth, v_depth]: [u32; 2],
+    v: [f32; 2],
+    rows: usize,
+    cols: usize,
     colors: &impl MeshColors<N>,
 ) {
     if !canvas.is_visible(points.as_flattened()) {
         return;
     }
-
-    let halves = |[a, b]: [f32; 2]| [[a, 0.5 * (a + b)], [0.5 * (a + b), b]];
-
-    if v_depth > 0 {
-        let (low, high) = split_rows(points);
-
-        for (points, v_range) in [low, high].into_iter().zip(halves(v_range)) {
-            let ranges = [u_range, v_range];
-            draw_patch_piece(
-                canvas,
-                patch,
-                points,
-                ranges,
-                [u_depth, v_depth - 1],
-                colors,
-            );
+    if rows > 1 {
+        let split = points.map(split_cubic);
+        let [lo, hi] = v;
+        let mid = (lo + hi) * 0.5;
+        for (points, v) in [
+            (split.map(|p| p.0), [lo, mid]),
+            (split.map(|p| p.1), [mid, hi]),
+        ] {
+            draw_patch_rows(canvas, patch, points, v, rows / 2, cols, colors);
         }
-    } else if u_depth > 0 {
-        let (low, high) = split_columns(points);
-
-        for (points, u_range) in [low, high].into_iter().zip(halves(u_range)) {
-            let ranges = [u_range, v_range];
-            draw_patch_piece(
-                canvas,
-                patch,
-                points,
-                ranges,
-                [u_depth - 1, v_depth],
-                colors,
-            );
-        }
-    } else {
-        let ([u0, u1], [v0, v1]) = (u_range, v_range);
-        let mut buffer = [0.0; MAX_COMPONENTS];
-        let mut values = |u, v| colors.values(patch.components(u, v, &mut buffer));
-        let (c00, c10, c01, c11) = (
-            values(u0, v0),
-            values(u1, v0),
-            values(u0, v1),
-            values(u1, v1),
-        );
-        let (p00, p10, p01, p11) = (points[0][0], points[3][0], points[0][3], points[3][3]);
-        let shade = |v: &[f32; N]| colors.shade(v);
-
-        canvas.fill_triangle([p00, p10, p01], [c00, c10, c01], &shade);
-        canvas.fill_triangle([p10, p11, p01], [c10, c11, c01], &shade);
-    }
-}
-
-fn split_rows(points: [[Point; 4]; 4]) -> ([[Point; 4]; 4], [[Point; 4]; 4]) {
-    let split = points.map(split_cubic);
-
-    (split.map(|(low, _)| low), split.map(|(_, high)| high))
-}
-
-fn split_columns(points: [[Point; 4]; 4]) -> ([[Point; 4]; 4], [[Point; 4]; 4]) {
-    let mut low = points;
-    let mut high = points;
-
-    for j in 0..4 {
-        let (l, h) = split_cubic(points.map(|column| column[j]));
-
-        for i in 0..4 {
-            low[i][j] = l[i];
-            high[i][j] = h[i];
-        }
+        return;
     }
 
-    (low, high)
+    let edges = [0, 3].map(|j| points.map(|p| p[j]));
+    let mut buffer = [0.; MAX_COMPONENTS];
+    let mut column = |i: usize| {
+        let u = i as f32 / cols as f32;
+        v.map(|v| colors.values(patch.components(u, v, &mut buffer)))
+    };
+    let mut previous = None;
+    let shade = |v: &[f32; N]| colors.shade(v);
+    draw_patch_strip(canvas, edges, 0, cols, &mut |canvas, i, [a, b], [c, d]| {
+        let [ca, cc] = match previous {
+            Some((last, colors)) if last == i => colors,
+            _ => column(i),
+        };
+        let [cb, cd] = column(i + 1);
+        previous = Some((i + 1, [cb, cd]));
+        canvas.fill_triangle([a, b, c], [ca, cb, cc], &shade);
+        canvas.fill_triangle([b, d, c], [cb, cd, cc], &shade);
+    });
+}
+
+fn draw_patch_strip(
+    canvas: &mut Canvas,
+    [top, bottom]: [[Point; 4]; 2],
+    start: usize,
+    width: usize,
+    draw: &mut impl FnMut(&mut Canvas, usize, [Point; 2], [Point; 2]),
+) {
+    if !canvas.covers_rect(bounds(&top).union(bounds(&bottom))) {
+        return;
+    }
+    if width == 1 {
+        return draw(canvas, start, [top[0], top[3]], [bottom[0], bottom[3]]);
+    }
+    let (a, b) = split_cubic(top);
+    let (c, d) = split_cubic(bottom);
+    let half = width / 2;
+    draw_patch_strip(canvas, [a, c], start, half, draw);
+    draw_patch_strip(canvas, [b, d], start + half, half, draw);
 }
 
 fn split_cubic([p0, p1, p2, p3]: [Point; 4]) -> ([Point; 4], [Point; 4]) {
@@ -384,4 +375,36 @@ fn split_cubic([p0, p1, p2, p3]: [Point; 4]) -> ([Point; 4], [Point; 4]) {
     let p0123 = p012.midpoint(p123);
 
     ([p0, p01, p012, p0123], [p0123, p123, p23, p3])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::color::{AlphaColor, ColorSpace};
+    use crate::encode::{EncodedMeshShading, EncodedShadingType};
+    use smallvec::smallvec;
+
+    #[test]
+    fn folded_patch_recomputes_colors_after_skipped_columns() {
+        let patch = Patch {
+            control_points: [0., 16., 16., 0.].map(|x| [0., 1., 2., 3.].map(|y| Point::new(x, y))),
+            colors: [0., 1.].map(|gray| [smallvec![gray], smallvec![gray]]),
+        };
+        let pattern = EncodedShadingPattern {
+            base_transform: Affine::IDENTITY,
+            color_space: ColorSpace::device_gray(),
+            background_color: AlphaColor::TRANSPARENT,
+            shading_type: EncodedShadingType::Mesh(EncodedMeshShading {
+                shading_type: ShadingType::PatchMesh {
+                    patches: vec![patch],
+                    function: None,
+                }
+                .into(),
+            }),
+            opacity: 1.,
+            transfer_function: None,
+        };
+        let texture = pattern.render_texture(Rect::new(4., 0., 5., 1.), 1.);
+        assert_eq!(texture.data, [223, 223, 223, 255]);
+    }
 }
