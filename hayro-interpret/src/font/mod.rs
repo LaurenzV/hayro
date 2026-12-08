@@ -169,3 +169,24 @@ pub(crate) fn get_glyph<'a>(
         }
     }
 }
+
+#[cfg(all(test, feature = "embed-fonts"))]
+mod tests {
+    use super::*;
+    use hayro_syntax::object::{Dict, FromBytes};
+
+    #[test]
+    fn courier_difference_uses_bundled_glyph_advance() {
+        let dict = Dict::from_bytes(
+            b"<< /Type /Font /Subtype /Type1 /BaseFont /Courier
+                 /Encoding << /Type /Encoding /Differences [65 /Gcaron] >> >>",
+        )
+        .unwrap();
+        let settings = InterpreterSettings::default();
+        let font = FontCache::new()
+            .font(&dict, &settings.font_resolver, &settings.cmap_resolver)
+            .unwrap();
+
+        assert_eq!(font.code_advance(font.read_code(b"A", 0)).x, 600.0);
+    }
+}

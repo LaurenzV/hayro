@@ -157,11 +157,16 @@ impl FontProgram {
             .collect()
     }
 
-    pub(crate) fn advance_width(&self, glyph: GlyphId) -> Option<f32> {
-        let font = self.sfnt()?;
+    pub(crate) fn advance_width(&self, glyph: GlyphId) -> f32 {
+        let font = self.font();
         let advance = font.glyph_metrics().h_advance(glyph.to_skrifa());
 
-        Some(advance * UNITS_PER_EM / f32::from(font.units_per_em()))
+        advance * UNITS_PER_EM / f32::from(font.units_per_em())
+    }
+
+    pub(crate) fn sfnt_advance_width(&self, glyph: GlyphId) -> Option<f32> {
+        self.sfnt()?;
+        Some(self.advance_width(glyph))
     }
 
     pub(crate) fn weight(&self) -> Option<u32> {
