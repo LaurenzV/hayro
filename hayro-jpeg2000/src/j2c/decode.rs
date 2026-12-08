@@ -231,6 +231,7 @@ impl DecompositionStorage<'_> {
 #[derive(Default)]
 pub(crate) struct TileDecodeContext {
     pub(crate) idwt_output: IDWTOutput,
+    pub(crate) idwt_row_buffer: Vec<f32>,
     pub(crate) idwt_scratch_buffer: Vec<f32>,
     pub(crate) bit_plane_decode_context: BitPlaneDecodeContext,
     pub(crate) bit_plane_decode_buffers: BitPlaneDecodeBuffers,
