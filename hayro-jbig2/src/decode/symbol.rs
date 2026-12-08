@@ -6,8 +6,8 @@ use crate::bitmap::{Bitmap, WORD_BITS};
 use crate::cancel::{Cancel, WorkCounter, copy_work, row_mask};
 use crate::decode::generic::{decode_bitmap_mmr, parse_adaptive_template_pixels};
 use crate::decode::text::{
-    DecodeContext, ReferenceCorner, SymbolBitmaps, TextRegionContexts, TextRegionFlags,
-    TextRegionHeader, TextRegionHuffmanFlags, decode_with,
+    DecodeContext, ReferenceCorner, SymbolBitmaps, SymbolCodes, TextRegionContexts,
+    TextRegionFlags, TextRegionHeader, TextRegionHuffmanFlags, decode_with,
 };
 use crate::decode::{
     AdaptiveTemplatePixel, CombinationOperator, RefinementTemplate, RegionSegmentInfo, Template,
@@ -35,13 +35,12 @@ pub(crate) fn decode(
     cancel: Cancel<'_>,
 ) -> Result<SymbolDictionary> {
     let num_new_symbols = header.num_new_symbols;
-    let capacity = (num_new_symbols as usize).min(header.data.len());
 
     let mut ctx = SymbolDecodeContext {
-        a_ctx: ArithmeticContext::new(header.data, header, input_contexts)?,
+        a_ctx: ArithmeticContext::new(header.data, header, input_contexts, budget)?,
         h_ctx: HuffmanContext::new(header.data, header, referred_tables, standard_tables)?,
-        symbols: Symbols::new(input_symbols, capacity),
-        symbol_widths: Vec::with_capacity(capacity),
+        symbols: Symbols::new(input_symbols),
+        symbol_widths: Vec::new(),
         height_class_first_symbol: 0,
         symbols_decoded_count: 0,
         total_width: 0,
@@ -134,15 +133,15 @@ pub(crate) fn decode(
                         cancel,
                     )?;
 
-                    ctx.symbols.new.push(Arc::new(region));
+                    ctx.symbols.push(region, ctx.budget)?;
                 }
                 (true, false) => {
-                    ctx.symbol_widths.push(symbol_width);
+                    ctx.budget.push(&mut ctx.symbol_widths, symbol_width)?;
                 }
                 (_, true) => {
                     let symbol = decode_refinement_aggregation_bitmap(&mut ctx, symbol_width)?;
 
-                    ctx.symbols.new.push(Arc::new(symbol));
+                    ctx.symbols.push(symbol, ctx.budget)?;
                 }
             }
 
@@ -163,6 +162,10 @@ pub(crate) fn decode(
     let exported = export_symbols(&mut ctx)?;
 
     let retained_contexts = if ctx.header.flags.bitmap_context_retained {
+        let retained_bytes = (ctx.a_ctx.generic_region_contexts.len()
+            + ctx.a_ctx.refinement_region_contexts.len())
+            * size_of::<ArithmeticDecoderContext>();
+        ctx.budget.retain(retained_bytes);
         Some(RetainedContexts {
             template: ctx.header.flags.template,
             refinement_template: ctx.header.flags.refinement_template,
@@ -248,10 +251,11 @@ fn decode_refinement_bitmap(
         (symbol_id, refinement_x_offset, refinement_y_offset)
     } else {
         // Contexts are shared across all bitmaps of the dictionary.
-        let contexts = ctx
-            .a_ctx
-            .text_region_contexts
-            .get_or_insert_with(|| TextRegionContexts::new(symbol_code_length));
+        let contexts = TextRegionContexts::get_or_create(
+            &mut ctx.a_ctx.text_region_contexts,
+            symbol_code_length,
+            ctx.budget,
+        )?;
 
         let symbol_id = contexts.iaid.decode(&mut ctx.a_ctx.decoder) as usize;
 
@@ -326,18 +330,10 @@ fn decode_aggregation_bitmap(
 
     let symbol_code_length = 32 - (ctx.total_symbols() - 1).leading_zeros();
 
-    let symbol_id_table = if use_huffman {
-        if ctx.h_ctx.aggregation_symbol_codes.is_none() {
-            ctx.h_ctx.aggregation_symbol_codes = Some(HuffmanTable::build_uniform(
-                ctx.total_symbols(),
-                symbol_code_length.max(1),
-            )?);
-        }
-
-        ctx.h_ctx.aggregation_symbol_codes.clone()
-    } else {
-        None
-    };
+    let symbol_id_table = use_huffman.then(|| SymbolCodes::Fixed {
+        bits: symbol_code_length.max(1) as u8,
+        count: ctx.total_symbols(),
+    });
 
     let huffman_flags = if use_huffman {
         Some(TextRegionHuffmanFlags {
@@ -390,10 +386,11 @@ fn decode_aggregation_bitmap(
             &mut ctx.a_ctx.refinement_region_contexts,
         )?
     } else {
-        let contexts = ctx
-            .a_ctx
-            .text_region_contexts
-            .get_or_insert_with(|| TextRegionContexts::new(symbol_code_length));
+        let contexts = TextRegionContexts::get_or_create(
+            &mut ctx.a_ctx.text_region_contexts,
+            symbol_code_length,
+            ctx.budget,
+        )?;
 
         DecodeContext::new_arithmetic(
             &mut ctx.a_ctx.decoder,
@@ -427,11 +424,16 @@ struct Symbols<'a> {
 }
 
 impl<'a> Symbols<'a> {
-    fn new(input: &'a [&'a Arc<Bitmap>], capacity: usize) -> Self {
+    fn new(input: &'a [&'a Arc<Bitmap>]) -> Self {
         Self {
             input,
-            new: Vec::with_capacity(capacity),
+            new: Vec::new(),
         }
+    }
+
+    fn push(&mut self, symbol: Bitmap, budget: &mut MemoryBudget) -> Result<()> {
+        budget.charge(crate::memory::ARC_COUNTER_BYTES)?;
+        budget.push(&mut self.new, Arc::new(symbol))
     }
 
     fn input_count(&self) -> u32 {
@@ -484,35 +486,48 @@ impl<'a> ArithmeticContext<'a> {
         data: &'a [u8],
         header: &SymbolDictionaryHeader<'_>,
         input_contexts: Option<&RetainedContexts>,
+        budget: &mut MemoryBudget,
     ) -> Result<Self> {
         let decoder = ArithmeticDecoder::new(data);
 
-        let height_class_delta_decoder = IntegerDecoder::new();
-        let symbol_width_delta_decoder = IntegerDecoder::new();
-        let export_run_length_decoder = IntegerDecoder::new();
-        let aggregation_instance_count_decoder = IntegerDecoder::new();
+        let height_class_delta_decoder = IntegerDecoder::new(budget)?;
+        let symbol_width_delta_decoder = IntegerDecoder::new(budget)?;
+        let export_run_length_decoder = IntegerDecoder::new(budget)?;
+        let aggregation_instance_count_decoder = IntegerDecoder::new(budget)?;
 
-        let (generic_region_contexts, refinement_region_contexts) =
-            if header.flags.bitmap_context_used {
-                let ctx = input_contexts.ok_or(SymbolError::Invalid)?;
-
-                if ctx.template != header.flags.template
-                    || ctx.refinement_template != header.flags.refinement_template
-                {
-                    bail!(SymbolError::Invalid);
-                }
-
-                (ctx.generic_region.clone(), ctx.refinement_region.clone())
+        let flags = &header.flags;
+        let num_contexts =
+            if flags.bitmap_context_retained || (!flags.use_huffman && !flags.use_refagg) {
+                1 << flags.template.context_bits()
             } else {
-                let template = header.flags.template;
-                let num_contexts = 1 << template.context_bits();
-                let refinement_template = header.flags.refinement_template;
-                let num_refinement_contexts = 1 << refinement_template.context_bits();
-                (
-                    vec![ArithmeticDecoderContext::default(); num_contexts],
-                    vec![ArithmeticDecoderContext::default(); num_refinement_contexts],
-                )
+                0
             };
+        let num_refinement_contexts = if flags.bitmap_context_retained || flags.use_refagg {
+            1 << flags.refinement_template.context_bits()
+        } else {
+            0
+        };
+        budget.charge(
+            (num_contexts + num_refinement_contexts) * size_of::<ArithmeticDecoderContext>(),
+        )?;
+
+        let (generic_region_contexts, refinement_region_contexts) = if flags.bitmap_context_used {
+            let ctx = input_contexts.ok_or(SymbolError::Invalid)?;
+            if ctx.template != flags.template
+                || ctx.refinement_template != flags.refinement_template
+            {
+                bail!(SymbolError::Invalid);
+            }
+            (
+                ctx.generic_region[..num_contexts].to_vec(),
+                ctx.refinement_region[..num_refinement_contexts].to_vec(),
+            )
+        } else {
+            (
+                vec![ArithmeticDecoderContext::default(); num_contexts],
+                vec![ArithmeticDecoderContext::default(); num_refinement_contexts],
+            )
+        };
 
         Ok(Self {
             decoder,
@@ -533,7 +548,6 @@ struct HuffmanContext<'a> {
     collective_bitmap_size_table: &'a HuffmanTable,
     aggregation_instance_count_table: &'a HuffmanTable,
     export_run_length_table: &'a HuffmanTable,
-    aggregation_symbol_codes: Option<HuffmanTable>,
     reader: Reader<'a>,
 }
 
@@ -591,7 +605,6 @@ impl<'a> HuffmanContext<'a> {
             collective_bitmap_size_table,
             aggregation_instance_count_table,
             export_run_length_table,
-            aggregation_symbol_codes: None,
         })
     }
 }
@@ -648,8 +661,7 @@ fn decode_height_class_collective_bitmap(ctx: &mut SymbolDecodeContext<'_>) -> R
     let mut x_offset: u32 = 0;
     let mut work = WorkCounter::new();
 
-    for symbol_idx in ctx.height_class_first_symbol..ctx.symbols_decoded_count {
-        let symbol_width = ctx.symbol_widths[symbol_idx as usize];
+    for symbol_width in ctx.symbol_widths.drain(..) {
         work.add(
             u64::from(copy_work(symbol_width).max(1)) * u64::from(ctx.height_class_height),
             ctx.cancel,
@@ -680,12 +692,13 @@ fn decode_height_class_collective_bitmap(ctx: &mut SymbolDecodeContext<'_>) -> R
             }
         }
 
-        ctx.symbols.new.push(Arc::new(symbol));
+        ctx.symbols.push(symbol, ctx.budget)?;
         x_offset = x_offset
             .checked_add(symbol_width)
             .ok_or(OverflowError::Index)?;
     }
 
+    ctx.budget.release(collective_bitmap.memory_size());
     Ok(())
 }
 
@@ -706,8 +719,9 @@ fn export_symbols(ctx: &mut SymbolDecodeContext<'_>) -> Result<Vec<Arc<Bitmap>>>
 
         u32::try_from(value).map_err(|_| HuffmanError::InvalidCode.into())
     };
-    let mut exported =
-        Vec::with_capacity(ctx.header.num_exported_symbols.min(total_symbols) as usize);
+    let exported_cap = ctx.header.num_exported_symbols.min(total_symbols) as usize;
+    ctx.budget.charge(exported_cap * size_of::<Arc<Bitmap>>())?;
+    let mut exported = Vec::with_capacity(exported_cap);
     let mut index: u32 = 0;
     let mut should_export = false;
     let mut remaining_runs = total_symbols.saturating_mul(2).saturating_add(2);
@@ -722,13 +736,17 @@ fn export_symbols(ctx: &mut SymbolDecodeContext<'_>) -> Result<Vec<Arc<Bitmap>>>
         }
 
         if should_export {
+            if run_length as usize > exported_cap - exported.len() {
+                bail!(SymbolError::NoSymbols);
+            }
             for symbol_idx in index..end_index {
                 let symbol = ctx
                     .symbols
                     .get(symbol_idx as usize)
                     .ok_or(SymbolError::OutOfRange)?;
                 if symbol_idx >= ctx.symbols.input_count() {
-                    ctx.budget.retain(symbol.memory_size());
+                    ctx.budget
+                        .retain(symbol.memory_size() + crate::memory::ARC_COUNTER_BYTES);
                 }
 
                 exported.push(Arc::clone(symbol));
@@ -743,6 +761,7 @@ fn export_symbols(ctx: &mut SymbolDecodeContext<'_>) -> Result<Vec<Arc<Bitmap>>>
         bail!(SymbolError::NoSymbols);
     }
 
+    ctx.budget.retain(exported.len() * size_of::<Arc<Bitmap>>());
     Ok(exported)
 }
 
@@ -868,4 +887,50 @@ pub(crate) fn parse<'a>(
         data,
         strict,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn huffman_height_classes_share_the_collective_bitmap_budget() {
+        let mut data = vec![0, 1, 0, 0, 0, 3, 0, 0, 0, 3];
+        for height in 128..=130 {
+            if height == 128 {
+                data.extend([0xf8, 0, 0, 1, 0xa7, 0xc0, 0, 0, 0x76, 0xbf, 0x80]);
+            } else {
+                data.extend([0x7c, 0, 0, 7, 0x6b, 0xf8, 0]);
+            }
+            data.resize(data.len() + 128 * height, height as u8);
+        }
+        data.extend([0, 0xc0]);
+
+        let header = parse(&mut Reader::new(&data), true).unwrap();
+        let decode_with_limit = |limit| {
+            decode(
+                &header,
+                &[],
+                &[],
+                &StandardHuffmanTables::default(),
+                None,
+                &mut MemoryBudget::new(limit),
+                Cancel(None),
+            )
+        };
+        let expected = decode_with_limit(None).unwrap();
+        let actual = decode_with_limit(Some(100_000)).unwrap();
+        assert_eq!(actual.exported_symbols.len(), 3);
+        for (symbol, reference) in actual
+            .exported_symbols
+            .iter()
+            .zip(expected.exported_symbols)
+        {
+            assert_eq!(symbol.data, reference.data);
+        }
+        assert_eq!(
+            decode_with_limit(Some(64 * 1024)).unwrap_err(),
+            DecodeError::MemoryLimitExceeded
+        );
+    }
 }

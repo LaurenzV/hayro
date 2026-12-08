@@ -183,13 +183,9 @@ def generate_rust_table(name: str, nodes: list[HuffmanNode]) -> str:
     """Generate Rust code for a complete table."""
     node_strs = [generate_rust_node(node) for node in nodes]
 
-    # Pad to INLINE_TABLE_SIZE (43) nodes with Empty variants
-    while len(node_strs) < 43:
-        node_strs.append("N::Empty")
-
     nodes_str = ",\n        ".join(node_strs)
     return f"""#[rustfmt::skip]
-const {name}: [N; INLINE_TABLE_SIZE] = [
+const {name}: &[N] = &[
         {nodes_str},
 ];"""
 
