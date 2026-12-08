@@ -34,7 +34,7 @@ pub(crate) fn decode<'a>(
     for tile in &tiles {
         cancel.check()?;
 
-        let progression_iterator = progression_iterator(tile, header)?;
+        let progression_iterator = progression_iterator(tile, header, cancel)?;
 
         decode_tile(
             tile,
@@ -101,7 +101,7 @@ impl DecoderContext<'_> {
 fn decode_tile<'a, 'b>(
     tile: &'b Tile<'a>,
     header: &Header,
-    progression_iterator: Box<dyn Iterator<Item = ProgressionData> + '_>,
+    progression_iterator: Box<dyn Iterator<Item = Result<ProgressionData>> + '_>,
     tile_ctx: &mut TileDecodeContext,
     channel_data: &mut [ComponentData],
     storage: &mut DecompositionStorage<'a>,
