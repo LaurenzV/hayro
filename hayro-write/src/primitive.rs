@@ -7,28 +7,8 @@ use hayro_syntax::object::dict::keys::{
 };
 use hayro_syntax::object::{MaybeRef, Null, Number, ObjectIdentifier, Stream};
 use hayro_syntax::object::{Object, array, dict};
-use pdf_writer::{Chunk, Dict, Obj, Ref};
-use std::collections::HashSet;
+use pdf_writer::{Chunk, Obj, Ref};
 use std::ops::Deref;
-use std::ops::DerefMut;
-use std::sync::LazyLock;
-
-static IGNORE_KEYS: LazyLock<HashSet<&'static [u8]>> = LazyLock::new(|| {
-    let mut m = HashSet::new();
-
-    m.insert(METADATA);
-    m.insert(STRUCT_PARENT);
-    m.insert(OC);
-    m.insert(AF);
-    m.insert(PT_DATA);
-    m.insert(REF);
-    m.insert(LAST_MODIFIED);
-    m.insert(PIECE_INFO);
-    m.insert(STRUCT_PARENTS);
-    m.insert(OPI);
-
-    m
-});
 
 pub(crate) trait WriteDirect {
     fn write_direct(&self, obj: Obj<'_>, _: &mut ExtractionContext<'_>);
@@ -107,28 +87,13 @@ impl<T: WriteDirect> WriteDirect for MaybeRef<T> {
     }
 }
 
-fn write_dict(
-    hayro_dict: &dict::Dict<'_>,
-    pdf_dict: &mut Dict<'_>,
-    ctx: &mut ExtractionContext<'_>,
-    skip: &[&[u8]],
-) {
-    for (name, val) in hayro_dict.entries() {
-        if skip.contains(&name.deref()) {
-            continue;
-        }
-
-        if !IGNORE_KEYS.contains(name.deref()) {
-            val.write_direct(pdf_dict.insert(pdf_writer::Name(name.deref())), ctx);
-        }
-    }
-}
-
 impl WriteDirect for object::Dict<'_> {
     fn write_direct(&self, obj: Obj<'_>, ctx: &mut ExtractionContext<'_>) {
         let mut dict = obj.dict();
 
-        write_dict(self, &mut dict, ctx, &[]);
+        for (name, val) in self.entries() {
+            val.write_direct(dict.insert(pdf_writer::Name(&name)), ctx);
+        }
     }
 }
 
@@ -175,17 +140,32 @@ impl WriteIndirect for Stream<'_> {
         let mut obj = chunk.stream(id, &data);
         let dict = self.dict();
 
-        if self.filters().first() != Some(&Filter::Crypt) {
-            write_dict(dict, obj.deref_mut(), ctx, &[LENGTH]);
-            return;
+        let crypt = self.filters().first() == Some(&Filter::Crypt);
+        for (name, val) in dict.entries() {
+            if matches!(
+                name.as_ref(),
+                LENGTH
+                    | METADATA
+                    | STRUCT_PARENT
+                    | OC
+                    | AF
+                    | PT_DATA
+                    | REF
+                    | LAST_MODIFIED
+                    | PIECE_INFO
+                    | STRUCT_PARENTS
+                    | OPI
+            ) || (crypt && matches!(name.as_ref(), FILTER | DECODE_PARMS | DP))
+            {
+                continue;
+            }
+
+            val.write_direct(obj.insert(pdf_writer::Name(&name)), ctx);
         }
 
-        write_dict(
-            dict,
-            obj.deref_mut(),
-            ctx,
-            &[LENGTH, FILTER, DECODE_PARMS, DP],
-        );
+        if !crypt {
+            return;
+        }
 
         for (key, sources) in [(FILTER, &[FILTER][..]), (DECODE_PARMS, &[DECODE_PARMS, DP])] {
             let rest: Vec<_> = sources
