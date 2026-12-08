@@ -227,3 +227,25 @@ fn invalid_stuff_bit() {
         reference("packets_invalid_stuff_bit"),
     );
 }
+
+#[test]
+fn component_bounds() {
+    let expected = reference("main_r_crop_60_40_3_5").samples;
+    let settings = DecodeSettings {
+        strict: true,
+        ..Default::default()
+    };
+    for (stream, count) in [
+        ("packets_components_256", 256),
+        ("packets_poc_start_256", 257),
+    ] {
+        let data = read_stream(stream);
+        let image = Image::from_codestream(&data, 255, &settings).unwrap();
+        assert_eq!(image.has_alpha(), count == 256);
+        let mut ctx = DecoderContext::default();
+        let decoded = image.decode(&mut ctx).unwrap();
+        assert_eq!(decoded.components().len(), count);
+        let last = decoded.components().last().unwrap().samples();
+        assert!(last.iter().map(|&v| v as u8).eq(expected.iter().copied()));
+    }
+}
