@@ -33,12 +33,18 @@ pub(crate) struct ParsedCodestream<'a> {
 pub struct ComponentData {
     pub(crate) container: SimdBuffer<{ SIMD_WIDTH }>,
     pub(crate) bit_depth: u8,
+    pub(crate) is_signed: bool,
 }
 
 impl ComponentData {
     /// The bit depth of this component.
     pub fn bit_depth(&self) -> u8 {
         self.bit_depth
+    }
+
+    /// Whether this component uses signed samples (`Ssiz` sign bit).
+    pub fn is_signed(&self) -> bool {
+        self.is_signed
     }
 
     /// The decoded samples of this component.

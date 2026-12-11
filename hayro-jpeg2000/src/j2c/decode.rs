@@ -91,6 +91,7 @@ impl DecoderContext<'_> {
             self.channel_data.push(ComponentData {
                 container: SimdBuffer::zeros(sample_count),
                 bit_depth: info.size_info.precision,
+                is_signed: info.size_info.is_signed,
             });
         }
 
@@ -380,8 +381,13 @@ fn apply_sign_shift(
 ) -> Result<()> {
     use crate::math::{Level, dispatch, f32x8};
 
+    // Annex G.1.2: inverse DC level shift applies to unsigned components only.
     for (channel, component_info) in channel_data.iter_mut().zip(component_infos.iter()) {
         cancel.check()?;
+
+        if component_info.size_info.is_signed {
+            continue;
+        }
 
         let offset = (1_u32 << (component_info.size_info.precision - 1)) as f32;
         dispatch!(Level::new(), simd => {

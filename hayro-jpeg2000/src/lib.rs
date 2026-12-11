@@ -401,8 +401,11 @@ fn interleave_and_convert(
         255.0 / ((1_u32 << bit_depth) - 1) as f32
     }
 
+    let any_signed = components.iter().any(|c| c.is_signed);
+
     if let Some(bit_depth) = all_same_bit_depth
         && num_components <= 4
+        && !any_signed
     {
         let scale = to_u8_scale(bit_depth);
         let max_len = max_len.min(buf.len() / num_components);
@@ -434,7 +437,13 @@ fn interleave_and_convert(
             }
 
             for (channel, scale) in components.iter().zip(&scales) {
-                *output_iter.next().unwrap() = math::round_to_u8(channel.container[sample] * scale);
+                let value = if channel.is_signed {
+                    channel.container[sample]
+                        + (1_u32 << (channel.bit_depth - 1)) as f32
+                } else {
+                    channel.container[sample]
+                };
+                *output_iter.next().unwrap() = math::round_to_u8(value * scale);
             }
         }
     }
@@ -642,6 +651,7 @@ fn resolve_palette_indices(
                 resolved.push(ComponentData {
                     container: math::SimdBuffer::new(mapped),
                     bit_depth: column_info.bit_depth,
+                    is_signed: false,
                 });
             }
         }
