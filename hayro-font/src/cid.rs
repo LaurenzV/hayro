@@ -59,6 +59,11 @@ impl Type0Font {
             .filter(|cc| cc.family != CidFamily::AdobeIdentity)
             .or_else(|| read_cid_system_info(&descendant_font));
 
+        let widths = descendant_font
+            .get::<Array<'_>>(W)
+            .and_then(|a| read_widths(&a))
+            .unwrap_or_default();
+
         let (program, fallback, _is_standard_fallback) =
             match load_program(&font_descriptor, loader) {
                 Some(program) => (program, false, false),
@@ -79,7 +84,8 @@ impl Type0Font {
                     let (query, is_standard) = if let Some((standard, _)) = standard {
                         (FontQuery::Standard(standard), true)
                     } else {
-                        let mut query = FallbackFontQuery::new(dict, &font_descriptor);
+                        let mut query =
+                            FallbackFontQuery::new(dict, &font_descriptor, widths.values());
                         query.character_collection = character_collection.clone();
 
                         (FontQuery::Fallback(query), false)
@@ -95,10 +101,6 @@ impl Type0Font {
             .map(|v| (v[0], v[1]))
             .unwrap_or((880.0, -1000.0));
 
-        let widths = descendant_font
-            .get::<Array<'_>>(W)
-            .and_then(|a| read_widths(&a))
-            .unwrap_or_default();
         let widths2 = descendant_font
             .get::<Array<'_>>(W2)
             .and_then(|a| read_widths2(&a))
@@ -449,6 +451,10 @@ impl<T: Copy> Widths<T> {
         }
 
         Self { ranges }
+    }
+
+    fn values(&self) -> impl Iterator<Item = T> + '_ {
+        self.ranges.values().map(|(_, value)| *value)
     }
 
     fn get(&self, cid: u32) -> Option<T> {

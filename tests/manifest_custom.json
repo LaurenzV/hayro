@@ -144,6 +144,10 @@
     "file": "pdfs/custom/font_fallback_query.pdf"
   },
   {
+    "id": "font_fallback_fixed_pitch",
+    "file": "pdfs/custom/font_fallback_fixed_pitch.pdf"
+  },
+  {
     "id": "font_standard_1",
     "file": "pdfs/custom/font_standard_1.pdf"
   },
