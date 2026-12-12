@@ -123,6 +123,10 @@ impl CacheKey for ShadingPattern {
     fn cache_key(&self) -> u128 {
         hash128(&(
             self.shading.cache_key(),
+            self.shading.background.is_some(),
+            self.transfer_function
+                .as_ref()
+                .map(ActiveTransferFunction::cache_key),
             self.matrix.cache_key(),
             self.opacity.to_bits(),
         ))
