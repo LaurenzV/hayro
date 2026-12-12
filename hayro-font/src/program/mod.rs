@@ -339,7 +339,7 @@ fn repaired_loca(data: &FontData, index: u32) -> Option<FontData> {
         _ => font.table_data(Tag::new(b"loca"))?.len() >= (num_glyphs + 1) * 4,
     };
     let loca = font.loca(is_long).ok()?;
-    if format <= 1 && (0..num_glyphs).all(|i| loca.get_raw(i) <= loca.get_raw(i + 1)) {
+    if format <= 1 && loca.all_offsets_are_ascending() {
         return None;
     }
 
