@@ -92,18 +92,30 @@ fn precision_mixed() {
 #[test]
 fn signed_4() {
     check("codestream_signed_4", reference("main_r_4bit"));
-    check_signed("codestream_signed_4", "codestream_precision_4");
 }
 
 #[test]
 fn signed_12() {
     check("codestream_signed_12", reference("main_r_12bit"));
-    check_signed("codestream_signed_12", "codestream_precision_12");
 }
 
 #[test]
 fn signed_16() {
     check("codestream_signed_16", reference("main_r_16bit"));
+}
+
+#[test]
+fn signed_4_samples() {
+    check_signed("codestream_signed_4", "codestream_precision_4");
+}
+
+#[test]
+fn signed_12_samples() {
+    check_signed("codestream_signed_12", "codestream_precision_12");
+}
+
+#[test]
+fn signed_16_samples() {
     check_signed("codestream_signed_16", "codestream_precision_16");
 }
 

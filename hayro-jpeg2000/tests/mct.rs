@@ -18,6 +18,10 @@ fn rct_five_components() {
 #[test]
 fn signed_components() {
     check("mct_signed_components", reference("main_rgb"));
+}
+
+#[test]
+fn signed_components_samples() {
     check_signed("mct_signed_components", "mct_rct");
 }
 

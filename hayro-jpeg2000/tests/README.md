@@ -39,6 +39,9 @@ The tests replace a suite of files from SerenityOS, OpenJPEG and hayro itself. E
 | `signed_4` | OpenJPEG (`p0_15.j2k`) |
 | `signed_12` | OpenJPEG (`p0_07.j2k`), OpenJPEG (`p0_08.j2k`) |
 | `signed_16` | OpenJPEG (`pacs.ge.j2k`) |
+| `signed_4_samples` | T.800 G.1.2 |
+| `signed_12_samples` | T.800 G.1.2 |
+| `signed_16_samples` | T.800 G.1.2 |
 | `subsampling_2x1` | OpenJPEG (`issue411-ycc422.jp2`), OpenJPEG (`merged.jp2`), OpenJPEG (`file409752.jp2`), OpenJPEG (`issue134.jp2`) |
 | `subsampling_1x2` | OpenJPEG (`p0_06.j2k`) |
 | `subsampling_2x2` | OpenJPEG (`file3.jp2`), OpenJPEG (`subsampling_1.jp2`), OpenJPEG (`zoo1.jp2`), OpenJPEG (`issue411-ycc420.jp2`) |
@@ -188,6 +191,7 @@ The tests replace a suite of files from SerenityOS, OpenJPEG and hayro itself. E
 | `rct_four_components` | SerenityOS (`kakadu-lossless-rgba-u8-prog1-layers1-res6-mct.jp2`), SerenityOS (`kakadu-lossless-cmyk-u8-prog1-layers1-res6.jp2`) |
 | `rct_five_components` | Custom |
 | `signed_components` | OpenJPEG (`j2k32.j2k`) |
+| `signed_components_samples` | T.800 G.1.2 |
 | `one_component_ignored` | OpenJPEG (`illegalcolortransform.j2k`), OpenJPEG (`123.j2c`) |
 | `raw_ycbcr_guess` | Custom |
 | `ict` | SerenityOS (`kakadu-lossy-rgba-u8-prog0-layers1-res6-mct.jp2`), OpenJPEG (`p0_04.j2k`), OpenJPEG (`X_5_2K_24_235_CBR_STEM24_000.j2k`) |
@@ -235,6 +239,8 @@ The tests replace a suite of files from SerenityOS, OpenJPEG and hayro itself. E
 | `cdef_reversed_sycc` | OpenJPEG (`file2.jp2`) |
 | `colr_first_wins` | OpenJPEG (`file5.jp2`), OpenJPEG (`file7.jp2`), SerenityOS (`buggie-gray.jpf`), OpenJPEG (`issue208.jp2`) |
 | `colr_ycck` | Custom |
+| `colr_sycc_signed_chroma` | T.801 M.11.7.2 |
+| `colr_ycck_signed_chroma` | T.801 M.11.7.2 |
 
 ### `palette`
 
@@ -246,6 +252,7 @@ The tests replace a suite of files from SerenityOS, OpenJPEG and hayro itself. E
 | `four_bit_entries` | OpenJPEG (`mem-b2b86b74-2753.jp2`) |
 | `out_of_range_indices` | Custom |
 | `cdef` | OpenJPEG (`issue412.jp2`) |
+| `signed_indices` | T.800 I.5.3.4 |
 | `cmap_outside_jp2h` | OpenJPEG (`issue235.jp2`) |
 | `unresolved` | OpenJPEG (`file9.jp2`) |
 
@@ -297,4 +304,5 @@ The tests replace a suite of files from SerenityOS, OpenJPEG and hayro itself. E
 | `colr_cielab` | SerenityOS (`kakadu-lossless-lab-u8-prog1-layers1-res6.jp2`), OpenJPEG (`issue559-eci-091-CIELab.jp2`) |
 | `colr_cielab_alpha` | SerenityOS (`kakadu-lossless-lab-alpha-u8-prog1-layers1-res6.jp2`) |
 | `colr_cielab_16bit` | OpenJPEG (`issue559-eci-090-CIELab.jp2`) |
+| `colr_cielab_signed` | T.801 M.11.7.4 |
 | `icc_invalid` | OpenJPEG (`orb-blue10-lin-jp2.jp2`), OpenJPEG (`orb-blue10-win-jp2.jp2`) |
