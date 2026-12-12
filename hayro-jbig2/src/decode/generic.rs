@@ -40,11 +40,7 @@ pub(crate) fn decode_into(
         let _ = decode_bitmap_mmr(bitmap, data, header.strict, ctx.cancel)?;
     } else {
         let mut decoder = ArithmeticDecoder::new(data);
-        ctx.contexts.clear();
-        ctx.contexts.resize(
-            1 << header.template.context_bits(),
-            ArithmeticDecoderContext::default(),
-        );
+        ctx.reset_contexts(header.template.context_bits())?;
 
         match &header.adaptive_template_pixels {
             GenericTemplatePixels::Regular(at_pixels) => decode_bitmap_arithmetic_coding(
