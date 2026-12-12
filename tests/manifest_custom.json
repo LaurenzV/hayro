@@ -618,6 +618,11 @@
     "file": "pdfs/custom/path_rendering_dash_array_0_phase.pdf"
   },
   {
+    "id": "path_rendering_dash_array_negative",
+    "svg": true,
+    "file": "pdfs/custom/path_rendering_dash_array_negative.pdf"
+  },
+  {
     "id": "path_re_current_point",
     "file": "pdfs/custom/path_re_current_point.pdf"
   },

@@ -30,7 +30,7 @@ impl Renderer<'_> {
             join => join,
         };
 
-        let dash_period: f32 = stroke_props.dash_array.iter().map(|n| n.abs()).sum();
+        let dash_period: f32 = stroke_props.dash_array.iter().sum();
         let dash_pattern = if dash_period * min_factor >= MIN_DASH_PERIOD {
             stroke_props.dash_array.iter().map(|n| *n as f64).collect()
         } else {

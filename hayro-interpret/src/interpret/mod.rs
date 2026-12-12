@@ -1,7 +1,7 @@
 use crate::FillRule;
 use crate::color::ColorSpace;
 use crate::context::Context;
-use crate::convert::{convert_line_cap, convert_line_join};
+use crate::convert::{convert_dash_array, convert_line_cap, convert_line_join};
 use crate::device::Device;
 use crate::interpret::path::{
     close_path, end_path, fill_path, fill_path_impl, fill_stroke_path, stroke_path,
@@ -399,11 +399,7 @@ pub fn interpret<'a>(
             }
             TypedInstruction::DashPattern(p) => {
                 context.stroke_props_mut().dash_offset = p.1.as_f32();
-                // kurbo apparently cannot properly deal with offsets that are exactly 0.
-                context.stroke_props_mut().dash_array =
-                    p.0.iter::<f32>()
-                        .map(|n| if n == 0.0 { 0.01 } else { n })
-                        .collect();
+                context.stroke_props_mut().dash_array = convert_dash_array(p.0);
             }
             TypedInstruction::RenderingIntent(_) => {}
             TypedInstruction::NonStrokeColorNamed(n) => {
