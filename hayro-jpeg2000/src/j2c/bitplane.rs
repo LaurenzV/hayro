@@ -424,6 +424,7 @@ impl BitPlaneDecodeContext {
         self.height = height;
         self.sub_band_type = sub_band_type;
         self.style = *code_block_style;
+        self.strict = strict;
         self.reset_contexts();
 
         // Lenient on files whose missing bitplanes exceed the total (issue 399).
