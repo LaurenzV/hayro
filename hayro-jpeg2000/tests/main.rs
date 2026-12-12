@@ -14,7 +14,7 @@ mod roi;
 mod tile_parts;
 mod wavelet;
 
-use hayro_jpeg2000::{DecodeSettings, DecoderContext, Image};
+use hayro_jpeg2000::{ComponentData, DecodeSettings, DecoderContext, Image};
 use image::{ImageDecoder, ImageReader};
 use moxcms::{ColorProfile, Layout, TransformOptions};
 use std::fs::File;
@@ -220,35 +220,50 @@ fn check_output(stream: &str, expected: Reference) {
 }
 
 fn check_signed(stream: &str, unsigned_stream: &str) {
-    let components = |stream: &str| {
-        let data = read_stream(stream);
-        let image = Image::new(&data, &DecodeSettings::default())
-            .unwrap_or_else(|e| panic!("{stream}: decoding failed: {e}"));
-        let mut ctx = DecoderContext::default();
-        let decoded = image
-            .decode(&mut ctx)
-            .unwrap_or_else(|e| panic!("{stream}: decoding failed: {e}"));
-        decoded
-            .components()
-            .iter()
-            .map(|c| (c.is_signed(), c.bit_depth(), c.samples().to_vec()))
-            .collect::<Vec<_>>()
-    };
-
-    let signed = components(stream);
-    let unsigned = components(unsigned_stream);
+    let signed = decode_components(stream);
+    let unsigned = decode_components(unsigned_stream);
     assert_eq!(signed.len(), unsigned.len(), "{stream}: component count");
 
-    for (i, ((is_signed, bit_depth, signed), (_, _, unsigned))) in
-        signed.iter().zip(&unsigned).enumerate()
-    {
-        assert!(is_signed, "{stream}: component {i} is not signed");
-        let offset = (1_u32 << (bit_depth - 1)) as f32;
+    for (i, (signed, unsigned)) in signed.iter().zip(&unsigned).enumerate() {
+        assert!(signed.is_signed(), "{stream}: component {i} is not signed");
+        let offset = (1_u32 << (signed.bit_depth() - 1)) as f32;
         assert!(
-            signed.iter().zip(unsigned).all(|(s, u)| *s == u - offset),
+            signed
+                .samples()
+                .iter()
+                .zip(unsigned.samples())
+                .all(|(s, u)| *s == u - offset),
             "{stream}: component {i} differs from {unsigned_stream} minus {offset}"
         );
     }
+}
+
+fn check_in_range(stream: &str, expected: Reference) {
+    for (i, component) in decode_components(stream).iter().enumerate() {
+        let half = (1_u32 << (component.bit_depth() - 1)) as f32;
+        let range = if component.is_signed() {
+            -half..=half - 1.0
+        } else {
+            0.0..=2.0 * half - 1.0
+        };
+        assert!(
+            component.samples().iter().all(|s| range.contains(s)),
+            "{stream}: component {i} has samples outside {range:?}"
+        );
+    }
+
+    check(stream, expected);
+}
+
+fn decode_components(stream: &str) -> Vec<ComponentData> {
+    let data = read_stream(stream);
+    let image = Image::new(&data, &DecodeSettings::default())
+        .unwrap_or_else(|e| panic!("{stream}: decoding failed: {e}"));
+    let mut ctx = DecoderContext::default();
+    let decoded = image
+        .decode(&mut ctx)
+        .unwrap_or_else(|e| panic!("{stream}: decoding failed: {e}"));
+    decoded.components().to_vec()
 }
 
 fn check_error(stream: &str, settings: DecodeSettings, message: &str) {

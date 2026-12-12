@@ -309,6 +309,22 @@ fn tile_size_huge() {
 }
 
 #[test]
+fn out_of_range() {
+    check_in_range(
+        "codestream_out_of_range",
+        reference("codestream_out_of_range"),
+    );
+}
+
+#[test]
+fn out_of_range_signed() {
+    check_in_range(
+        "codestream_out_of_range_signed",
+        reference("codestream_out_of_range"),
+    );
+}
+
+#[test]
 fn tile_cod_progression() {
     check("codestream_tile_cod_progression", reference("main_rgb"));
 }

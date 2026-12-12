@@ -57,7 +57,7 @@ pub(crate) fn decode<'a>(
         )?;
     }
 
-    apply_sign_shift(&mut ctx.channel_data, cancel)?;
+    apply_level_shift(&mut ctx.channel_data, cancel)?;
 
     Ok(())
 }
@@ -375,10 +375,10 @@ fn decode_sub_band_bitplanes(
     Ok(())
 }
 
-fn apply_sign_shift(channel_data: &mut [ComponentData], cancel: Cancel<'_>) -> Result<()> {
-    for channel in channel_data.iter_mut().filter(|c| !c.is_signed) {
+fn apply_level_shift(channel_data: &mut [ComponentData], cancel: Cancel<'_>) -> Result<()> {
+    for channel in channel_data.iter_mut() {
         cancel.check()?;
-        channel.add_dc_offset();
+        channel.level_shift_and_clamp();
     }
 
     Ok(())

@@ -72,6 +72,8 @@ The tests replace a suite of files from SerenityOS, OpenJPEG and hayro itself. E
 | `crg` | OpenJPEG (`p0_15.j2k`) |
 | `reserved_marker` | OpenJPEG (`p0_02.j2k`) |
 | `tile_size_huge` | OpenJPEG (`huge-tile-size.jp2`) |
+| `out_of_range` | T.800 G.1.2 |
+| `out_of_range_signed` | T.800 G.1.2 |
 | `tile_cod_progression` | OpenJPEG (`d2_colr.j2c`) |
 | `tile_cod_layers` | OpenJPEG (`f1_mono.j2c`), OpenJPEG (`f2_mono.j2c`) |
 | `tile_cod_fewer_levels` | OpenJPEG (`issue399.j2k`) |
