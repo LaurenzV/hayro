@@ -57,7 +57,7 @@ pub(crate) fn decode<'a>(
         )?;
     }
 
-    apply_sign_shift(&mut ctx.channel_data, &header.component_infos, cancel)?;
+    apply_sign_shift(&mut ctx.channel_data, cancel)?;
 
     Ok(())
 }
@@ -374,29 +374,10 @@ fn decode_sub_band_bitplanes(
     Ok(())
 }
 
-fn apply_sign_shift(
-    channel_data: &mut [ComponentData],
-    component_infos: &[ComponentInfo],
-    cancel: Cancel<'_>,
-) -> Result<()> {
-    use crate::math::{Level, dispatch, f32x8};
-
-    // Annex G.1.2: inverse DC level shift applies to unsigned components only.
-    for (channel, component_info) in channel_data.iter_mut().zip(component_infos.iter()) {
+fn apply_sign_shift(channel_data: &mut [ComponentData], cancel: Cancel<'_>) -> Result<()> {
+    for channel in channel_data.iter_mut().filter(|c| !c.is_signed) {
         cancel.check()?;
-
-        if component_info.size_info.is_signed {
-            continue;
-        }
-
-        let offset = (1_u32 << (component_info.size_info.precision - 1)) as f32;
-        dispatch!(Level::new(), simd => {
-            let offset_v = f32x8::splat(simd, offset);
-            for chunk in channel.container.as_chunks_mut::<8>().0 {
-                let v = f32x8::from_slice(simd, chunk);
-                (v + offset_v).store(chunk);
-            }
-        });
+        channel.add_dc_offset();
     }
 
     Ok(())

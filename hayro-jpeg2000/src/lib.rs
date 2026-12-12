@@ -401,11 +401,9 @@ fn interleave_and_convert(
         255.0 / ((1_u32 << bit_depth) - 1) as f32
     }
 
-    let any_signed = components.iter().any(|c| c.is_signed);
-
     if let Some(bit_depth) = all_same_bit_depth
         && num_components <= 4
-        && !any_signed
+        && !components.iter().any(|c| c.is_signed)
     {
         let scale = to_u8_scale(bit_depth);
         let max_len = max_len.min(buf.len() / num_components);
@@ -426,9 +424,16 @@ fn interleave_and_convert(
             start = end;
         }
     } else {
-        let scales = components
+        let conversions = components
             .iter()
-            .map(|c| to_u8_scale(c.bit_depth))
+            .map(|c| {
+                let offset = if c.is_signed {
+                    (1_u32 << (c.bit_depth - 1)) as f32
+                } else {
+                    0.0
+                };
+                (offset, to_u8_scale(c.bit_depth))
+            })
             .collect::<Vec<_>>();
 
         for sample in 0..max_len {
@@ -436,14 +441,9 @@ fn interleave_and_convert(
                 cancel.check()?;
             }
 
-            for (channel, scale) in components.iter().zip(&scales) {
-                let value = if channel.is_signed {
-                    channel.container[sample]
-                        + (1_u32 << (channel.bit_depth - 1)) as f32
-                } else {
-                    channel.container[sample]
-                };
-                *output_iter.next().unwrap() = math::round_to_u8(value * scale);
+            for (channel, (offset, scale)) in components.iter().zip(&conversions) {
+                *output_iter.next().unwrap() =
+                    math::round_to_u8((channel.container[sample] + offset) * scale);
             }
         }
     }
@@ -533,16 +533,19 @@ fn convert_color_space(image: &mut DecodedImage<'_>, bit_depth: u8) -> Result<()
     {
         match e {
             EnumeratedColorspace::Sycc => {
+                make_unsigned(image.decoded_components);
                 dispatch!(Level::new(), simd => {
                     sycc_to_rgb(simd, image.decoded_components, bit_depth, cancel)
                 })?;
             }
             EnumeratedColorspace::CieLab(cielab) => {
+                make_unsigned(image.decoded_components);
                 dispatch!(Level::new(), simd => {
                     cielab_to_rgb(simd, image.decoded_components, bit_depth, cielab, cancel)
                 })?;
             }
             EnumeratedColorspace::Ycck => {
+                make_unsigned(image.decoded_components);
                 dispatch!(Level::new(), simd => {
                     ycck_to_cmyk(simd, image.decoded_components, bit_depth, cancel)
                 })?;
@@ -552,6 +555,13 @@ fn convert_color_space(image: &mut DecodedImage<'_>, bit_depth: u8) -> Result<()
     }
 
     Ok(())
+}
+
+fn make_unsigned(components: &mut [ComponentData]) {
+    for component in components.iter_mut().filter(|c| c.is_signed) {
+        component.add_dc_offset();
+        component.is_signed = false;
+    }
 }
 
 fn get_color_space(boxes: &ImageBoxes, num_components: usize) -> Result<ColorSpace> {
