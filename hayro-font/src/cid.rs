@@ -236,7 +236,7 @@ impl Type0Font {
     pub(crate) fn glyph_stretch(&self, glyph: GlyphId, code: CharCode) -> f64 {
         if self.fallback
             && let Some(cid) = self.code_to_cid(code)
-            && let Some(actual_width) = self.program.advance_width(glyph)
+            && let Some(actual_width) = self.program.sfnt_advance_width(glyph)
             // Stretching to `DW` gives bad results, so only explicit `W` entries count.
             && let Some(expected_width) = self.widths.get(cid)
         {
