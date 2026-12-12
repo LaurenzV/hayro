@@ -1389,7 +1389,7 @@ raster/pdfjs/bug1529502.png bd2f30ed11318c352dad22545897022d
 raster/pdfjs/bug1539074.png 8f7cfe3d77640f6a78a1801642bc2e84
 raster/pdfjs/bug1539074_1.png be2991ce894b6b014a12e1f90f00cdbe
 raster/pdfjs/bug1627427.png 12090a90216b4fd5ee55ec907bc84092
-raster/pdfjs/bug1650302.png cf2c9505171658e5b1690a9c5e10d709
+raster/pdfjs/bug1650302.png fdda0babbb6cb977277a85ff13318ce1
 raster/pdfjs/bug1652224.png 21e46577b7bf3fb71c4c292356aa7edb
 raster/pdfjs/bug1659412.png 6084ad6fc16cfd7b35a79d4deba78c3f
 raster/pdfjs/bug1671312_ArialNarrow.png bf71a375562a63afe37655a9881ec61f
@@ -1600,6 +1600,7 @@ raster/pdfjs/issue11045.png 71076bc44414d6791486e671945d85f2
 raster/pdfjs/issue11052.png b52e5fd95e67e1dcf1ca7ba10c5c8fd0
 raster/pdfjs/issue11088.png 1606e2d780dea604a830dc4449e4a938
 raster/pdfjs/issue11124.png 579d507011270765bb54c21dc6e27f78
+raster/pdfjs/issue11131_reduced.png 635f6e6b0488ce966e457e3232a84328
 raster/pdfjs/issue11139.png c992d608f39df1cdc2a66587245866d2
 raster/pdfjs/issue11144_reduced.png 0c21ce1ca6f1d1665e07327246c2044d
 raster/pdfjs/issue11150.png e01d6d4e7ec33c1a4c7507073e5386ea
@@ -1923,6 +1924,7 @@ raster/pdfjs/issue2391_2.png 1ca2c4c6890fe03562ea419fdd0f6344
 raster/pdfjs/issue2442.png a0ec2e778abec39202571428eb2b5149
 raster/pdfjs/issue2462.png 0d152a47377931bef70c6b12572110b1
 raster/pdfjs/issue2531.png c07d05ec2af600a270ef29521b4d0b2c
+raster/pdfjs/issue2537.png ab1886c252d8ac5f0aa9290700379880
 raster/pdfjs/issue2618.png 7ab148e5aa1ba6f6755eea21404aae09
 raster/pdfjs/issue2642.png e615fbcf5caddbbc9bd26343aeb2c3b7
 raster/pdfjs/issue269_1.png 15096931a6aeabd8e9612c7dd9a46e40

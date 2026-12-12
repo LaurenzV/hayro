@@ -1328,11 +1328,7 @@
     "ignore": true,
     "command": "broken glyf table, would need fixing in skrifa"
   },
-  {
-    "id": "issue11131_reduced",
-    "ignore": true,
-    "comment": "broken loca table, might need fixing in skrifa?"
-  },
+  "issue11131_reduced",
   {
     "id": "issue11144_reduced"
   },
@@ -1498,11 +1494,7 @@
     "id": "issue11651-eq",
     "comment": "missing text"
   },
-  {
-    "id": "issue2537",
-    "ignore": true,
-    "comment": "broken loca table, needs fixing in skrifa"
-  },
+  "issue2537",
   "issue2840",
   "issue4722",
   "issue5244",

@@ -26,6 +26,7 @@ pub(crate) struct FontProgram(Arc<Inner>);
 
 impl FontProgram {
     pub(crate) fn new(data: FontData, index: u32) -> Option<Self> {
+        let data = repaired_loca(&data, index).unwrap_or(data);
         let mut font = Font::new(data.clone(), index)?;
 
         // Some embedded OpenType fonts lack `maxp`, so skrifa finds no glyphs.
@@ -322,6 +323,90 @@ fn cff_table_font(data: &FontData, index: u32) -> Option<Font> {
         range,
     });
     Font::new(table, 0)
+}
+
+fn repaired_loca(data: &FontData, index: u32) -> Option<FontData> {
+    let font = FontRef::from_index(data.as_ref().as_ref(), index).ok()?;
+    if font.ttc_index().is_some() {
+        return None;
+    }
+
+    let format = font.head().ok()?.index_to_loc_format();
+    let num_glyphs = usize::from(font.maxp().ok()?.num_glyphs());
+    let is_long = match format {
+        0 => false,
+        1 => true,
+        _ => font.table_data(Tag::new(b"loca"))?.len() >= (num_glyphs + 1) * 4,
+    };
+    let loca = font.loca(is_long).ok()?;
+    if format <= 1 && (0..num_glyphs).all(|i| loca.get_raw(i) <= loca.get_raw(i + 1)) {
+        return None;
+    }
+
+    let glyf = font.table_data(Tag::new(b"glyf"))?.as_bytes();
+    let offsets = (0..=num_glyphs)
+        .map(|i| Some(loca.get_raw(i)? as usize))
+        .collect::<Option<Vec<_>>>()?;
+    let mut ends = offsets.clone();
+    ends.push(glyf.len());
+    ends.sort_unstable();
+    ends.dedup();
+
+    let mut new_glyf = Vec::with_capacity(glyf.len());
+    let mut new_loca = Vec::with_capacity((num_glyphs + 1) * 4);
+    for pair in offsets.windows(2) {
+        new_loca.extend_from_slice(&u32::try_from(new_glyf.len()).ok()?.to_be_bytes());
+        let start = pair[0];
+        let end = ends[ends.partition_point(|&o| o <= start)..]
+            .first()
+            .map_or(start, |&end| end.min(glyf.len()));
+        // Glyphs may share data, so the copies need a bound.
+        if pair[1] != start
+            && let Some(data) = glyf.get(start..end)
+            && new_glyf.len() + data.len() <= 2 * glyf.len()
+        {
+            new_glyf.extend_from_slice(data);
+        }
+    }
+    new_loca.extend_from_slice(&u32::try_from(new_glyf.len()).ok()?.to_be_bytes());
+
+    let mut new_head = font.table_data(Tag::new(b"head"))?.as_bytes().to_vec();
+    new_head
+        .get_mut(50..52)?
+        .copy_from_slice(&1_u16.to_be_bytes());
+
+    let tables = font
+        .table_directory()
+        .table_records()
+        .iter()
+        .map(|record| {
+            let tag = record.tag();
+            let table = match &tag.to_be_bytes() {
+                b"head" => &new_head,
+                b"loca" => &new_loca,
+                b"glyf" => new_glyf.as_slice(),
+                _ => font.table_data(tag)?.as_bytes(),
+            };
+            Some((tag, table))
+        })
+        .collect::<Option<Vec<_>>>()?;
+
+    let bytes = font.data().as_bytes();
+    let mut out = bytes.get(..12)?.to_vec();
+    let mut offset = 12 + 16 * tables.len();
+    for (tag, table) in &tables {
+        out.extend_from_slice(&tag.to_be_bytes());
+        out.extend_from_slice(&0_u32.to_be_bytes());
+        out.extend_from_slice(&u32::try_from(offset).ok()?.to_be_bytes());
+        out.extend_from_slice(&u32::try_from(table.len()).ok()?.to_be_bytes());
+        offset += table.len().next_multiple_of(4);
+    }
+    for (_, table) in &tables {
+        out.extend_from_slice(table);
+        out.resize(out.len().next_multiple_of(4), 0);
+    }
+
+    Some(Arc::new(out))
 }
 
 struct TableData {
