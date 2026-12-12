@@ -2,6 +2,7 @@ use crate::object::Dict;
 use crate::object::Stream;
 use crate::object::dict::keys::JBIG2_GLOBALS;
 use crate::object::stream::{FilterResult, ImageColorSpace, ImageData, ImageDecodeParams};
+use crate::sync::Arc;
 use alloc::borrow::Cow;
 use alloc::vec::Vec;
 
@@ -15,11 +16,14 @@ pub(crate) fn decode(
         .and_then(|g| g.decoded_data().ok());
 
     let settings = hayro_jbig2::DecodeSettings::default();
-    let globals = globals
-        .map(|globals| hayro_jbig2::Globals::new(&globals, &settings))
-        .transpose()
-        .ok()?;
-    let page = hayro_jbig2::Page::new_embedded(data, globals.as_ref(), &settings).ok()?;
+    let globals = match globals {
+        Some(bytes) => Some(match params.ctx().xref().data() {
+            Some(data) => data.jbig2_globals(bytes)?,
+            None => Arc::new(hayro_jbig2::Globals::new(&bytes, &settings).ok()?),
+        }),
+        None => None,
+    };
+    let page = hayro_jbig2::Page::new_embedded(data, globals.as_deref(), &settings).ok()?;
     let bitmap = page.decode().ok()?;
 
     // Expand to 8 bpc unless indexed, for easier RGBA8 conversion.
