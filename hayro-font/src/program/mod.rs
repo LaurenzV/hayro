@@ -26,6 +26,10 @@ pub(crate) struct FontProgram(Arc<Inner>);
 
 impl FontProgram {
     pub(crate) fn new(data: FontData, index: u32) -> Option<Self> {
+        Self::with_hash(data, index, None)
+    }
+
+    pub(crate) fn with_hash(data: FontData, index: u32, hash: Option<u128>) -> Option<Self> {
         let mut font = Font::new(data.clone(), index)?;
 
         // Some embedded OpenType fonts lack `maxp`, so skrifa finds no glyphs.
@@ -50,8 +54,9 @@ impl FontProgram {
 
         let scaler = ScalerFont::unhinted(font.clone(), Some(UNITS_PER_EM));
 
+        let hash = hash.unwrap_or_else(|| content_hash(data.as_ref().as_ref(), index));
         Some(Self(Arc::new(Inner {
-            hash: content_hash(data.as_ref().as_ref(), index),
+            hash,
             data,
             font,
             scaler,

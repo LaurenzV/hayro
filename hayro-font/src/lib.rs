@@ -32,7 +32,7 @@ use hayro_syntax::object::dict::keys::*;
 use hayro_syntax::object::{Dict, Stream};
 use kurbo::{BezPath, Vec2};
 use outline::OutlineFont;
-use program::FontProgram;
+use program::{FontProgram, content_hash};
 use rustc_hash::FxHashMap;
 use skrifa::ScalerFont;
 use std::borrow::Cow;
@@ -266,6 +266,7 @@ impl<'a> FontCache<'a> {
         ProgramLoader {
             font_resolver,
             cache: &self.0.programs,
+            embedded: &self.0.embedded,
         }
     }
 }
@@ -557,6 +558,7 @@ impl FontStretch {
 struct FontCacheInner<'a> {
     fonts: RefCell<FxHashMap<u128, Option<Font<'a>>>>,
     programs: ProgramMap,
+    embedded: RefCell<FxHashMap<u128, FontProgram>>,
 }
 
 type ProgramMap = RefCell<FxHashMap<u128, Option<FontProgram>>>;
@@ -570,6 +572,7 @@ pub(crate) struct FontLoader<'l> {
 pub(crate) struct ProgramLoader<'l> {
     font_resolver: &'l FontResolverFn,
     cache: &'l ProgramMap,
+    embedded: &'l RefCell<FxHashMap<u128, FontProgram>>,
 }
 
 impl ProgramLoader<'_> {
@@ -577,7 +580,20 @@ impl ProgramLoader<'_> {
         let key = hash128(&("font program", stream.cache_key()));
 
         self.get_or_insert_with(key, || {
-            FontProgram::new(Arc::new(stream.decoded_data().ok()?.into_owned()), 0)
+            let data = stream.decoded_data().ok()?;
+            let hash = content_hash(&data, 0);
+            if let Some(existing) = self.embedded.borrow().get(&hash)
+                && existing.data().as_ref().as_ref() == data.as_ref()
+            {
+                return Some(existing.clone());
+            }
+
+            let program = FontProgram::with_hash(Arc::new(Box::<[u8]>::from(data)), 0, Some(hash))?;
+            self.embedded
+                .borrow_mut()
+                .entry(hash)
+                .or_insert_with(|| program.clone());
+            Some(program)
         })
     }
 
@@ -787,6 +803,32 @@ mod tests {
             BfString::Char(c) => c.to_string(),
             BfString::String(s) => s,
         })
+    }
+
+    #[test]
+    fn embedded_programs_share_decoded_data() {
+        use super::{FontCache, FontResolverFn};
+        use hayro_syntax::object::{FromBytes, Stream};
+        use std::fmt::Write;
+        use std::sync::Arc;
+
+        let data = include_bytes!("../assets/FoxitSans.pfb").as_slice();
+        let header = format!("<< /Length {} >> stream\n", data.len());
+        let raw = [header.as_bytes(), data, b"\nendstream"].concat();
+        let mut hex = String::from("<< /Filter /ASCIIHexDecode >> stream\n");
+        for byte in data {
+            write!(hex, "{byte:02X}").unwrap();
+        }
+        hex.push_str(">\nendstream");
+
+        let cache = FontCache::new();
+        let resolver: FontResolverFn = Arc::new(|_| None);
+        let loader = cache.program_loader(&resolver);
+        let first = loader.load(&Stream::from_bytes(&raw).unwrap()).unwrap();
+        let second = loader
+            .load(&Stream::from_bytes(hex.as_bytes()).unwrap())
+            .unwrap();
+        assert!(std::ptr::eq(first.data(), second.data()));
     }
 
     #[test]
