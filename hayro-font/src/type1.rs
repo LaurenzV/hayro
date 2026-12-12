@@ -7,9 +7,9 @@ use crate::{
 };
 use crate::{FontLoader, ProgramLoader};
 use hayro_cmap::{BfString, CMap};
-use hayro_syntax::object::Dict;
 use hayro_syntax::object::Stream;
-use hayro_syntax::object::dict::keys::{FONT_DESC, FONT_FILE, FONT_FILE3};
+use hayro_syntax::object::dict::keys::{FONT_DESC, FONT_FILE, FONT_FILE3, WIDTHS};
+use hayro_syntax::object::{Array, Dict};
 use rustc_hash::FxHashMap;
 
 #[derive(Debug)]
@@ -22,7 +22,12 @@ impl Type1Font {
         let fallback = || {
             // TODO: Actually use fallback fonts
             let descriptor = dict.get::<Dict<'_>>(FONT_DESC).unwrap_or_default();
-            let fallback_query = FallbackFontQuery::new(dict, &descriptor);
+            let widths = dict.get::<Array<'_>>(WIDTHS);
+            let fallback_query = FallbackFontQuery::new(
+                dict,
+                &descriptor,
+                widths.iter().flat_map(|w| w.iter::<f32>()),
+            );
             let standard_font = fallback_query.pick_standard_font();
 
             Some(Self(

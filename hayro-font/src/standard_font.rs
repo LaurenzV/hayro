@@ -352,12 +352,12 @@ pub(crate) fn select_standard_font(
         (Some(StandardFontFamily::Helvetica), StandardMatch::Exact)
     } else if lower.contains("arial") {
         (Some(StandardFontFamily::Helvetica), StandardMatch::Family)
-    } else if lower.contains("sans") {
-        (Some(StandardFontFamily::Helvetica), StandardMatch::Generic)
     } else if lower.contains("courier") {
         (Some(StandardFontFamily::Courier), StandardMatch::Exact)
     } else if lower.contains("mono") {
         (Some(StandardFontFamily::Courier), StandardMatch::Generic)
+    } else if lower.contains("sans") {
+        (Some(StandardFontFamily::Helvetica), StandardMatch::Generic)
     } else if lower.contains("times") {
         (Some(StandardFontFamily::Times), StandardMatch::Exact)
     } else if lower.contains("serif") {

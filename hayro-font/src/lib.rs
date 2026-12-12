@@ -437,7 +437,11 @@ pub struct FallbackFontQuery {
 }
 
 impl FallbackFontQuery {
-    pub(crate) fn new(dict: &Dict<'_>, descriptor: &Dict<'_>) -> Self {
+    pub(crate) fn new(
+        dict: &Dict<'_>,
+        descriptor: &Dict<'_>,
+        widths: impl IntoIterator<Item = f32>,
+    ) -> Self {
         let post_script_name = dict
             .get::<Name<'_>>(BASE_FONT)
             .map(|n| strip_subset_prefix(n.as_str()).to_string());
@@ -460,6 +464,7 @@ impl FallbackFontQuery {
                 .map(|n| FontStretch::from_string(n.as_str()))
                 .unwrap_or(FontStretch::Normal),
             font_weight: descriptor.get::<u32>(FONT_WEIGHT).unwrap_or(400),
+            is_fixed_pitch: flags.contains(FontFlags::FIXED_PITCH) && has_uniform_widths(widths),
             is_serif: flags.contains(FontFlags::SERIF),
             is_italic: is_italic || flags.contains(FontFlags::ITALIC),
             is_bold,
@@ -512,6 +517,13 @@ impl Default for FallbackFontQuery {
             character_collection: None,
         }
     }
+}
+
+// Some files set the flag on proportional fonts, which their widths contradict.
+fn has_uniform_widths(widths: impl IntoIterator<Item = f32>) -> bool {
+    let mut widths = widths.into_iter().filter(|w| *w != 0.0);
+    let first = widths.next();
+    widths.all(|w| Some(w) == first)
 }
 
 /// The font stretch.
