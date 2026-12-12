@@ -219,6 +219,38 @@ fn check_output(stream: &str, expected: Reference) {
     expected.compare(stream, &actual);
 }
 
+fn check_signed(stream: &str, unsigned_stream: &str) {
+    let components = |stream: &str| {
+        let data = read_stream(stream);
+        let image = Image::new(&data, &DecodeSettings::default())
+            .unwrap_or_else(|e| panic!("{stream}: decoding failed: {e}"));
+        let mut ctx = DecoderContext::default();
+        let decoded = image
+            .decode(&mut ctx)
+            .unwrap_or_else(|e| panic!("{stream}: decoding failed: {e}"));
+        decoded
+            .components()
+            .iter()
+            .map(|c| (c.is_signed(), c.bit_depth(), c.samples().to_vec()))
+            .collect::<Vec<_>>()
+    };
+
+    let signed = components(stream);
+    let unsigned = components(unsigned_stream);
+    assert_eq!(signed.len(), unsigned.len(), "{stream}: component count");
+
+    for (i, ((is_signed, bit_depth, signed), (_, _, unsigned))) in
+        signed.iter().zip(&unsigned).enumerate()
+    {
+        assert!(is_signed, "{stream}: component {i} is not signed");
+        let offset = (1_u32 << (bit_depth - 1)) as f32;
+        assert!(
+            signed.iter().zip(unsigned).all(|(s, u)| *s == u - offset),
+            "{stream}: component {i} differs from {unsigned_stream} minus {offset}"
+        );
+    }
+}
+
 fn check_error(stream: &str, settings: DecodeSettings, message: &str) {
     match decode(stream, &settings) {
         Ok(_) => panic!("{stream}: decoding succeeded, but should have failed"),

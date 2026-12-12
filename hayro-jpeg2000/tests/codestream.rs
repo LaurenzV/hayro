@@ -105,6 +105,11 @@ fn signed_16() {
 }
 
 #[test]
+fn signed_16_samples() {
+    check_signed("codestream_signed_16", "codestream_precision_16");
+}
+
+#[test]
 fn subsampling_2x1() {
     check(
         "codestream_subsampling_2x1",

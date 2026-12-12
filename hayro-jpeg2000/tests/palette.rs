@@ -37,6 +37,11 @@ fn cdef() {
 }
 
 #[test]
+fn signed_indices() {
+    check("palette_signed_indices", reference("palette_basic"));
+}
+
+#[test]
 fn cmap_outside_jp2h() {
     check("palette_cmap_outside_jp2h", reference("palette_basic"));
 }

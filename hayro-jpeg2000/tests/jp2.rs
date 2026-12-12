@@ -117,3 +117,16 @@ fn colr_first_wins() {
 fn colr_ycck() {
     check("jp2_colr_ycck", reference("jp2_colr_ycck"));
 }
+
+#[test]
+fn colr_sycc_signed_chroma() {
+    check(
+        "jp2_colr_sycc_signed_chroma",
+        reference("jp2_colr_sycc_444"),
+    );
+}
+
+#[test]
+fn colr_ycck_signed_chroma() {
+    check("jp2_colr_ycck_signed_chroma", reference("jp2_colr_ycck"));
+}
