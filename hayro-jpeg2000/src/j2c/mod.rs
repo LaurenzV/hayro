@@ -52,15 +52,22 @@ impl ComponentData {
         self.container.truncated()
     }
 
-    pub(crate) fn add_dc_offset(&mut self) {
+    pub(crate) fn level_shift_and_clamp(&mut self) {
         use crate::math::{Level, dispatch, f32x8};
 
-        let offset = (1_u32 << (self.bit_depth - 1)) as f32;
+        let half = (1_u32 << (self.bit_depth - 1)) as f32;
+        let (offset, min, max) = if self.is_signed {
+            (0.0, -half, half - 1.0)
+        } else {
+            (half, 0.0, 2.0 * half - 1.0)
+        };
         dispatch!(Level::new(), simd => {
             let offset_v = f32x8::splat(simd, offset);
+            let min_v = f32x8::splat(simd, min);
+            let max_v = f32x8::splat(simd, max);
             for chunk in self.container.as_chunks_mut::<8>().0 {
                 let v = f32x8::from_slice(simd, chunk);
-                (v + offset_v).store(chunk);
+                (v + offset_v).max(min_v).min(max_v).store(chunk);
             }
         });
     }

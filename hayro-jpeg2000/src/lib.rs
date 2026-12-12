@@ -559,8 +559,8 @@ fn convert_color_space(image: &mut DecodedImage<'_>, bit_depth: u8) -> Result<()
 
 fn make_unsigned(components: &mut [ComponentData]) {
     for component in components.iter_mut().filter(|c| c.is_signed) {
-        component.add_dc_offset();
         component.is_signed = false;
+        component.level_shift_and_clamp();
     }
 }
 
