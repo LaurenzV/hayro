@@ -39,8 +39,6 @@ The tests replace a suite of files from SerenityOS, OpenJPEG and hayro itself. E
 | `signed_4` | OpenJPEG (`p0_15.j2k`) |
 | `signed_12` | OpenJPEG (`p0_07.j2k`), OpenJPEG (`p0_08.j2k`) |
 | `signed_16` | OpenJPEG (`pacs.ge.j2k`) |
-| `signed_4_samples` | T.800 G.1.2 |
-| `signed_12_samples` | T.800 G.1.2 |
 | `signed_16_samples` | T.800 G.1.2 |
 | `subsampling_2x1` | OpenJPEG (`issue411-ycc422.jp2`), OpenJPEG (`merged.jp2`), OpenJPEG (`file409752.jp2`), OpenJPEG (`issue134.jp2`) |
 | `subsampling_1x2` | OpenJPEG (`p0_06.j2k`) |
@@ -191,7 +189,6 @@ The tests replace a suite of files from SerenityOS, OpenJPEG and hayro itself. E
 | `rct_four_components` | SerenityOS (`kakadu-lossless-rgba-u8-prog1-layers1-res6-mct.jp2`), SerenityOS (`kakadu-lossless-cmyk-u8-prog1-layers1-res6.jp2`) |
 | `rct_five_components` | Custom |
 | `signed_components` | OpenJPEG (`j2k32.j2k`) |
-| `signed_components_samples` | T.800 G.1.2 |
 | `one_component_ignored` | OpenJPEG (`illegalcolortransform.j2k`), OpenJPEG (`123.j2c`) |
 | `raw_ycbcr_guess` | Custom |
 | `ict` | SerenityOS (`kakadu-lossy-rgba-u8-prog0-layers1-res6-mct.jp2`), OpenJPEG (`p0_04.j2k`), OpenJPEG (`X_5_2K_24_235_CBR_STEM24_000.j2k`) |

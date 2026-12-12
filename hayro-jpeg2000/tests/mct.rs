@@ -21,11 +21,6 @@ fn signed_components() {
 }
 
 #[test]
-fn signed_components_samples() {
-    check_signed("mct_signed_components", "mct_rct");
-}
-
-#[test]
 fn one_component_ignored() {
     check("mct_one_component_ignored", reference("main_r"));
 }

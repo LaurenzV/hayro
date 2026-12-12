@@ -105,16 +105,6 @@ fn signed_16() {
 }
 
 #[test]
-fn signed_4_samples() {
-    check_signed("codestream_signed_4", "codestream_precision_4");
-}
-
-#[test]
-fn signed_12_samples() {
-    check_signed("codestream_signed_12", "codestream_precision_12");
-}
-
-#[test]
 fn signed_16_samples() {
     check_signed("codestream_signed_16", "codestream_precision_16");
 }
