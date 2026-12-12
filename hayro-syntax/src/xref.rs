@@ -703,29 +703,30 @@ fn populate_xref_impl_inner<'a>(
     xref_map: &mut XrefMap,
     visited: &mut BTreeSet<usize>,
 ) -> Option<&'a [u8]> {
-    if !visited.insert(pos) {
-        return None;
-    }
-
-    if visited.len() > MAX_XREF_CHAIN_DEPTH {
-        return None;
-    }
-
-    let mut reader = Reader::new(data);
-    reader.jump(pos);
-    // In case the position points to before the object number of a xref stream.
-    reader.skip_white_spaces_and_comments();
-
-    let mut r2 = reader.clone();
+    let mut reader = enter_xref_section(data, pos, visited)?;
     if reader
         .clone()
         .read_without_context::<ObjectIdentifier>()
         .is_some()
     {
-        populate_from_xref_stream(data, &mut r2, xref_map, visited)
+        populate_from_xref_stream(data, &mut reader, xref_map, Some(visited))
     } else {
-        populate_from_xref_table(data, &mut r2, xref_map, visited)
+        populate_from_xref_table(data, &mut reader, xref_map, visited)
     }
+}
+
+fn enter_xref_section<'a>(
+    data: &'a [u8],
+    pos: usize,
+    visited: &mut BTreeSet<usize>,
+) -> Option<Reader<'a>> {
+    if visited.len() >= MAX_XREF_CHAIN_DEPTH {
+        return None;
+    }
+
+    let mut reader = Reader::new_with(data, pos);
+    reader.skip_white_spaces_and_comments();
+    visited.insert(reader.offset()).then_some(reader)
 }
 
 pub(super) struct SubsectionHeader {
@@ -768,7 +769,8 @@ fn populate_from_xref_table<'a>(
 
     // In hybrid files, `XRefStm` entries override `Prev` ones.
     if let Some(xref_stm) = trailer.get::<i32>(XREF_STM) {
-        populate_xref_impl_inner(data, xref_stm as usize, insert_map, visited)?;
+        let mut stm_reader = enter_xref_section(data, xref_stm as usize, visited)?;
+        populate_from_xref_stream(data, &mut stm_reader, insert_map, None)?;
     }
 
     while let Some(header) = reader.read_without_context::<SubsectionHeader>() {
@@ -799,14 +801,16 @@ fn populate_from_xref_stream<'a>(
     data: &'a [u8],
     reader: &mut Reader<'a>,
     insert_map: &mut XrefMap,
-    visited: &mut BTreeSet<usize>,
+    visited: Option<&mut BTreeSet<usize>>,
 ) -> Option<&'a [u8]> {
     let stream = reader
         .read_with_context::<IndirectObject<Stream<'_>>>(&ReaderContext::dummy())?
         .get();
 
-    if let Some(prev) = stream.dict().get::<i32>(PREV) {
-        let _ = populate_xref_impl_inner(data, prev as usize, insert_map, visited)?;
+    if let Some(visited) = visited
+        && let Some(prev) = stream.dict().get::<i32>(PREV)
+    {
+        populate_xref_impl_inner(data, prev as usize, insert_map, visited)?;
     }
 
     let size = stream.dict().get::<u32>(SIZE)?;
@@ -1130,7 +1134,67 @@ mod tests {
 
         let mut xref_map = FxHashMap::default();
         let xref_pos = find_last_xref_pos(pdf.as_ref()).unwrap();
-        let _result = populate_xref_impl(pdf.as_ref(), xref_pos, &mut xref_map);
+        assert!(populate_xref_impl(pdf.as_ref(), xref_pos, &mut xref_map).is_none());
+    }
+
+    #[test]
+    fn hybrid_supplement_must_be_a_stream() {
+        let predecessor = b"xref\n0 0\ntrailer\n<< /Size 1 >>\n";
+        for prev in ["", "/Prev 0"] {
+            let trailer = format!("xref\n0 0\ntrailer\n<< /Size 1 {prev} /XRefStm 0 >>");
+            let data = [predecessor.as_slice(), trailer.as_bytes()].concat();
+            assert!(populate_xref_impl(&data, 0, &mut XrefMap::default()).is_some());
+            assert!(
+                populate_xref_impl(&data, predecessor.len(), &mut XrefMap::default()).is_none()
+            );
+        }
+    }
+
+    #[test]
+    fn hybrid_supplement_rejects_an_offset_alias_of_its_predecessor() {
+        let stream = b"  1 0 obj << /Type /XRef /Size 1 /W [1 1 0] /Length 2 >> stream\n\x01\x05\nendstream endobj\n";
+        let table = b"xref\n0 0\ntrailer\n<< /Size 1 /Prev 0 /XRefStm 2 >>";
+        let data = [stream.as_slice(), table].concat();
+        assert!(populate_xref_impl(&data, 0, &mut XrefMap::default()).is_some());
+        assert!(populate_xref_impl(&data, stream.len(), &mut XrefMap::default()).is_none());
+    }
+
+    #[test]
+    fn hybrid_xref_follows_only_the_table_predecessor() {
+        let mut data = b"xref\n3 1\n0000000008 00000 n \ntrailer\n<< /Size 5 >>\n".to_vec();
+        let predecessor = data.len();
+        data.extend_from_slice(
+            b"xref\n1 1\n0000000010 00000 n \n3 2\n0000000050 00000 n \n0000000060 00000 n \n\
+            trailer\n<< /Size 5 >>\n",
+        );
+        for (stream_prev, standalone_offset) in [(0, 8), (predecessor, 50)] {
+            let stream = data.len();
+            let supplement = format!(
+                "5 0 obj << /Type /XRef /Size 6 /W [1 1 0] /Index [1 2] \
+                /Length 4 /Prev {stream_prev} >> stream\n\x01\x14\x01\x1e\nendstream endobj\n"
+            );
+            data.extend_from_slice(supplement.as_bytes());
+            let table = data.len();
+            let section = format!(
+                "xref\n2 1\n0000000040 00000 n \ntrailer\n\
+                << /Size 6 /Prev {predecessor} /XRefStm {stream} >>\n"
+            );
+            data.extend_from_slice(section.as_bytes());
+
+            let mut map = XrefMap::default();
+            assert!(populate_xref_impl(&data, stream, &mut map).is_some());
+            assert_eq!(
+                map[&ObjectIdentifier::new(3, 0)],
+                EntryType::Normal(standalone_offset)
+            );
+
+            map.clear();
+            assert!(populate_xref_impl(&data, table, &mut map).is_some());
+            assert_eq!(map[&ObjectIdentifier::new(1, 0)], EntryType::Normal(20));
+            assert_eq!(map[&ObjectIdentifier::new(2, 0)], EntryType::Normal(40));
+            assert_eq!(map[&ObjectIdentifier::new(3, 0)], EntryType::Normal(50));
+            assert_eq!(map[&ObjectIdentifier::new(4, 0)], EntryType::Normal(60));
+        }
     }
 
     #[test]
