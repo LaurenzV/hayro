@@ -16,11 +16,6 @@ use alloc::vec::Vec;
 use core::fmt::{Debug, Display, Formatter};
 use smallvec::SmallVec;
 
-struct FiltersAndParams<'a> {
-    filters: SmallVec<[Filter; 2]>,
-    params: SmallVec<[Dict<'a>; 2]>,
-}
-
 /// A stream of arbitrary data.
 #[derive(Clone)]
 pub struct Stream<'a> {
@@ -253,11 +248,20 @@ impl<'a> Readable<'a> for Stream<'a> {
 
     fn read_indirect(r: &mut Reader<'a>, ctx: &ReaderContext<'a>) -> Option<Self> {
         let dict = r.read_with_context::<Dict<'_>>(ctx)?;
-        let offset = r.offset();
-        parse_proper(r, &dict).or_else(|| {
-            r.jump(offset);
-            parse_fallback(r, &dict)
-        })
+        r.skip_white_spaces_and_comments();
+        let start = stream_start(r)?;
+        if let Some(length) = dict.get::<u32>(LENGTH)
+            && let Some(data) = r.read_bytes(length as usize)
+        {
+            r.skip_white_spaces();
+            if r.forward_tag(b"endstream").is_some() {
+                return Some(Stream::new(data, dict));
+            }
+        }
+
+        let (end, marker) = find_endstream(r.data, start)?;
+        r.jump(marker + b"endstream".len());
+        Some(Stream::new(&r.data[start..end], dict))
     }
 }
 
@@ -318,44 +322,93 @@ impl FilterResult<'_> {
     }
 }
 
-fn parse_proper<'a>(r: &mut Reader<'a>, dict: &Dict<'a>) -> Option<Stream<'a>> {
-    let length = dict.get::<u32>(LENGTH)?;
-
-    r.skip_white_spaces_and_comments();
-    r.forward_tag(b"stream")?;
-    skip_blanks_before_eol(r);
-    r.forward_tag(b"\n")
-        .or_else(|| r.forward_tag(b"\r\n"))
-        .or_else(|| r.forward_tag(b"\r"))?;
-    let data = r.read_bytes(length as usize)?;
-    r.skip_white_spaces();
-    r.forward_tag(b"endstream")?;
-
-    Some(Stream::new(data, dict.clone()))
+pub(crate) struct EndstreamCache<'a> {
+    data: &'a [u8],
+    comments_end: usize,
+    start_after_comments: Option<usize>,
+    scanned: usize,
+    markers: Vec<(usize, usize)>,
 }
 
-fn parse_fallback<'a>(r: &mut Reader<'a>, dict: &Dict<'a>) -> Option<Stream<'a>> {
-    r.skip_white_spaces_and_comments();
+impl<'a> EndstreamCache<'a> {
+    pub(crate) fn new(data: &'a [u8]) -> Self {
+        Self {
+            data,
+            comments_end: 0,
+            start_after_comments: None,
+            scanned: 0,
+            markers: Vec::new(),
+        }
+    }
+
+    pub(crate) fn read_stream(
+        &mut self,
+        offset: usize,
+        dict: Dict<'a>,
+    ) -> Option<(Stream<'a>, usize)> {
+        let mut r = Reader::new_with(self.data, offset);
+        r.skip_white_spaces();
+        let start = if r.peek_byte() == Some(b'%') {
+            if r.offset() >= self.comments_end {
+                r.skip_white_spaces_and_comments();
+                self.comments_end = r.offset();
+                self.start_after_comments = stream_start(&mut r);
+            }
+            self.start_after_comments?
+        } else {
+            stream_start(&mut r)?
+        };
+        let (end, marker) = if let Some(length) = dict.get::<u32>(LENGTH)
+            && let Some(end) = start.checked_add(length as usize)
+            && end <= self.data.len()
+            && let Some((trimmed, marker)) = self.find(offset, end)
+            && trimmed <= end
+        {
+            (end, marker)
+        } else {
+            self.find(offset, start)?
+        };
+        let stream = Stream::new(&self.data[start..end.max(start)], dict);
+        Some((stream, marker + b"endstream".len()))
+    }
+
+    fn find(&mut self, min_offset: usize, start: usize) -> Option<(usize, usize)> {
+        self.scanned = self.scanned.max(min_offset);
+        while self
+            .markers
+            .last()
+            .is_none_or(|&(_, marker)| marker < start)
+            && self.scanned < self.data.len()
+        {
+            let Some((end, marker)) = find_endstream(self.data, self.scanned) else {
+                self.scanned = self.data.len();
+                break;
+            };
+            self.markers.push((end, marker));
+            self.scanned = marker + b"endstream".len();
+        }
+
+        let idx = self.markers.partition_point(|&(_, marker)| marker < start);
+        self.markers.get(idx).copied()
+    }
+}
+
+struct FiltersAndParams<'a> {
+    filters: SmallVec<[Filter; 2]>,
+    params: SmallVec<[Dict<'a>; 2]>,
+}
+
+fn stream_start(r: &mut Reader<'_>) -> Option<usize> {
     r.forward_tag(b"stream")?;
     skip_blanks_before_eol(r);
+    r.read_eol()?;
+    Some(r.offset())
+}
 
-    r.forward_tag(b"\n")
-        .or_else(|| r.forward_tag(b"\r\n"))
-        // Technically not allowed, but no reason to not try it.
-        .or_else(|| r.forward_tag(b"\r"))?;
-
-    // TODO: This search can take quadratic time in total when many streams with a wrong length
-    // have no `endstream` after them, or only a distant one.
-    let tail = r.tail()?;
-    let endstream_offset = find_needle(tail, b"endstream")?;
-    let data_end = trim_trailing_ascii_whitespace(&tail[..endstream_offset]);
-    let data = tail.get(..data_end)?;
-
-    r.read_bytes(endstream_offset)?;
-    r.skip_white_spaces();
-    r.forward_tag(b"endstream")?;
-
-    Some(Stream::new(data, dict.clone()))
+fn find_endstream(data: &[u8], start: usize) -> Option<(usize, usize)> {
+    let marker = start + find_needle(&data[start..], b"endstream")?;
+    let end = start + trim_trailing_ascii_whitespace(&data[start..marker]);
+    Some((end, marker))
 }
 
 fn trim_trailing_ascii_whitespace(data: &[u8]) -> usize {
@@ -404,6 +457,52 @@ mod tests {
     use crate::object::Stream;
     use crate::reader::Reader;
     use crate::reader::{ReaderContext, ReaderExt};
+
+    #[test]
+    fn declared_lengths_share_cached_padding() {
+        let data = b"stream\nstream\nabc \t\r\n\x00  endstream";
+        let mut cache = super::EndstreamCache::new(data);
+        for (offset, header, expected) in [
+            (0, b"<< /Length 10 >>".as_slice(), b"stream\nabc".as_slice()),
+            (7, b"<< /Length 5 >>", b"abc \t"),
+        ] {
+            let dict = Reader::new(header).read_without_context().unwrap();
+            let (stream, after) = cache.read_stream(offset, dict).unwrap();
+            assert_eq!(stream.raw_data(), expected);
+            assert_eq!(after, data.len());
+            assert_eq!(cache.markers, [(17, data.len() - b"endstream".len())]);
+        }
+    }
+
+    #[test]
+    fn comment_lookahead_crosses_an_earlier_endstream() {
+        let prefix = b"endstream\n";
+        let header = b"<< >> % ";
+        let inner = b"<< >> stream\n% inner  endstream";
+        let data = [
+            prefix.as_slice(),
+            header.as_slice(),
+            inner.as_slice(),
+            b"\nstream\nouter  endstream",
+        ]
+        .concat();
+        let mut cache = super::EndstreamCache::new(&data);
+        for (offset, expected, end) in [
+            (prefix.len(), b"outer".as_slice(), data.len()),
+            (
+                prefix.len() + header.len(),
+                b"% inner",
+                prefix.len() + header.len() + inner.len(),
+            ),
+        ] {
+            let mut reader = Reader::new_with(&data, offset);
+            let dict = reader.read_without_context().unwrap();
+            let (stream, after) = cache.read_stream(reader.offset(), dict).unwrap();
+            assert_eq!(stream.raw_data(), expected);
+            assert_eq!(after, end);
+        }
+        assert_eq!(cache.markers.len(), 2);
+    }
 
     #[test]
     fn display() {

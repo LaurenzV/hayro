@@ -12,6 +12,7 @@ use crate::object::dict::keys::{
 };
 use crate::object::dict::probe_dict;
 use crate::object::indirect::IndirectObject;
+use crate::object::stream::EndstreamCache;
 use crate::object::{Array, MaybeRef};
 use crate::object::{DateTime, Dict};
 use crate::object::{Object, ObjectLike};
@@ -79,12 +80,11 @@ fn fallback_xref_map_inner<'a>(
 
     let mut r = Reader::new(data.as_ref());
 
+    let mut endstreams = EndstreamCache::new(r.data);
     let mut last_obj_num = None;
 
     loop {
         let cur_pos = r.offset();
-
-        let mut old_r = r.clone();
 
         if r.peek_byte().is_some_and(|b: u8| b.is_ascii_digit()) {
             if let Some(obj_id) = r.read::<ObjectIdentifier>(&dummy_ctx) {
@@ -120,21 +120,17 @@ fn fallback_xref_map_inner<'a>(
                         }
 
                         if dict.get::<Name<'_>>(TYPE).as_deref() == Some(b"ObjStm")
-                            && {
-                                let mut after_dict = r.clone();
-                                after_dict.skip_white_spaces_and_comments();
-                                after_dict.forward_tag(b"stream").is_some()
-                            }
-                            && let Some(stream) = old_r.read_indirect::<Stream<'_>>(&dummy_ctx)
                             && let Some(last_obj_num) = last_obj_num
-                            && let Some(obj_stream) = ObjectStream::new(&stream)
+                            && let Some((stream, _)) = endstreams.read_stream(r.offset(), dict)
+                            && let Ok(decoded) = stream.decoded_data()
+                            && let Some(members) = ObjectStream::read_members(&stream, &decoded)
                         {
-                            for (idx, (obj_num, range)) in obj_stream.members.iter().enumerate() {
+                            for (idx, (obj_num, range)) in members.into_iter().enumerate() {
                                 if range.is_none() {
                                     continue;
                                 }
 
-                                let id = ObjectIdentifier::new(*obj_num, 0);
+                                let id = ObjectIdentifier::new(obj_num, 0);
                                 if xref_map
                                     .get(&id)
                                     .is_none_or(|e| !matches!(e, &EntryType::Normal(_)))
@@ -1087,6 +1083,76 @@ mod tests {
             .read_indirect::<Stream<'_>>(&ReaderContext::dummy())
             .unwrap();
         ObjectStream::new(&stream).unwrap()
+    }
+
+    fn rebuild(objects: &[u8]) -> crate::Pdf {
+        let header = b"%PDF-1.5\n1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n\
+            2 0 obj << /Type /Pages /Kids [] /Count 0 >> endobj\n";
+        crate::Pdf::new([header.as_slice(), objects].concat()).unwrap()
+    }
+
+    #[test]
+    fn rebuild_recovers_object_streams_with_wrong_lengths() {
+        let pdf = rebuild(
+            b"3 0 obj << /Type /ObjStm /N 1 /First 4 /Length 1 >> stream\n5 0 42\nendstream endobj\n\
+            4 0 obj << /Type /ObjStm /N 1 /First 4 /Length 2 /Filter /ASCIIHexDecode >> \
+            stream\n362030203433>\nendstream endobj",
+        );
+        assert_eq!(pdf.xref().get::<u32>(ObjectIdentifier::new(5, 0)), Some(42));
+        assert_eq!(pdf.xref().get::<u32>(ObjectIdentifier::new(6, 0)), Some(43));
+    }
+
+    #[test]
+    fn rebuild_recovers_object_streams_sharing_an_endstream() {
+        let pdf = rebuild(
+            b"3 0 obj << /Type /ObjStm /N 1 /First 4 /Length 1 >> stream\n5 0 42\n\
+            4 0 obj << /Type /ObjStm /N 1 /First 4 /Length 1 >> stream\n6 0 43\nendstream endobj",
+        );
+        assert_eq!(pdf.xref().get::<u32>(ObjectIdentifier::new(5, 0)), Some(42));
+        assert_eq!(pdf.xref().get::<u32>(ObjectIdentifier::new(6, 0)), Some(43));
+    }
+
+    #[test]
+    fn rebuild_recovers_object_streams_across_overlapping_comments() {
+        let n = 16_384;
+        let probes = "<< /Type /ObjStm >> % ".repeat(n);
+        let padding = " \t".repeat(n / 2);
+        let objects = format!(
+            "3 0 obj << /Type /ObjStm /N 1 /First 4 >> % {probes}\r\nstream{padding}\n5 0 42\nendstream endobj\n\
+            {probes}\nstream{padding}invalid\n\
+            {probes}4 0 obj << /Type /ObjStm /N 1 /First 4 >> stream\n6 0 43\nendstream endobj"
+        );
+        let pdf = rebuild(objects.as_bytes());
+        assert_eq!(pdf.xref().get::<u32>(ObjectIdentifier::new(5, 0)), Some(42));
+        assert_eq!(pdf.xref().get::<u32>(ObjectIdentifier::new(6, 0)), Some(43));
+    }
+
+    #[test]
+    fn rebuild_scans_objects_within_an_overstated_stream_length() {
+        let body = "5 0 42\nendstream endobj\n7 0 obj 44 endobj\n\
+            4 0 obj << /Type /ObjStm /N 1 /First 4 /Length 6 >> stream\n6 0 43";
+        let objects = format!(
+            "3 0 obj << /Type /ObjStm /N 1 /First 4 /Length {} >> stream\n{body}\nendstream endobj",
+            body.len()
+        );
+        let pdf = rebuild(objects.as_bytes());
+        assert_eq!(pdf.xref().get::<u32>(ObjectIdentifier::new(7, 0)), Some(44));
+        assert_eq!(pdf.xref().get::<u32>(ObjectIdentifier::new(6, 0)), Some(43));
+    }
+
+    #[test]
+    fn missing_object_stream_header_allows_xref_repair() {
+        let catalog = b"1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n";
+        let stream = b"3 0 obj << /Type /ObjStm /Length 0 >> stream\n\nendstream endobj\n";
+        let data = [catalog.as_slice(), stream, b"4 0 obj 42 endobj"].concat();
+        let id = |n| ObjectIdentifier::new(n, 0);
+        let map = XrefMap::from_iter([
+            (id(1), EntryType::Normal(0)),
+            (id(3), EntryType::Normal(catalog.len())),
+            (id(4), EntryType::ObjStream(3, 0)),
+        ]);
+        let xref = XRef::new(data.into(), map, XRefInput::RootRef(id(1)), false, b"").unwrap();
+        assert_eq!(xref.get::<u32>(id(4)), Some(42));
     }
 
     #[test]
