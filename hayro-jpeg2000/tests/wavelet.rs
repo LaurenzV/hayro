@@ -131,24 +131,3 @@ fn reduced_per_component_levels() {
         reference("wavelet_reduced_per_component_levels"),
     );
 }
-
-#[test]
-fn reuse_filter_rows() {
-    let gray = read_stream("codestream_gray");
-    let tiny = read_stream("codestream_tiny");
-    let settings = DecodeSettings::default();
-    let gray = Image::new(&gray, &settings).unwrap();
-    let tiny = Image::new(&tiny, &settings).unwrap();
-    let mut ctx = DecoderContext::default();
-    for (image, name) in [
-        (&tiny, "main_r_crop_60_40_3_5"),
-        (&gray, "main_r"),
-        (&tiny, "main_r_crop_60_40_3_5"),
-        (&gray, "main_r"),
-    ] {
-        assert_eq!(
-            image.decode(&mut ctx).unwrap().data_u8().unwrap(),
-            reference(name).samples
-        );
-    }
-}

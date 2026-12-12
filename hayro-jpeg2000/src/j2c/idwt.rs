@@ -71,9 +71,9 @@ pub(crate) fn apply(
     let last = decompositions.last().unwrap();
     let (s_min, s_max) = estimate_buffer_size(last);
     let row_buffer = &mut tile_ctx.idwt_row_buffer;
-    if s_min > 0 {
-        let len = row_buffer.len().max(last.rect.width() as usize + 4);
-        cancel.resize(row_buffer, len)?;
+    let row_len = last.rect.width() as usize + 4;
+    if row_buffer.len() < row_len {
+        cancel.resize(row_buffer, row_len)?;
     }
 
     if output.coefficients.len() < s_min {
