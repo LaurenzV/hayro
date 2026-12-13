@@ -1305,6 +1305,14 @@
     "file": "pdfs/custom/flate_predictor_invalid.pdf"
   },
   {
+    "id": "inline_image_end_before_ei_in_comment",
+    "file": "pdfs/custom/inline_image_end_before_ei_in_comment.pdf"
+  },
+  {
+    "id": "inline_image_followed_by_comment",
+    "file": "pdfs/custom/inline_image_followed_by_comment.pdf"
+  },
+  {
     "id": "predictor_last_row_cut_short",
     "file": "pdfs/custom/predictor_last_row_cut_short.pdf"
   },

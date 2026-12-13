@@ -82,6 +82,7 @@ pub struct UntypedIter<'a> {
     reader: Reader<'a>,
     stack: Stack<'a>,
     operator: Option<Operator<'a>>,
+    inline_images: InlineImageState,
 }
 
 impl<'a> UntypedIter<'a> {
@@ -91,6 +92,7 @@ impl<'a> UntypedIter<'a> {
             reader: Reader::new(data),
             stack: Stack::new(),
             operator: None,
+            inline_images: InlineImageState::default(),
         }
     }
 
@@ -100,6 +102,7 @@ impl<'a> UntypedIter<'a> {
             reader: Reader::new(&[]),
             stack: Stack::new(),
             operator: None,
+            inline_images: InlineImageState::default(),
         }
     }
 
@@ -108,7 +111,8 @@ impl<'a> UntypedIter<'a> {
     pub fn next(&mut self) -> Option<Instruction<'_, 'a>> {
         self.stack.clear();
 
-        let operator = read_instruction(&mut self.reader, &mut self.stack)?;
+        let operator =
+            read_instruction(&mut self.reader, &mut self.stack, &mut self.inline_images)?;
         self.operator = Some(operator);
         Some(Instruction {
             operands: &self.stack,
@@ -117,7 +121,11 @@ impl<'a> UntypedIter<'a> {
     }
 }
 
-fn read_instruction<'a>(r: &mut Reader<'a>, stack: &mut Stack<'a>) -> Option<Operator<'a>> {
+fn read_instruction<'a>(
+    r: &mut Reader<'a>,
+    stack: &mut Stack<'a>,
+    inline_images: &mut InlineImageState,
+) -> Option<Operator<'a>> {
     // Keeps the read position in a register; must be written back before calling out.
     let mut cur = r.clone();
 
@@ -162,7 +170,7 @@ fn read_instruction<'a>(r: &mut Reader<'a>, stack: &mut Stack<'a>) -> Option<Ope
                 };
 
                 if operator.as_ref() == b"BI" {
-                    read_inline_image(r, stack)?;
+                    read_inline_image(r, stack, inline_images)?;
                 }
 
                 return Some(operator);
@@ -183,159 +191,170 @@ fn read_operand<'a>(r: &mut Reader<'a>, stack: &mut Stack<'a>) -> Option<()> {
     }
 }
 
-fn read_inline_image<'a>(r: &mut Reader<'a>, stack: &mut Stack<'a>) -> Option<()> {
-    let inline_dict = r.read_without_context::<InlineImageDict<'_>>()?;
-    let dict = inline_dict.get_dict().clone();
+fn read_inline_image<'a>(
+    r: &mut Reader<'a>,
+    stack: &mut Stack<'a>,
+    state: &mut InlineImageState,
+) -> Option<()> {
+    let dict = r
+        .read_without_context::<InlineImageDict<'_>>()?
+        .get_dict()
+        .clone();
 
-    r.read_white_space()?;
+    // One whitespace after "ID", which ASCIIHexDecode and ASCII85Decode don't need.
+    let _ = r.read_white_space();
 
-    let stream_data = r.tail()?;
-    let start_offset = r.offset();
+    let data = r.tail()?;
+    let Some(end) = image_end(data, state) else {
+        r.jump_to_end();
+        return None;
+    };
 
-    'outer: while let Some(pos) = find_needle(r.tail()?, b"EI") {
-        r.read_bytes(pos)?;
+    stack.push(Object::Stream(Stream::new(&data[..end], dict)))?;
+    r.read_bytes(end + 2)?;
+    r.skip_white_spaces();
 
-        if r.peek_bytes(2) == Some(b"EI") {
-            if r.peek_bytes(3)
-                .is_some_and(|b| !is_white_space_character(b[2]))
-            {
-                r.read_bytes(3)?;
+    Some(())
+}
 
-                continue;
-            }
+#[derive(Debug, Clone, Default)]
+struct InlineImageState {
+    // No later `EI` is followed by content.
+    no_end_ahead: bool,
+}
 
-            let end_offset = r.offset() - start_offset;
-            let image_data = &stream_data[..end_offset];
+fn image_end(data: &[u8], state: &mut InlineImageState) -> Option<usize> {
+    let mut first = None;
+    let mut first_after_white_space = None;
+    let mut pos = 0;
 
-            let stream = Stream::new(image_data, dict.clone());
+    while let Some(found) = find_needle(&data[pos..], b"EI") {
+        let ei = pos + found;
+        pos = ei + 2;
 
-            // `EI` can appear inside the image data, so check that content follows.
-            let tail = &r.tail()?[2..];
-            let mut find_reader = Reader::new(tail);
-            let mut binary = BinaryTracker::default();
-            let mut is_content = None;
-            let mut next_bi = find_needle(tail, b"BI");
+        if !is_image_end(data, ei) {
+            continue;
+        }
 
-            while !find_reader.at_end() {
-                let offset = find_reader.offset();
+        first.get_or_insert(ei);
 
-                if next_bi.is_some_and(|bi| bi < offset) {
-                    next_bi = find_needle(&tail[offset..], b"BI").map(|bi| offset + bi);
+        if ei > 0 && is_white_space_character(data[ei - 1]) {
+            first_after_white_space.get_or_insert(ei);
+        }
+
+        if state.no_end_ahead {
+            break;
+        }
+
+        if follows_content(&data[ei + 2..]) {
+            return Some(ei);
+        }
+    }
+
+    state.no_end_ahead = true;
+
+    first_after_white_space.or(first)
+}
+
+fn is_image_end(data: &[u8], pos: usize) -> bool {
+    data.get(pos..pos + 2) == Some(b"EI")
+        && data
+            .get(pos + 2)
+            .is_none_or(|b| is_white_space_character(*b))
+}
+
+fn follows_content(data: &[u8]) -> bool {
+    const WINDOW: usize = 256;
+
+    let truncated = data.len() > WINDOW;
+    let data = &data[..data.len().min(WINDOW)];
+    let mut i = 0;
+
+    while i < data.len() {
+        let b = data[i];
+
+        match b {
+            _ if is_white_space_character(b) => i += 1,
+            b'%' => {
+                while i < data.len() && !matches!(data[i], b'\n' | b'\r') {
+                    i += 1;
                 }
+            }
+            b'(' => {
+                let mut depth = 0_usize;
 
-                let next_ei = find_needle(&tail[offset..], b"EI").map(|ei| offset + ei);
-
-                let (next_pos, is_ei) = match (next_ei, next_bi) {
-                    (Some(ei), Some(bi)) if ei <= bi => (ei, true),
-                    (Some(_), Some(bi)) => (bi, false),
-                    (Some(ei), None) => (ei, true),
-                    (None, Some(bi)) => (bi, false),
-                    (None, None) => break,
-                };
-
-                find_reader.read_bytes(next_pos - offset)?;
-
-                if is_ei {
-                    if binary.found_before(tail, next_pos) {
-                        r.read_bytes(2)?;
-                        continue 'outer;
+                while i < data.len() {
+                    match data[i] {
+                        b'\\' => i += 1,
+                        b'(' => depth += 1,
+                        b')' => depth -= 1,
+                        _ => {}
                     }
 
-                    if !*is_content.get_or_insert_with(|| starts_with_content(tail)) {
-                        r.read_bytes(2)?;
-                        continue 'outer;
-                    }
-                } else {
-                    let mut cloned = find_reader.clone();
-                    cloned.read_bytes(2)?;
-                    if cloned
-                        .read_without_context::<InlineImageDict<'_>>()
-                        .is_some()
-                    {
+                    i += 1;
+
+                    if depth == 0 {
                         break;
                     }
                 }
-
-                find_reader.read_byte()?;
             }
+            b'<' if data.get(i + 1) == Some(&b'<') => i += 2,
+            b'>' if data.get(i + 1) == Some(&b'>') => i += 2,
+            b'<' => {
+                i += 1;
 
-            stack.push(Object::Stream(stream))?;
+                while i < data.len() && data[i] != b'>' {
+                    if !data[i].is_ascii_hexdigit() && !is_white_space_character(data[i]) {
+                        return false;
+                    }
 
-            r.read_bytes(2)?;
-            r.skip_white_spaces();
-
-            return Some(());
-        }
-    }
-
-    r.jump_to_end();
-    None
-}
-
-fn starts_with_content(data: &[u8]) -> bool {
-    let mut iter = TypedIter::new(data);
-    let mut counter = 0;
-
-    while let Some(op) = iter.next() {
-        // 20 valid operators in a row are very unlikely in image data.
-        if counter >= 20 {
-            return true;
-        }
-
-        if matches!(
-            op,
-            TypedInstruction::NextLineAndShowText(_)
-                | TypedInstruction::ShowText(_)
-                | TypedInstruction::ShowTexts(_)
-                | TypedInstruction::ShowTextWithParameters(_)
-        ) {
-            return true;
-        }
-
-        counter += 1;
-    }
-
-    false
-}
-
-// Non-ASCII bytes outside strings mean we're still in image data.
-#[derive(Default)]
-struct BinaryTracker {
-    pos: usize,
-    string_depth: usize,
-    escaped: bool,
-    found: bool,
-}
-
-impl BinaryTracker {
-    fn found_before(&mut self, data: &[u8], end: usize) -> bool {
-        if self.found || end <= self.pos {
-            return self.found;
-        }
-
-        for (i, &b) in data[self.pos..end].iter().enumerate() {
-            if self.string_depth > 0 {
-                if self.escaped {
-                    self.escaped = false;
-                } else if b == b'\\' {
-                    self.escaped = true;
-                } else if b == b'(' {
-                    self.string_depth += 1;
-                } else if b == b')' {
-                    self.string_depth -= 1;
+                    i += 1;
                 }
-            } else if !b.is_ascii() {
-                self.found = true;
-                self.pos += i;
-                return true;
-            } else if b == b'(' {
-                self.string_depth = 1;
+
+                i += 1;
+            }
+            b'[' | b']' => i += 1,
+            b'/' => {
+                i += 1;
+
+                while i < data.len() && is_regular_character(data[i]) {
+                    i += 1;
+                }
+            }
+            b')' | b'>' | b'{' | b'}' => return false,
+            _ if !b.is_ascii() => return false,
+            _ => {
+                let start = i;
+
+                while i < data.len() && is_regular_character(data[i]) {
+                    i += 1;
+                }
+
+                let token = &data[start..i];
+                let is_number = token
+                    .iter()
+                    .all(|c| matches!(c, b'0'..=b'9' | b'.' | b'+' | b'-'));
+                let is_operator = token.len() <= 3
+                    && token
+                        .iter()
+                        .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'*' | b'\'' | b'"'));
+
+                if truncated && i == data.len() && (is_number || is_operator || token.len() < 5) {
+                    break;
+                }
+
+                match token {
+                    b"BI" => return true,
+                    b"ID" | b"EI" => return false,
+                    b"true" | b"false" | b"null" => {}
+                    _ if is_number || is_operator => {}
+                    _ => return false,
+                }
             }
         }
-
-        self.pos = end;
-        false
     }
+
+    true
 }
 
 /// A typed iterator over the instructions of a content stream.

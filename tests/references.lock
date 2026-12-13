@@ -300,6 +300,8 @@ raster/custom/image_rgba16.png 72c8b834253f06f0aa399474901be9df
 raster/custom/image_rgba8.png 72c8b834253f06f0aa399474901be9df
 raster/custom/image_rgba8_icc.png 72c8b834253f06f0aa399474901be9df
 raster/custom/image_smask_downscale.png 93ae2211e03cb8d2ef1fb848db2db841
+raster/custom/inline_image_end_before_ei_in_comment.png f844bdd436b0ae7fd0a1e19063ffac23
+raster/custom/inline_image_followed_by_comment.png 288b40e768974d6ad2ee4158c336345a
 raster/custom/integration_coat_of_arms.png 25363ca1a40af3ad66edf8bf46e1a7a9
 raster/custom/integration_diagram.png dc73e3647be31e7d4e06e2557b397ad1
 raster/custom/integration_matplotlib.png 363af90fabc30085822be4d9340f5ff1
@@ -866,7 +868,7 @@ raster/pdfbox/3693_p0.png d3a0c6c11c2f0f12cbaf0ad7718a8092
 raster/pdfbox/3693_p1.png fd39bfa2a8cc602d296bc23d65f25730
 raster/pdfbox/3693_p2.png a7aacc42d5d34ef1c072b0d99646f8d4
 raster/pdfbox/3693_p3.png b6d14f2d41e672438fbf6d62f1a89698
-raster/pdfbox/3694.png b6e26bb1606d180790f3cea0dfe5059b
+raster/pdfbox/3694.png 6fbc2a1e28d139c86918de683caf501b
 raster/pdfbox/3702.png a4f7583f0b0a91e88f89a33fb52216a9
 raster/pdfbox/3703.png 3f9be5b897b60a79180facd74a9996cb
 raster/pdfbox/3717.png 6025cda26adb9b50e369e06da4d5f297
