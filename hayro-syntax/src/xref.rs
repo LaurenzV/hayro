@@ -56,6 +56,11 @@ impl XRef {
         self.trailer_data().root_ref
     }
 
+    /// Return the object ID of the document information dictionary, if any.
+    pub fn info_id(&self) -> Option<ObjectIdentifier> {
+        self.trailer_data().info_ref
+    }
+
     /// Whether the PDF has optional content groups.
     pub fn has_optional_content_groups(&self) -> bool {
         match &self.0 {
@@ -307,6 +312,7 @@ impl XRef {
                 let td = TrailerData {
                     pages_ref: pages_ref.into(),
                     root_ref: root_ref.into(),
+                    info_ref: trailer_dict.get_ref(INFO).map(Into::into),
                     version,
                 };
 
@@ -319,6 +325,7 @@ impl XRef {
                 let td = TrailerData {
                     pages_ref: pages_ref.into(),
                     root_ref,
+                    info_ref: None,
                     version: None,
                 };
 
@@ -409,6 +416,7 @@ pub(crate) enum XRefError {
 pub(crate) struct TrailerData {
     pub(crate) pages_ref: ObjectIdentifier,
     pub(crate) root_ref: ObjectIdentifier,
+    pub(crate) info_ref: Option<ObjectIdentifier>,
     pub(crate) version: Option<PdfVersion>,
 }
 
@@ -417,6 +425,7 @@ impl TrailerData {
         Self {
             pages_ref: ObjectIdentifier::new(0, 0),
             root_ref: ObjectIdentifier::new(0, 0),
+            info_ref: None,
             version: None,
         }
     }

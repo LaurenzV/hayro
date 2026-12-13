@@ -132,6 +132,13 @@ fn metadata_in_object_stream() {
     };
 
     assert_eq!(pdf.metadata(), &expected);
+
+    let info_id = pdf.xref().info_id().unwrap();
+    let info = pdf.xref().get::<Dict<'_>>(info_id).unwrap();
+    let title = info
+        .get::<hayro_syntax::object::String<'_>>(b"Title")
+        .unwrap();
+    assert_eq!(title.as_bytes(), b"Encrypted Metadata");
 }
 
 fn concurrent_object_stream_resolution() {
