@@ -8,7 +8,8 @@ use hayro::hayro_interpret::{
     ClipPath, Context, Device, DrawMode, DrawProps, Image, ImageDrawProps, InterpreterCache,
     TransparencyGroup, interpret_page,
 };
-use hayro_syntax::object::{Dict, Object};
+use hayro_syntax::object::dict::keys::BASE_FONT;
+use hayro_syntax::object::{Dict, Name, Object};
 use std::fmt::Write;
 
 pub(crate) fn tests() -> Vec<Test> {
@@ -33,7 +34,10 @@ pub(crate) fn tests() -> Vec<Test> {
                 assert_eq!(page_text(&format!("pdfs/text/{name}.pdf")), expected);
             })
         })
-        .chain([Test::unit("text::symbolic_truetype", symbolic_truetype)])
+        .chain([
+            Test::unit("text::symbolic_truetype", symbolic_truetype),
+            Test::unit("text::font_dict", font_dict),
+        ])
         .collect()
 }
 
@@ -45,7 +49,16 @@ fn symbolic_truetype() {
     );
 }
 
+fn font_dict() {
+    let collector = collect("pdfs/text/embedded_cid_font_ucs2.pdf");
+    assert_eq!(collector.1, ["TestKorea1", "TestJapan1"]);
+}
+
 fn page_text(path: &str) -> String {
+    collect(path).0
+}
+
+fn collect(path: &str) -> TextCollector {
     let pdf = load_pdf(path);
     let cache = InterpreterCache::new();
     let mut context = Context::new(
@@ -58,17 +71,23 @@ fn page_text(path: &str) -> String {
     let mut collector = TextCollector::default();
     interpret_page(&pdf.pages()[0], &mut context, &mut collector);
 
-    collector.0
+    collector
 }
 
 #[derive(Default)]
-struct TextCollector(String);
+struct TextCollector(String, Vec<String>);
 
 impl<'a> Device<'a> for TextCollector {
     fn draw_path(&mut self, _: &BezPath, _: DrawProps<'a>, _: &DrawMode) {}
     fn push_clip_path(&mut self, _: &ClipPath) {}
     fn push_transparency_group(&mut self, _: TransparencyGroup<'a>) {}
     fn draw_glyph_run(&mut self, glyph_run: &GlyphRun<'_, 'a>, _: DrawProps<'a>, _: &DrawMode) {
+        if let Some(name) = glyph_run
+            .font_dict()
+            .and_then(|d| d.get::<Name<'_>>(BASE_FONT))
+        {
+            self.1.push(name.as_str().to_string());
+        }
         for glyph in glyph_run.glyphs() {
             match glyph.as_unicode() {
                 Some(BfString::Char(c)) => self.0.push(c),

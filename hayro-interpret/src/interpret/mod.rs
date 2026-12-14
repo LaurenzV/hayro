@@ -225,17 +225,19 @@ pub fn interpret<'a>(
                 context.text_state_mut().text_matrix = m;
             }
             TypedInstruction::TextFont(t) => {
-                let font = if let Some(font_dict) = font_dict_cache.get(t.0).cloned() {
-                    context.resolve_font(&font_dict)
-                } else if let Some(font_dict) = resources.get_font(t.0) {
+                let font_dict = font_dict_cache.get(t.0).cloned().or_else(|| {
+                    let font_dict = resources.get_font(t.0)?;
                     font_dict_cache.insert(t.0.clone(), font_dict.clone());
-                    context.resolve_font(&font_dict)
-                } else {
-                    context.fallback_font()
+                    Some(font_dict)
+                });
+                let font = match &font_dict {
+                    Some(font_dict) => context.resolve_font(font_dict),
+                    None => context.fallback_font(),
                 };
 
                 context.text_state_mut().font_size = t.1.as_f32();
                 context.text_state_mut().font = font;
+                context.text_state_mut().font_dict = font_dict;
             }
             TypedInstruction::CharacterSpacing(c) => {
                 context.text_state_mut().char_space = c.0.as_f32();
