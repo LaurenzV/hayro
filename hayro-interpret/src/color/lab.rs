@@ -18,21 +18,15 @@ impl Lab {
             .get::<[f32; 4]>(RANGE)
             .unwrap_or([-100.0, 100.0, -100.0, 100.0]);
 
-        if white_point[0] <= 0.0
-            || white_point[1] != 1.0
-            || white_point[2] <= 0.0
-            || !(range[0] <= range[1] && range[2] <= range[3])
-        {
+        if white_point.iter().any(|n| *n <= 0.0) {
             return None;
         }
-        let source = Xyz::new(white_point[0], white_point[1], white_point[2]);
-        let mut to_d65 = adaption_matrix(source, Chromaticity::D65.to_xyz());
-        // Lab produces source-relative XYZ, so scale each column before adapting to D65.
-        for row in &mut to_d65.v {
-            for (coefficient, reference) in row.iter_mut().zip(white_point) {
-                *coefficient *= reference;
-            }
-        }
+        let [xw, yw, zw] = white_point;
+        let scale = Matrix3f {
+            v: [[xw, 0.0, 0.0], [0.0, yw, 0.0], [0.0, 0.0, zw]],
+        };
+        let to_d65 =
+            adaption_matrix(Xyz::new(xw, yw, zw), Chromaticity::D65.to_xyz()).mat_mul(scale);
         to_d65
             .v
             .iter()
@@ -43,8 +37,8 @@ impl Lab {
 
     fn convert_pixel(&self, [l, a, b]: [u8; 3]) -> [u8; 3] {
         let l = f32::from(l) * (100.0 / 255.0);
-        let a = (f32::from(a) - 128.0).clamp(self.range[0], self.range[1]);
-        let b = (f32::from(b) - 128.0).clamp(self.range[2], self.range[3]);
+        let a = (f32::from(a) - 128.0).max(self.range[0]).min(self.range[1]);
+        let b = (f32::from(b) - 128.0).max(self.range[2]).min(self.range[3]);
         let y = (l + 16.0) / 116.0;
         let relative = [y + a / 500.0, y, y - b / 200.0].map(|t| {
             if t > 6.0 / 29.0 {
