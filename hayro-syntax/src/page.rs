@@ -140,10 +140,7 @@ fn resolve_pages<'a>(
                     .xref()
                     .get_with::<Dict<'a>>(id.into(), reader_ctx)
             }
-            MaybeRef::NotRef(object) => object.into_dict().filter(|dict| {
-                dict.get_ref(KIDS)
-                    .is_none_or(|kids| visited.insert(kids.into()))
-            }),
+            MaybeRef::NotRef(object) => object.into_dict(),
         };
 
         let Some(dict) = dict else {
@@ -152,7 +149,12 @@ fn resolve_pages<'a>(
 
         match dict.get::<Name<'_>>(TYPE).as_deref() {
             Some(PAGES) => {
-                if let Some(child) = PageTreeFrame::new(&dict, frame.ctx.clone()) {
+                // Different nodes can share the same kids.
+                if dict
+                    .get_ref(KIDS)
+                    .is_none_or(|kids| visited.insert(kids.into()))
+                    && let Some(child) = PageTreeFrame::new(&dict, frame.ctx.clone())
+                {
                     stack.push(child);
                 }
             }
@@ -187,14 +189,20 @@ struct PageTreeNode<'a> {
 pub(crate) fn find(xref: &XRef, mut index: usize) -> Option<Result<Option<Page<'_>>, usize>> {
     let reader_ctx = ReaderContext::new(xref, false);
     let root = xref.get::<Dict<'_>>(xref.trailer_data().pages_ref)?;
+    // Different nodes can share the same kids, so those identify a node if they have an identifier.
+    let kids_id = |dict: &Dict<'_>| dict.get_ref(KIDS).map(ObjectIdentifier::from);
+    let mut kids_ids = FxHashMap::default();
+    kids_ids.extend(root.obj_id().zip(kids_id(&root)));
+
+    let id = kids_id(&root).or(root.obj_id());
     let mut stack = vec![PageTreeNode {
-        id: root.obj_id(),
+        id,
         frame: PageTreeFrame::new(&root, PagesContext::new())?,
         size: 0,
     }];
     // The size of each node, or `None` while inside of it.
     let mut sizes = FxHashMap::default();
-    sizes.extend(root.obj_id().map(|id| (id, None)));
+    sizes.extend(id.map(|id| (id, None)));
 
     while let Some(node) = stack.last_mut() {
         let Some(kid) = node.frame.kids.next() else {
@@ -209,28 +217,42 @@ pub(crate) fn find(xref: &XRef, mut index: usize) -> Option<Result<Option<Page<'
             continue;
         };
 
-        // Inline nodes have no identity of their own, but can share their kids.
-        let id = match &kid {
-            MaybeRef::Ref(id) => Some(ObjectIdentifier::from(*id)),
-            MaybeRef::NotRef(Object::Dict(dict)) => dict.get_ref(KIDS).map(Into::into),
-            MaybeRef::NotRef(_) => None,
-        };
-
-        match id.and_then(|id| sizes.get(&id)) {
-            Some(None) => continue,
+        let mut skip = |id: Option<ObjectIdentifier>| match id.and_then(|id| sizes.get(&id)) {
+            Some(None) => true,
             Some(&Some(size)) if size <= index => {
                 index -= size;
                 node.size = node.size.saturating_add(size);
 
-                continue;
+                true
             }
-            _ => {}
-        }
-
-        let dict = match kid {
-            MaybeRef::Ref(id) => xref.get_with::<Dict<'_>>(id.into(), &reader_ctx),
-            MaybeRef::NotRef(object) => object.into_dict(),
+            _ => false,
         };
+
+        let (dict, id) = match kid {
+            MaybeRef::Ref(id) => {
+                let id = ObjectIdentifier::from(id);
+
+                if skip(Some(*kids_ids.get(&id).unwrap_or(&id))) {
+                    continue;
+                }
+
+                let dict = xref.get_with::<Dict<'_>>(id, &reader_ctx);
+                let kids = dict.as_ref().and_then(kids_id);
+                kids_ids.extend(kids.map(|kids| (id, kids)));
+
+                (dict, kids.or(Some(id)))
+            }
+            MaybeRef::NotRef(object) => {
+                let dict = object.into_dict();
+                let kids = dict.as_ref().and_then(kids_id);
+
+                (dict, kids)
+            }
+        };
+
+        if skip(id) {
+            continue;
+        }
 
         if let Some(dict) = &dict
             && let Some(frame) = PageTreeFrame::new(dict, node.frame.ctx.clone())

@@ -255,6 +255,31 @@ fn inline_nodes_that_share_their_kids_take_linear_time() {
 }
 
 #[test]
+fn indirect_nodes_that_share_their_kids_take_linear_time() {
+    let count = 5000;
+    let nodes: String = (4..4 + count).map(|id| format!("{id} 0 R ")).collect();
+    let mut objects = vec![
+        "<</Type/Catalog/Pages 2 0 R>>".to_owned(),
+        format!("<</Type/Pages/Kids[{nodes}]>>"),
+        format!("[{}]", "<</Type/Page/MediaBox[0 0 50 9]>>".repeat(count)),
+    ];
+    objects.extend((0..count).map(|_| "<</Type/Pages/Kids 3 0 R>>".to_owned()));
+    let (sender, receiver) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let start = std::time::Instant::now();
+        let pdf = open(&file(&objects, &[])).0.unwrap();
+        let _ = sender.send((
+            pdf.page_count(),
+            pdf.page(count * count - 1).is_some(),
+            pdf.pages().len(),
+        ));
+        eprintln!("took {:?}", start.elapsed());
+    });
+    let found = receiver.recv_timeout(std::time::Duration::from_secs(1));
+    assert_eq!(found, Ok((count * count, true, count)));
+}
+
+#[test]
 fn an_object_cut_by_another_entry_is_read_whole() {
     let content = "endstream 1 2 3";
     let objects = [
