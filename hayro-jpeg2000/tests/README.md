@@ -150,6 +150,8 @@ The tests replace a suite of files from SerenityOS, OpenJPEG and hayro itself. E
 | `poc_subsampled` | Custom |
 | `poc_offset` | Custom |
 | `poc_tile_parts` | Custom, OpenJPEG (`e1_colr.j2c`), OpenJPEG (`p0_07.j2k`) |
+| `components_256` | T.800 A.5.1, Table A.9 |
+| `poc_start_256` | T.800 A.6.6, Table A.32 |
 | `mixed_levels_lrcp` | Custom |
 | `mixed_levels_rlcp` | Custom |
 | `mixed_levels_rpcl` | Custom |
