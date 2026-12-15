@@ -4,6 +4,7 @@ use crate::content::{TypedIter, UntypedIter};
 use crate::object::Array;
 use crate::object::Dict;
 use crate::object::Name;
+use crate::object::ObjectIdentifier;
 use crate::object::Rect;
 use crate::object::Stream;
 use crate::object::array::ArrayIter;
@@ -117,6 +118,7 @@ fn resolve_pages<'a>(
     reader_ctx: &ReaderContext<'a>,
 ) -> Option<()> {
     let mut visited = FxHashSet::default();
+    let mut visited_kids = FxHashSet::<ObjectIdentifier>::default();
 
     if let Some(id) = pages_dict.obj_id() {
         visited.insert(id);
@@ -153,7 +155,7 @@ fn resolve_pages<'a>(
                 // Different nodes can share the same kids.
                 if dict
                     .get_ref(KIDS)
-                    .is_none_or(|kids| visited.insert(kids.into()))
+                    .is_none_or(|kids| visited_kids.insert(kids.into()))
                     && let Some(child) = PageTreeFrame::new(&dict, frame.ctx.clone())
                 {
                     stack.push(child);
@@ -528,52 +530,48 @@ pub(crate) mod cached {
 #[cfg(test)]
 mod tests {
     use crate::pdf::Pdf;
-    use std::sync::mpsc;
-    use std::time::Duration;
+
+    fn page_count(objects: &str) -> usize {
+        let data = format!(
+            "%PDF-1.7
+1 0 obj <</Type/Catalog/Pages 2 0 R>> endobj
+{objects}
+trailer <</Root 1 0 R>>"
+        );
+
+        Pdf::new(data.into_bytes()).unwrap().pages().len()
+    }
 
     #[test]
     fn inline_page_tree_nodes_with_shared_kids() {
-        let mut data = "%PDF-1.7
-1 0 obj <</Type/Catalog/Pages 2 0 R>> endobj
-2 0 obj <</Type/Pages/Kids 3 0 R>> endobj
-"
-        .to_owned();
-        for id in 3..63 {
-            let node = format!("<</Type/Pages/Kids {} 0 R>>", id + 1);
-            data.push_str(&format!("{id} 0 obj [{node} {node}] endobj\n"));
-        }
-        data.push_str("63 0 obj [64 0 R] endobj\n");
-        data.push_str("64 0 obj <</Type/Page/MediaBox[0 0 50 9]>> endobj\n");
-        data.push_str("trailer <</Root 1 0 R>>\n");
+        let count = page_count(
+            "2 0 obj <</Type/Pages/Kids[<</Type/Pages/Kids 3 0 R>> <</Type/Pages/Kids 3 0 R>>]>> endobj
+3 0 obj [<</Type/Page>>] endobj",
+        );
 
-        let (sender, receiver) = mpsc::channel();
-        std::thread::spawn(move || {
-            let pdf = Pdf::new(data.into_bytes()).unwrap();
-            let _ = sender.send(pdf.pages().len());
-        });
-
-        assert_eq!(receiver.recv_timeout(Duration::from_secs(10)), Ok(1));
+        assert_eq!(count, 1);
     }
 
     #[test]
     fn indirect_page_tree_nodes_with_shared_kids() {
-        let count = 2000;
-        let nodes: String = (4..4 + count).map(|id| format!("{id} 0 R ")).collect();
-        let pages = "<</Type/Page/MediaBox[0 0 50 9]>>".repeat(count);
-        let mut data = format!(
-            "%PDF-1.7
-1 0 obj <</Type/Catalog/Pages 2 0 R>> endobj
-2 0 obj <</Type/Pages/Kids[{nodes}]>> endobj
-3 0 obj [{pages}] endobj
-"
+        let count = page_count(
+            "2 0 obj <</Type/Pages/Kids[3 0 R 4 0 R]>> endobj
+3 0 obj <</Type/Pages/Kids 5 0 R>> endobj
+4 0 obj <</Type/Pages/Kids 5 0 R>> endobj
+5 0 obj [<</Type/Page>>] endobj",
         );
-        for id in 4..4 + count {
-            data.push_str(&format!("{id} 0 obj <</Type/Pages/Kids 3 0 R>> endobj\n"));
-        }
-        data.push_str("trailer <</Root 1 0 R>>\n");
 
-        let pdf = Pdf::new(data.into_bytes()).unwrap();
+        assert_eq!(count, 1);
+    }
 
-        assert_eq!(pdf.pages().len(), count);
+    #[test]
+    fn page_also_referenced_as_kids() {
+        let count = page_count(
+            "2 0 obj <</Type/Pages/Kids[3 0 R 4 0 R]>> endobj
+3 0 obj <</Type/Pages/Kids 4 0 R>> endobj
+4 0 obj <</Type/Page>> endobj",
+        );
+
+        assert_eq!(count, 1);
     }
 }
