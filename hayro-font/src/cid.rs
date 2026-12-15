@@ -161,6 +161,12 @@ impl Type0Font {
         if self.fallback
             && let Some(glyph) = self.map_via_unicode(to_unicode_key)
         {
+            if self.wants_vertical_form(code, cid)
+                && let Some(vertical) = self.program.vertical_glyph(glyph)
+            {
+                return vertical;
+            }
+
             return glyph;
         }
 
@@ -180,6 +186,16 @@ impl Type0Font {
             }
             ProgramKind::Type1 => GlyphId::new(cid),
         }
+    }
+
+    fn wants_vertical_form(&self, code: CharCode, cid: u32) -> bool {
+        if self.horizontal {
+            return false;
+        }
+
+        std::iter::successors(self.encoding.base(), |cmap| cmap.base())
+            .find(|cmap| cmap.metadata().writing_mode != Some(WritingMode::Vertical))
+            .is_some_and(|horizontal| horizontal.lookup_cid_code(code.value, code.len) != Some(cid))
     }
 
     fn map_via_unicode(&self, key: u32) -> Option<GlyphId> {

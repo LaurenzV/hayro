@@ -7,6 +7,7 @@ use skrifa::font::Kind;
 use skrifa::raw::model::attribute::Style;
 use skrifa::raw::model::charmap::Encoding;
 use skrifa::raw::ps::cff::CffFontRef;
+use skrifa::raw::tables::gsub::{SingleSubst, SubstitutionSubtables};
 use skrifa::raw::{FontRef, TableProvider};
 use skrifa::{
     DrawMemory, Font, GlyphSource, GlyphSourceOrder, HintOptions, OutlineSource, RasterTarget,
@@ -128,6 +129,28 @@ impl FontProgram {
             .charmap()
             .map_unicode(c)
             .map(GlyphId::from_skrifa)
+    }
+
+    pub(crate) fn vertical_glyph(&self, glyph: GlyphId) -> Option<GlyphId> {
+        let gsub = self.font().tables().gsub().ok()?;
+        let features = gsub.feature_list().ok()?;
+        let lookups = gsub.lookup_list().ok()?.lookups();
+        let glyph = glyph.to_skrifa();
+
+        features
+            .feature_records()
+            .iter()
+            .filter(|record| record.feature_tag() == Tag::new(b"vert"))
+            .filter_map(|record| record.feature(features.offset_data()).ok())
+            .flat_map(|feature| feature.lookup_list_indices())
+            .filter_map(|index| lookups.get(usize::from(index.get())).ok()?.subtables().ok())
+            .filter_map(|subtables| match subtables {
+                SubstitutionSubtables::Single(subtables) => Some(subtables),
+                _ => None,
+            })
+            .flat_map(|subtables| subtables.iter().flatten())
+            .find_map(|subtable| single_substitute(&subtable, glyph))
+            .map(|glyph| GlyphId::new(u32::from(glyph)))
     }
 
     pub(crate) fn cmap_variant_glyph(&self, c: char, selector: char) -> Option<GlyphId> {
@@ -417,6 +440,21 @@ struct TableData {
 impl AsRef<[u8]> for TableData {
     fn as_ref(&self) -> &[u8] {
         &self.font.as_ref().as_ref()[self.range.clone()]
+    }
+}
+
+fn single_substitute(subtable: &SingleSubst<'_>, glyph: skrifa::GlyphId) -> Option<u16> {
+    match subtable {
+        SingleSubst::Format1(table) => {
+            table.coverage().ok()?.get(glyph)?;
+            Some((glyph.to_u32() as i32 + i32::from(table.delta_glyph_id())) as u16)
+        }
+        SingleSubst::Format2(table) => {
+            let index = table.coverage().ok()?.get(glyph)?;
+            let substitute = table.substitute_glyph_ids().get(index as usize)?;
+            Some(substitute.get().to_u16())
+        }
+        SingleSubst::Format3(_) | SingleSubst::Format4(_) => None,
     }
 }
 
