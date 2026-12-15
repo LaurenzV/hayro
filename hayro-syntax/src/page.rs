@@ -140,7 +140,10 @@ fn resolve_pages<'a>(
                     .xref()
                     .get_with::<Dict<'a>>(id.into(), reader_ctx)
             }
-            MaybeRef::NotRef(object) => object.into_dict(),
+            MaybeRef::NotRef(object) => object.into_dict().filter(|dict| {
+                dict.get_ref(KIDS)
+                    .is_none_or(|kids| visited.insert(kids.into()))
+            }),
         };
 
         let Some(dict) = dict else {
@@ -206,24 +209,27 @@ pub(crate) fn find(xref: &XRef, mut index: usize) -> Option<Result<Option<Page<'
             continue;
         };
 
-        let (id, dict) = match kid {
-            MaybeRef::Ref(id) => {
-                let id = ObjectIdentifier::from(id);
+        // Inline nodes have no identity of their own, but can share their kids.
+        let id = match &kid {
+            MaybeRef::Ref(id) => Some(ObjectIdentifier::from(*id)),
+            MaybeRef::NotRef(Object::Dict(dict)) => dict.get_ref(KIDS).map(Into::into),
+            MaybeRef::NotRef(_) => None,
+        };
 
-                match sizes.get(&id) {
-                    Some(None) => continue,
-                    Some(&Some(size)) if size <= index => {
-                        index -= size;
-                        node.size = node.size.saturating_add(size);
+        match id.and_then(|id| sizes.get(&id)) {
+            Some(None) => continue,
+            Some(&Some(size)) if size <= index => {
+                index -= size;
+                node.size = node.size.saturating_add(size);
 
-                        continue;
-                    }
-                    _ => {}
-                }
-
-                (Some(id), xref.get_with::<Dict<'_>>(id, &reader_ctx))
+                continue;
             }
-            MaybeRef::NotRef(object) => (None, object.into_dict()),
+            _ => {}
+        }
+
+        let dict = match kid {
+            MaybeRef::Ref(id) => xref.get_with::<Dict<'_>>(id.into(), &reader_ctx),
+            MaybeRef::NotRef(object) => object.into_dict(),
         };
 
         if let Some(dict) = &dict

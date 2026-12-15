@@ -234,6 +234,27 @@ fn a_page_tree_takes_linear_time() {
 }
 
 #[test]
+fn inline_nodes_that_share_their_kids_take_linear_time() {
+    let mut objects = vec![
+        "<</Type/Catalog/Pages 2 0 R>>".to_owned(),
+        "<</Type/Pages/Kids 3 0 R>>".to_owned(),
+    ];
+    objects.extend(
+        (4..64).map(|i| format!("[<</Type/Pages/Kids {i} 0 R>> <</Type/Pages/Kids {i} 0 R>>]")),
+    );
+    objects.push("[64 0 R]".to_owned());
+    objects.push("<</Type/Page/MediaBox[0 0 50 9]>>".to_owned());
+    let (sender, receiver) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let pdf = open(&file(&objects, &[])).0.unwrap();
+        let last = pdf.page((1 << 60) - 1).map(|p| p.render_dimensions().0);
+        let _ = sender.send((pdf.page_count(), last, pdf.pages().len()));
+    });
+    let found = receiver.recv_timeout(std::time::Duration::from_secs(10));
+    assert_eq!(found, Ok((1 << 60, Some(50.0), 1)));
+}
+
+#[test]
 fn an_object_cut_by_another_entry_is_read_whole() {
     let content = "endstream 1 2 3";
     let objects = [
