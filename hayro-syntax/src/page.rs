@@ -4,6 +4,7 @@ use crate::content::{TypedIter, UntypedIter};
 use crate::object::Array;
 use crate::object::Dict;
 use crate::object::Name;
+use crate::object::ObjectIdentifier;
 use crate::object::Rect;
 use crate::object::Stream;
 use crate::object::array::ArrayIter;
@@ -103,8 +104,12 @@ impl<'a> PageTreeFrame<'a> {
             ctx.resources = resources;
         }
 
+        // The context of `dict` would make the kids keep the identifiers of all their ancestors.
+        let reader_ctx = ReaderContext::new(dict.ctx().xref(), false);
+        let kids = dict.get_raw::<Array<'a>>(KIDS)?.resolve(&reader_ctx)?;
+
         Some(Self {
-            kids: dict.get::<Array<'a>>(KIDS)?.raw_iter(),
+            kids: kids.raw_iter(),
             ctx,
         })
     }
@@ -117,10 +122,12 @@ fn resolve_pages<'a>(
     reader_ctx: &ReaderContext<'a>,
 ) -> Option<()> {
     let mut visited = FxHashSet::default();
+    let mut visited_kids = FxHashSet::<ObjectIdentifier>::default();
 
     if let Some(id) = pages_dict.obj_id() {
         visited.insert(id);
     }
+    visited_kids.extend(pages_dict.get_ref(KIDS).map(ObjectIdentifier::from));
 
     let mut stack = vec![PageTreeFrame::new(pages_dict, ctx)?];
 
@@ -150,7 +157,12 @@ fn resolve_pages<'a>(
 
         match dict.get::<Name<'_>>(TYPE).as_deref() {
             Some(PAGES) => {
-                if let Some(child) = PageTreeFrame::new(&dict, frame.ctx.clone()) {
+                // Different nodes can share the same kids.
+                if dict
+                    .get_ref(KIDS)
+                    .is_none_or(|kids| visited_kids.insert(kids.into()))
+                    && let Some(child) = PageTreeFrame::new(&dict, frame.ctx.clone())
+                {
                     stack.push(child);
                 }
             }
