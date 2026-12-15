@@ -5,9 +5,9 @@
 use crate::CacheKey;
 use crate::cache::Cache;
 use crate::color::{ColorComponents, ColorSpace};
-use crate::function::{Function, interpolate};
-use crate::util::{Float32Ext, PointExt, RectExt};
-use hayro_syntax::bit_reader::BitReader;
+use crate::function::Function;
+use crate::util::{Float32Ext, RectExt};
+use hayro_syntax::bit_reader::{BitReader, bit_mask};
 use hayro_syntax::object::Array;
 use hayro_syntax::object::Dict;
 use hayro_syntax::object::Object;
@@ -403,7 +403,7 @@ fn read_free_form_triangles(
 
         let (p0, p1, p2) = (a.clone()?, b.clone()?, c.clone()?);
 
-        if p0.point.nearly_same(p1.point) || p1.point.nearly_same(p2.point) {
+        if p0.point == p1.point || p1.point == p2.point || p0.point == p2.point {
             continue;
         }
 
@@ -418,8 +418,6 @@ fn read_free_form_triangles(
 struct InterpolationHelpers {
     bp_coord: u8,
     bp_comp: u8,
-    coord_max: f32,
-    comp_max: f32,
     x_min: f32,
     x_max: f32,
     y_min: f32,
@@ -428,13 +426,9 @@ struct InterpolationHelpers {
 
 impl InterpolationHelpers {
     fn new(bp_coord: u8, bp_comp: u8, x_min: f32, x_max: f32, y_min: f32, y_max: f32) -> Self {
-        let coord_max = 2.0_f32.powi(bp_coord as i32) - 1.0;
-        let comp_max = 2.0_f32.powi(bp_comp as i32) - 1.0;
         Self {
             bp_coord,
             bp_comp,
-            coord_max,
-            comp_max,
             x_min,
             x_max,
             y_min,
@@ -442,18 +436,10 @@ impl InterpolationHelpers {
         }
     }
 
-    fn interpolate_coord(&self, n: u32, d_min: f32, d_max: f32) -> f32 {
-        interpolate(n as f32, 0.0, self.coord_max, d_min, d_max)
-    }
-
-    fn interpolate_comp(&self, n: u32, d_min: f32, d_max: f32) -> f32 {
-        interpolate(n as f32, 0.0, self.comp_max, d_min, d_max)
-    }
-
     fn read_point(&self, reader: &mut BitReader<'_>) -> Option<Point> {
-        let x = self.interpolate_coord(reader.read(self.bp_coord)?, self.x_min, self.x_max);
-        let y = self.interpolate_coord(reader.read(self.bp_coord)?, self.y_min, self.y_max);
-        Some(Point::new(x as f64, y as f64))
+        let x = read_sample(reader, self.bp_coord, self.x_min, self.x_max)?;
+        let y = read_sample(reader, self.bp_coord, self.y_min, self.y_max)?;
+        Some(Point::new(x, y))
     }
 
     fn read_colors(
@@ -462,22 +448,14 @@ impl InterpolationHelpers {
         has_function: bool,
         decode: &[f32],
     ) -> Option<ColorComponents> {
-        let mut colors = smallvec![];
-        if has_function {
-            colors.push(self.interpolate_comp(
-                reader.read(self.bp_comp)?,
-                *decode.first()?,
-                *decode.get(1)?,
-            ));
+        let decode = if has_function {
+            decode.get(..2)?
         } else {
-            let num_components = decode.len() / 2;
-            for (_, decode) in (0..num_components).zip(decode.as_chunks::<2>().0) {
-                colors.push(self.interpolate_comp(
-                    reader.read(self.bp_comp)?,
-                    decode[0],
-                    decode[1],
-                ));
-            }
+            decode
+        };
+        let mut colors = smallvec![];
+        for &[min, max] in decode.as_chunks::<2>().0 {
+            colors.push(read_sample(reader, self.bp_comp, min, max)? as f32);
         }
         Some(colors)
     }
@@ -500,6 +478,18 @@ impl InterpolationHelpers {
             colors,
         })
     }
+}
+
+fn read_sample(reader: &mut BitReader<'_>, bits: u8, min: f32, max: f32) -> Option<f64> {
+    let sample = reader.read(bits)?;
+    let mask = bit_mask(bits);
+    let min = f64::from(min);
+    let max = f64::from(max);
+    Some(match sample {
+        0 => min,
+        n if n == mask => max,
+        n => min + f64::from(n) * (max - min) / f64::from(mask),
+    })
 }
 
 fn split_decode(decode: &[f32]) -> Option<([f32; 4], &[f32])> {
@@ -772,9 +762,46 @@ fn points_bbox(points: &[Point]) -> kurbo::Rect {
 
 #[cfg(test)]
 mod tests {
-    use super::read_lattice_triangles;
+    use super::{BitReader, Point, read_free_form_triangles, read_lattice_triangles, read_sample};
+    use crate::canvas::Canvas;
 
     const DECODE: [f32; 6] = [0.0, 100.0, 0.0, 100.0, 0.0, 1.0];
+
+    #[test]
+    fn free_form_mesh_keeps_adjacent_samples() {
+        let y = 0x8001_5a80_u32;
+        let mut data = Vec::new();
+        for (x, y) in [(0, y), (0, y + 1), (u32::MAX, y)] {
+            data.push(0);
+            data.extend(x.to_be_bytes());
+            data.extend(y.to_be_bytes());
+            data.push(255);
+        }
+        let decode = [0., 2., -8388608., 8388608., 0., 1.];
+        let (triangles, _) = read_free_form_triangles(&data, 8, 32, 8, false, &decode).unwrap();
+        assert_eq!(triangles.len(), 1);
+        let points = triangles[0].vertices.each_ref().map(|v| v.point);
+        let points = points.map(|p| Point::new(p.x, (p.y - points[0].y) * 1024.));
+        let mut canvas = Canvas::new(2, 4, [0.; 4]);
+        canvas.fill_triangle(points, [[1.; 4]; 3], &|v| *v);
+        assert_eq!(canvas.pixels.iter().filter(|p| **p == [1.; 4]).count(), 4);
+    }
+
+    #[test]
+    fn mesh_decode_preserves_precision_and_endpoints() {
+        let sample = |bytes: &[u8], bits, min, max| {
+            read_sample(&mut BitReader::new(bytes), bits, min, max).unwrap()
+        };
+        assert_eq!(sample(&[0x60], 4, 0.5, 3.0), 1.5);
+        assert_eq!(sample(&[0x40], 2, -1.0, 2.0), 0.0);
+        let x = sample(&[0x80, 0, 0], 24, -16384., 16384.);
+        assert!((x - 16384. / 16777215.).abs() < 1e-12);
+        let y = sample(&0x8001_5a80_u32.to_be_bytes(), 32, -8388608., 8388608.);
+        assert!((y - 346.5019532056763).abs() < 1e-9);
+        assert_eq!(sample(&[0; 4], 32, -f32::MAX, 1.), -f64::from(f32::MAX));
+        assert_eq!(sample(&[255; 4], 32, -f32::MAX, 1.), 1.);
+        assert_eq!(sample(&[255], 8, 0., 65795.), 65795.);
+    }
 
     #[test]
     fn lattice_rejects_rows_of_fewer_than_two_vertices() {
