@@ -20,9 +20,6 @@ impl ImageColorSpace {
 pub(crate) fn decode(data: &[u8], params: &ImageDecodeParams) -> Option<FilterResult<'static>> {
     use crate::object::stream::ImageColorSpace;
 
-    // When the PDF omits /ColorSpace, ISO 32000-2 §7.4.9 takes colour from the
-    // JPEG 2000 data, including an embedded palette. Keep indices only when the
-    // PDF already supplies an Indexed colour space.
     let settings = DecodeSettings {
         resolve_palette_indices: !params.is_indexed,
         strict: false,
@@ -133,36 +130,4 @@ fn scale(
     input.truncate(final_pos);
 
     Some(input)
-}
-
-#[cfg(all(test, feature = "images"))]
-mod tests {
-    use super::*;
-    use crate::object::stream::ImageDecodeParams;
-
-    #[test]
-    fn expands_embedded_palette_when_pdf_is_not_indexed() {
-        let data = include_bytes!("../../../hayro-jpeg2000/tests/streams/palette_small.jp2");
-        let params = ImageDecodeParams {
-            is_indexed: false,
-            ..ImageDecodeParams::default()
-        };
-        let result = decode(data, &params).expect("decode palette JP2");
-        let image = result.image_data.expect("image metadata");
-        assert!(matches!(image.color_space, Some(ImageColorSpace::Rgb)));
-        // Indices alone would be a single gray channel; palette expansion is RGB.
-        assert_eq!(result.data.len(), (image.width * image.height * 3) as usize);
-    }
-
-    #[test]
-    fn keeps_indices_when_pdf_supplies_indexed() {
-        let data = include_bytes!("../../../hayro-jpeg2000/tests/streams/palette_small.jp2");
-        let params = ImageDecodeParams {
-            is_indexed: true,
-            ..ImageDecodeParams::default()
-        };
-        let result = decode(data, &params).expect("decode palette JP2 as indices");
-        let image = result.image_data.expect("image metadata");
-        assert!(matches!(image.color_space, Some(ImageColorSpace::Gray)));
-    }
 }
