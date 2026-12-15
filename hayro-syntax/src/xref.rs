@@ -263,7 +263,7 @@ impl XRef {
     ) -> Result<Self, XRefError> {
         // The trailer can only be resolved once the xref exists.
         let trailer_data = TrailerData::dummy();
-        let offsets = if data.is_stream() {
+        let offsets = if data.is_partial() {
             sorted_offsets(&xref_map)
         } else {
             vec![]
@@ -467,9 +467,6 @@ impl XRef {
         }
 
         let (xref_map, _) = fallback_xref_map(r.data.get(), &r.password);
-        if r.data.get().is_stream() {
-            locked.offsets = sorted_offsets(&xref_map);
-        }
         locked.xref_map = xref_map;
         locked.repaired = true;
     }
@@ -543,35 +540,27 @@ impl XRef {
         match entry {
             EntryType::Normal(offset) => {
                 ctx.set_in_object_stream(false);
-                let next_offset = next_offset.filter(|&next| next < data.len());
-                let mut cut = next_offset.is_some();
+                let next_offset =
+                    next_offset.filter(|&next| next < data.len() && data.is_partial());
                 let mut bytes = data.range(offset, next_offset.unwrap_or(data.len()))?;
 
-                loop {
-                    let mut r = Reader::new(bytes);
-                    let object = r.read_with_context::<IndirectObject<T>>(&ctx);
-                    // A valid object of another type needs no repair.
-                    let valid =
-                        object.is_some() || r.skip::<IndirectObject<Object<'_>>>(false).is_some();
-
-                    // The next offset might be wrong and cut the object short.
-                    if cut && !(valid && is_complete::<T>(bytes, r.offset())) {
-                        if ctx.parent_chain_contains(&id) {
-                            return None;
-                        }
-
-                        bytes = data.as_ref().get(offset..)?;
-                        cut = false;
-
-                        continue;
-                    }
-
-                    match object {
-                        Some(object) if object.id() == &id => return Some(object.get()),
-                        None if valid => return None,
-                        _ => break,
-                    }
+                // The next offset might be wrong and cut the object short.
+                if next_offset.is_some() && !is_complete::<T>(bytes) {
+                    bytes = data.as_ref().get(offset..)?;
                 }
+
+                let mut r = Reader::new(bytes);
+
+                if let Some(object) = r.read_with_context::<IndirectObject<T>>(&ctx) {
+                    if object.id() == &id {
+                        return Some(object.get());
+                    }
+                } else {
+                    // A valid object of another type needs no repair.
+                    if r.skip::<IndirectObject<Object<'_>>>(false).is_some() {
+                        return None;
+                    }
+                };
 
                 self.repair_and_get(id, caller_ctx, was_repaired)
             }
@@ -627,14 +616,35 @@ pub(crate) enum XRefInput<'a> {
     RootRef(ObjectIdentifier),
 }
 
-/// Whether the object that was read up to `end` is known to end there.
-fn is_complete<'a, T: ObjectLike<'a>>(bytes: &[u8], end: usize) -> bool {
-    bytes[..end].ends_with(b"endobj") || (!T::CAN_BE_STREAM && bytes[end..].starts_with(b"stream"))
+/// Whether the bytes contain the end of the object they start with.
+fn is_complete<'a, T: ObjectLike<'a>>(bytes: &[u8]) -> bool {
+    let mut r = Reader::new(bytes);
+
+    if r.skip::<IndirectObject<Object<'_>>>(false).is_none() {
+        return false;
+    }
+
+    if bytes[r.offset()..].starts_with(b"stream") {
+        if !T::CAN_BE_STREAM {
+            return true;
+        }
+
+        // Resolving the length here could take exponential time.
+        let Some(end) = findr_needle(bytes, b"endstream") else {
+            return false;
+        };
+        r.jump(end);
+        r.forward_tag(b"endstream");
+        r.skip_white_spaces_and_comments();
+        r.forward_tag(b"endobj");
+    }
+
+    bytes[..r.offset()].ends_with(b"endobj")
 }
 
 fn last_xref_pos(data: &PdfData) -> Option<usize> {
     let len = data.len();
-    let mut size = if data.is_stream() { 1024 } else { len };
+    let mut size = if data.is_partial() { 1024 } else { len };
 
     loop {
         size = size.min(len);
@@ -653,7 +663,7 @@ fn last_xref_pos(data: &PdfData) -> Option<usize> {
 
 /// The bytes from `pos` on, at least up to the end of the xref section there.
 fn xref_section(data: &PdfData, pos: usize) -> Option<&[u8]> {
-    let mut end = if data.is_stream() {
+    let mut end = if data.is_partial() {
         pos.saturating_add(16 * 1024)
     } else {
         data.len()

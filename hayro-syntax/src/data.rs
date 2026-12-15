@@ -92,7 +92,7 @@ impl Streamed {
         };
 
         // Overlapping ranges could otherwise add up to many times the file.
-        if bytes + (end - offset) > 2 * self.stream.len() {
+        if bytes + (end - offset) > self.stream.len().saturating_mul(2) {
             return self.all().get(offset..end);
         }
 
@@ -123,8 +123,9 @@ impl PdfData {
         })))
     }
 
-    pub(crate) fn is_stream(&self) -> bool {
-        matches!(self.0, Inner::Stream(_))
+    /// Whether the file is a stream that was not read whole yet.
+    pub(crate) fn is_partial(&self) -> bool {
+        matches!(&self.0, Inner::Stream(s) if s.all.get().is_none())
     }
 
     pub(crate) fn len(&self) -> usize {

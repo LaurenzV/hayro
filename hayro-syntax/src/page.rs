@@ -116,6 +116,7 @@ fn resolve_pages<'a>(
     reader_ctx: &ReaderContext<'a>,
 ) -> Option<()> {
     let mut visited = FxHashSet::default();
+    let mut visited_kids = FxHashSet::<ObjectIdentifier>::default();
 
     if let Some(id) = pages_dict.obj_id() {
         visited.insert(id);
@@ -152,7 +153,7 @@ fn resolve_pages<'a>(
                 // Different nodes can share the same kids.
                 if dict
                     .get_ref(KIDS)
-                    .is_none_or(|kids| visited.insert(kids.into()))
+                    .is_none_or(|kids| visited_kids.insert(kids.into()))
                     && let Some(child) = PageTreeFrame::new(&dict, frame.ctx.clone())
                 {
                     stack.push(child);
@@ -177,8 +178,11 @@ pub(crate) fn count(xref: &XRef) -> Option<usize> {
         .filter(|count| (1..0xF_FFFF).contains(count))
 }
 
+// The identifier of a node, or of its kids if the flag is set.
+type PageTreeId = (ObjectIdentifier, bool);
+
 struct PageTreeNode<'a> {
-    id: Option<ObjectIdentifier>,
+    id: Option<PageTreeId>,
     frame: PageTreeFrame<'a>,
     size: usize,
 }
@@ -190,11 +194,11 @@ pub(crate) fn find(xref: &XRef, mut index: usize) -> Option<Result<Option<Page<'
     let reader_ctx = ReaderContext::new(xref, false);
     let root = xref.get::<Dict<'_>>(xref.trailer_data().pages_ref)?;
     // Different nodes can share the same kids, so those identify a node if they have an identifier.
-    let kids_id = |dict: &Dict<'_>| dict.get_ref(KIDS).map(ObjectIdentifier::from);
+    let kids_id = |dict: &Dict<'_>| dict.get_ref(KIDS).map(|kids| (kids.into(), true));
     let mut kids_ids = FxHashMap::default();
     kids_ids.extend(root.obj_id().zip(kids_id(&root)));
 
-    let id = kids_id(&root).or(root.obj_id());
+    let id = kids_id(&root).or(root.obj_id().map(|id| (id, false)));
     let mut stack = vec![PageTreeNode {
         id,
         frame: PageTreeFrame::new(&root, PagesContext::new())?,
@@ -217,7 +221,7 @@ pub(crate) fn find(xref: &XRef, mut index: usize) -> Option<Result<Option<Page<'
             continue;
         };
 
-        let mut skip = |id: Option<ObjectIdentifier>| match id.and_then(|id| sizes.get(&id)) {
+        let mut skip = |id: Option<PageTreeId>| match id.and_then(|id| sizes.get(&id)) {
             Some(None) => true,
             Some(&Some(size)) if size <= index => {
                 index -= size;
@@ -232,7 +236,7 @@ pub(crate) fn find(xref: &XRef, mut index: usize) -> Option<Result<Option<Page<'
             MaybeRef::Ref(id) => {
                 let id = ObjectIdentifier::from(id);
 
-                if skip(Some(*kids_ids.get(&id).unwrap_or(&id))) {
+                if skip(Some(*kids_ids.get(&id).unwrap_or(&(id, false)))) {
                     continue;
                 }
 
@@ -240,7 +244,7 @@ pub(crate) fn find(xref: &XRef, mut index: usize) -> Option<Result<Option<Page<'
                 let kids = dict.as_ref().and_then(kids_id);
                 kids_ids.extend(kids.map(|kids| (id, kids)));
 
-                (dict, kids.or(Some(id)))
+                (dict, kids.or(Some((id, false))))
             }
             MaybeRef::NotRef(object) => {
                 let dict = object.into_dict();
@@ -255,10 +259,11 @@ pub(crate) fn find(xref: &XRef, mut index: usize) -> Option<Result<Option<Page<'
         }
 
         if let Some(dict) = &dict
-            && let Some(frame) = PageTreeFrame::new(dict, node.frame.ctx.clone())
+            && dict.contains_key(KIDS)
         {
-            sizes.extend(id.map(|id| (id, None)));
-            stack.push(PageTreeNode { id, frame, size: 0 });
+            let frame = PageTreeFrame::new(dict, node.frame.ctx.clone());
+            sizes.extend(id.map(|id| (id, frame.is_none().then_some(0))));
+            stack.extend(frame.map(|frame| PageTreeNode { id, frame, size: 0 }));
 
             continue;
         }
@@ -607,7 +612,8 @@ pub(crate) mod cached {
     }
 
     impl CachedPages {
-        pub(crate) fn new(xref: Arc<XRef>) -> Option<Self> {
+        /// List the pages. If none can be found, the error is an empty list.
+        pub(crate) fn new(xref: Arc<XRef>) -> Result<Self, Self> {
             // SAFETY:
             // - The XRef's location is stable in memory:
             //   - We wrapped it in a `Arc` (or `Rc` in `no_std`), which implements `StableDeref`.
@@ -621,21 +627,17 @@ pub(crate) mod cached {
             let pages = xref_reference
                 .get_with(xref.trailer_data().pages_ref, &ctx)
                 .and_then(|p| Pages::new(&p, &ctx, xref_reference))
-                .or_else(|| Pages::new_brute_force(&ctx, xref_reference))?;
+                .or_else(|| Pages::new_brute_force(&ctx, xref_reference));
 
-            Some(Self { pages, _xref: xref })
-        }
-
-        pub(crate) fn empty(xref: Arc<XRef>) -> Self {
-            // SAFETY: As in `new`.
-            let xref_reference: &'static XRef = unsafe { core::mem::transmute(xref.deref()) };
-
-            Self {
-                pages: Pages {
-                    pages: alloc::vec![],
-                    xref: xref_reference,
-                },
-                _xref: xref,
+            match pages {
+                Some(pages) => Ok(Self { pages, _xref: xref }),
+                None => Err(Self {
+                    pages: Pages {
+                        pages: alloc::vec![],
+                        xref: xref_reference,
+                    },
+                    _xref: xref,
+                }),
             }
         }
 

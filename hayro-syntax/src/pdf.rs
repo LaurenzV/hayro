@@ -76,8 +76,8 @@ impl Pdf {
         let pages = OnceLock::new();
 
         // Listing the pages can read all over the file, so a stream does it when asked to.
-        if !data.is_stream() || !matches!(page::find(&xref, 0), Some(Ok(Some(_)))) {
-            let cached = CachedPages::new(xref.clone()).ok_or(LoadPdfError::Invalid)?;
+        if !data.is_partial() || !matches!(page::find(&xref, 0), Some(Ok(Some(_)))) {
+            let cached = CachedPages::new(xref.clone()).map_err(|_| LoadPdfError::Invalid)?;
             let _ = pages.set(cached);
         }
 
@@ -115,10 +115,7 @@ impl Pdf {
     /// Return the pages of the PDF file.
     pub fn pages(&self) -> &Pages<'_> {
         self.pages
-            .get_or_init(|| {
-                CachedPages::new(self.xref.clone())
-                    .unwrap_or_else(|| CachedPages::empty(self.xref.clone()))
-            })
+            .get_or_init(|| CachedPages::new(self.xref.clone()).unwrap_or_else(|empty| empty))
             .get()
     }
 
