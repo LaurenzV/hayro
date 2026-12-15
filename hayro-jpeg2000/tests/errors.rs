@@ -35,7 +35,7 @@ fn palette_empty_cmap() {
     check_error(
         "errors_palette_empty_cmap",
         DecodeSettings::default(),
-        "failed to resolve palette indices",
+        "invalid JP2 box",
     );
 }
 
