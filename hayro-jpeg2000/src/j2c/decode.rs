@@ -57,7 +57,7 @@ pub(crate) fn decode<'a>(
         )?;
     }
 
-    apply_sign_shift(&mut ctx.channel_data, &header.component_infos, cancel)?;
+    apply_level_shift(&mut ctx.channel_data, cancel)?;
 
     Ok(())
 }
@@ -91,6 +91,7 @@ impl DecoderContext<'_> {
             self.channel_data.push(ComponentData {
                 container: SimdBuffer::zeros(sample_count),
                 bit_depth: info.size_info.precision,
+                is_signed: info.size_info.is_signed,
             });
         }
 
@@ -231,6 +232,7 @@ impl DecompositionStorage<'_> {
 #[derive(Default)]
 pub(crate) struct TileDecodeContext {
     pub(crate) idwt_output: IDWTOutput,
+    pub(crate) idwt_row_buffer: Vec<f32>,
     pub(crate) idwt_scratch_buffer: Vec<f32>,
     pub(crate) bit_plane_decode_context: BitPlaneDecodeContext,
     pub(crate) bit_plane_decode_buffers: BitPlaneDecodeBuffers,
@@ -373,24 +375,10 @@ fn decode_sub_band_bitplanes(
     Ok(())
 }
 
-fn apply_sign_shift(
-    channel_data: &mut [ComponentData],
-    component_infos: &[ComponentInfo],
-    cancel: Cancel<'_>,
-) -> Result<()> {
-    use crate::math::{Level, dispatch, f32x8};
-
-    for (channel, component_info) in channel_data.iter_mut().zip(component_infos.iter()) {
+fn apply_level_shift(channel_data: &mut [ComponentData], cancel: Cancel<'_>) -> Result<()> {
+    for channel in channel_data.iter_mut() {
         cancel.check()?;
-
-        let offset = (1_u32 << (component_info.size_info.precision - 1)) as f32;
-        dispatch!(Level::new(), simd => {
-            let offset_v = f32x8::splat(simd, offset);
-            for chunk in channel.container.as_chunks_mut::<8>().0 {
-                let v = f32x8::from_slice(simd, chunk);
-                (v + offset_v).store(chunk);
-            }
-        });
+        channel.level_shift_and_clamp();
     }
 
     Ok(())

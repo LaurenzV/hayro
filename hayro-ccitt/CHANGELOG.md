@@ -2,6 +2,32 @@
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-07
+
+This release has an [MSRV] of 1.92.
+
+### Added
+
+- Support for cancelling decoding through `DecodeSettings::cancel`. ([#1761][], [#1800][] by
+  [@LaurenzV][])
+- A `std` feature, enabled by default. ([#1761][] by [@LaurenzV][])
+
+### Changed
+
+- Breaking change: `decode` takes `DecodeSettings` instead of a `DecoderContext`. ([#1786][] by
+  [@LaurenzV][])
+- Breaking change: `DecodeSettings` has a new `cancel` field and no longer implements `Copy`.
+  ([#1761][], [#1800][] by [@LaurenzV][])
+- Breaking change: new `DecodeError::Cancelled` variant. ([#1761][] by [@LaurenzV][])
+
+### Removed
+
+- Breaking change: `DecoderContext`. ([#1786][] by [@LaurenzV][])
+
+### Fixed
+
+- Keep the partially decoded last row of truncated Group 4 data. ([#1770][] by [@danielrall][])
+
 ## [0.5.0] - 2026-11-02
 
 This release has an [MSRV] of 1.92.
@@ -33,6 +59,7 @@ This release has an [MSRV] of 1.92.
 - Fix an infinite loop with 0 columns, and decode until the end of the data with 0 rows. ([#1419][]
   by [@LaurenzV][])
 
+[@danielrall]: https://github.com/danielrall
 [@LaurenzV]: https://github.com/LaurenzV
 
 [#1415]: https://github.com/LaurenzV/hayro/pull/1415
@@ -49,8 +76,13 @@ This release has an [MSRV] of 1.92.
 [#1471]: https://github.com/LaurenzV/hayro/pull/1471
 [#1472]: https://github.com/LaurenzV/hayro/pull/1472
 [#1536]: https://github.com/LaurenzV/hayro/pull/1536
+[#1761]: https://github.com/LaurenzV/hayro/pull/1761
+[#1770]: https://github.com/LaurenzV/hayro/pull/1770
+[#1786]: https://github.com/LaurenzV/hayro/pull/1786
+[#1800]: https://github.com/LaurenzV/hayro/pull/1800
 
 [MSRV]: ../README.md#minimum-supported-rust-version-msrv
 
-[Unreleased]: https://github.com/LaurenzV/hayro/compare/hayro-ccitt-v0.5.0...HEAD
+[Unreleased]: https://github.com/LaurenzV/hayro/compare/hayro-ccitt-v0.6.0...HEAD
+[0.6.0]: https://github.com/LaurenzV/hayro/compare/hayro-ccitt-v0.5.0...hayro-ccitt-v0.6.0
 [0.5.0]: https://github.com/LaurenzV/hayro/compare/hayro-ccitt-v0.4.0...hayro-ccitt-v0.5.0

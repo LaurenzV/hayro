@@ -1,6 +1,6 @@
 [package]
 name = "hayro-font"
-version = "0.5.0"
+version = "0.6.0"
 description = "A crate for parsing the fonts of PDF files."
 edition = { workspace = true }
 rust-version = { workspace = true }

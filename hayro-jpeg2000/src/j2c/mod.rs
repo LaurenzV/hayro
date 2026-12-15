@@ -33,6 +33,7 @@ pub(crate) struct ParsedCodestream<'a> {
 pub struct ComponentData {
     pub(crate) container: SimdBuffer<{ SIMD_WIDTH }>,
     pub(crate) bit_depth: u8,
+    pub(crate) is_signed: bool,
 }
 
 impl ComponentData {
@@ -41,9 +42,34 @@ impl ComponentData {
         self.bit_depth
     }
 
+    /// Whether the samples of this component are signed.
+    pub fn is_signed(&self) -> bool {
+        self.is_signed
+    }
+
     /// The decoded samples of this component.
     pub fn samples(&self) -> &[f32] {
         self.container.truncated()
+    }
+
+    pub(crate) fn level_shift_and_clamp(&mut self) {
+        use crate::math::{Level, dispatch, f32x8};
+
+        let half = (1_u32 << (self.bit_depth - 1)) as f32;
+        let (offset, min, max) = if self.is_signed {
+            (0.0, -half, half - 1.0)
+        } else {
+            (half, 0.0, 2.0 * half - 1.0)
+        };
+        dispatch!(Level::new(), simd => {
+            let offset_v = f32x8::splat(simd, offset);
+            let min_v = f32x8::splat(simd, min);
+            let max_v = f32x8::splat(simd, max);
+            for chunk in self.container.as_chunks_mut::<8>().0 {
+                let v = f32x8::from_slice(simd, chunk);
+                (v + offset_v).max(min_v).min(max_v).store(chunk);
+            }
+        });
     }
 }
 

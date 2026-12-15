@@ -1,9 +1,10 @@
 use crate::CMapResolverFn;
+use crate::CharCode;
 use crate::FontLoader;
 use crate::GlyphId;
 use crate::generated::glyph_names;
 use crate::program::{FontProgram, ProgramKind};
-use crate::standard_font::select_standard_font;
+use crate::standard_font::{StandardMatch, select_standard_font};
 use crate::{
     FallbackFontQuery, FontFlags, FontQuery, read_to_unicode, stretch_factor, strip_subset_prefix,
 };
@@ -39,7 +40,7 @@ pub(crate) struct Type0Font {
 impl Type0Font {
     pub(crate) fn new(dict: &Dict<'_>, loader: &FontLoader<'_>) -> Option<Self> {
         let cmap_resolver = loader.cmap_resolver;
-        let cmap = read_encoding(&dict.get::<Object<'_>>(ENCODING)?, cmap_resolver)?;
+        let cmap = read_encoding(&dict.get::<Object<'_>>(ENCODING)?, cmap_resolver, 0)?;
 
         let horizontal = cmap.metadata().writing_mode != Some(WritingMode::Vertical);
 
@@ -58,19 +59,37 @@ impl Type0Font {
             .filter(|cc| cc.family != CidFamily::AdobeIdentity)
             .or_else(|| read_cid_system_info(&descendant_font));
 
+        let widths = descendant_font
+            .get::<Array<'_>>(W)
+            .and_then(|a| read_widths(&a))
+            .unwrap_or_default();
+
         let (program, fallback, _is_standard_fallback) =
             match load_program(&font_descriptor, loader) {
                 Some(program) => (program, false, false),
                 None => {
-                    let (query, is_standard) =
-                        if let Some((standard, _)) = select_standard_font(dict, &font_descriptor) {
-                            (FontQuery::Standard(standard), true)
-                        } else {
-                            let mut query = FallbackFontQuery::new(dict);
-                            query.character_collection = character_collection.clone();
+                    let is_cjk = character_collection.as_ref().is_some_and(|cc| {
+                        matches!(
+                            cc.family,
+                            CidFamily::AdobeJapan1
+                                | CidFamily::AdobeGB1
+                                | CidFamily::AdobeCNS1
+                                | CidFamily::AdobeKorea1
+                        )
+                    });
+                    // CJK font names often contain generic words like "Sans" or "Serif".
+                    let standard = select_standard_font(dict, &font_descriptor)
+                        .filter(|(_, kind)| !is_cjk || *kind != StandardMatch::Generic);
 
-                            (FontQuery::Fallback(query), false)
-                        };
+                    let (query, is_standard) = if let Some((standard, _)) = standard {
+                        (FontQuery::Standard(standard), true)
+                    } else {
+                        let mut query =
+                            FallbackFontQuery::new(dict, &font_descriptor, widths.values());
+                        query.character_collection = character_collection.clone();
+
+                        (FontQuery::Fallback(query), false)
+                    };
 
                     (loader.programs.resolve(&query)?, true, is_standard)
                 }
@@ -82,10 +101,6 @@ impl Type0Font {
             .map(|v| (v[0], v[1]))
             .unwrap_or((880.0, -1000.0));
 
-        let widths = descendant_font
-            .get::<Array<'_>>(W)
-            .and_then(|a| read_widths(&a))
-            .unwrap_or_default();
         let widths2 = descendant_font
             .get::<Array<'_>>(W2)
             .and_then(|a| read_widths2(&a))
@@ -132,7 +147,7 @@ impl Type0Font {
         })
     }
 
-    pub(crate) fn map_code(&self, code: u32) -> GlyphId {
+    pub(crate) fn map_code(&self, code: CharCode) -> GlyphId {
         let Some(cid) = self.code_to_cid(code) else {
             return GlyphId::NOTDEF;
         };
@@ -140,12 +155,18 @@ impl Type0Font {
         let to_unicode_key = if self.to_unicode_is_cid_indexed {
             cid
         } else {
-            code
+            code.value
         };
 
         if self.fallback
             && let Some(glyph) = self.map_via_unicode(to_unicode_key)
         {
+            if self.wants_vertical_form(code, cid)
+                && let Some(vertical) = self.program.vertical_glyph(glyph)
+            {
+                return vertical;
+            }
+
             return glyph;
         }
 
@@ -167,49 +188,70 @@ impl Type0Font {
         }
     }
 
+    fn wants_vertical_form(&self, code: CharCode, cid: u32) -> bool {
+        if self.horizontal {
+            return false;
+        }
+
+        std::iter::successors(self.encoding.base(), |cmap| cmap.base())
+            .find(|cmap| cmap.metadata().writing_mode != Some(WritingMode::Vertical))
+            .is_some_and(|horizontal| horizontal.lookup_cid_code(code.value, code.len) != Some(cid))
+    }
+
     fn map_via_unicode(&self, key: u32) -> Option<GlyphId> {
         let to_unicode = self.to_unicode.as_ref()?;
 
-        let character = to_unicode
-            .lookup_bf_string(key)
-            .or_else(|| {
-                for len in 0..4 {
-                    if let Some(code) = to_unicode.lookup_cid_code(key, len)
-                        && let Some(code) = char::from_u32(code)
-                    {
-                        return Some(BfString::Char(code));
-                    }
+        let unicode = to_unicode.lookup_bf_string(key).or_else(|| {
+            for len in 0..4 {
+                if let Some(code) = to_unicode.lookup_cid_code(key, len)
+                    && let Some(code) = char::from_u32(code)
+                {
+                    return Some(BfString::Char(code));
                 }
+            }
 
-                None
-            })
-            .and_then(|bf| match bf {
-                BfString::Char(c) => Some(c),
-                BfString::String(_) => None,
-            })?;
+            None
+        })?;
 
+        let string = match unicode {
+            BfString::Char(c) => return self.char_glyph(c),
+            BfString::String(s) => s,
+        };
+
+        if !self.to_unicode_is_cid_indexed || self.program.kind() != ProgramKind::Sfnt {
+            return None;
+        }
+
+        let mut chars = string.chars();
+        let glyph = match (chars.next(), chars.next(), chars.next()) {
+            (Some(c), Some(selector), None) if is_variation_selector(selector) => self
+                .program
+                .cmap_variant_glyph(c, selector)
+                .or_else(|| self.program.cmap_glyph(c)),
+            _ => None,
+        };
+
+        Some(glyph.unwrap_or(GlyphId::NOTDEF))
+    }
+
+    fn char_glyph(&self, c: char) -> Option<GlyphId> {
         match self.program.kind() {
-            ProgramKind::Sfnt => self.program.cmap_glyph(character),
-            ProgramKind::Cff | ProgramKind::Type1 => glyph_names::get_reverse(character)
-                .and_then(|name| self.program.glyph_by_name(name)),
+            ProgramKind::Sfnt => self.program.cmap_glyph(c),
+            ProgramKind::Cff | ProgramKind::Type1 => {
+                glyph_names::get_reverse(c).and_then(|name| self.program.glyph_by_name(name))
+            }
         }
     }
 
-    fn code_to_cid(&self, code: u32) -> Option<u32> {
-        for byte_len in 1..=4_u8 {
-            if let Some(cid) = self.encoding.lookup_cid_code(code, byte_len) {
-                return Some(cid);
-            }
-        }
-
-        None
+    fn code_to_cid(&self, code: CharCode) -> Option<u32> {
+        self.encoding.lookup_cid_code(code.value, code.len)
     }
 
     pub(crate) fn program(&self) -> FontProgram {
         self.program.clone()
     }
 
-    pub(crate) fn glyph_stretch(&self, glyph: GlyphId, code: u32) -> f64 {
+    pub(crate) fn glyph_stretch(&self, glyph: GlyphId, code: CharCode) -> f64 {
         if self.fallback
             && let Some(cid) = self.code_to_cid(code)
             && let Some(actual_width) = self.program.advance_width(glyph)
@@ -261,7 +303,7 @@ impl Type0Font {
         self.program.is_monospace()
     }
 
-    pub(crate) fn code_advance(&self, code: u32) -> Vec2 {
+    pub(crate) fn code_advance(&self, code: CharCode) -> Vec2 {
         let cid = self.code_to_cid(code).unwrap_or(0);
         if self.horizontal {
             Vec2::new(self.horizontal_width(cid) as f64, 0.0)
@@ -280,22 +322,21 @@ impl Type0Font {
         self.horizontal
     }
 
-    pub(crate) fn read_code(&self, bytes: &[u8], offset: usize) -> (u32, usize) {
-        let mut code = 0_u32;
-        let remaining = bytes.len() - offset;
+    pub(crate) fn read_code(&self, bytes: &[u8], offset: usize) -> CharCode {
+        let mut value = 0_u32;
 
-        for n in 0..4.min(remaining) {
-            code = (code << 8) | bytes[offset + n] as u32;
+        for (len, byte) in (1..=4).zip(&bytes[offset..]) {
+            value = (value << 8) | *byte as u32;
 
-            if self.encoding.lookup_cid_code(code, (n + 1) as u8).is_some() {
-                return (code, n + 1);
+            if self.encoding.lookup_cid_code(value, len).is_some() {
+                return CharCode { value, len };
             }
         }
 
-        (0, 1)
+        CharCode::single_byte(bytes[offset])
     }
 
-    pub(crate) fn origin_displacement(&self, code: u32) -> Vec2 {
+    pub(crate) fn origin_displacement(&self, code: CharCode) -> Vec2 {
         let cid = self.code_to_cid(code).unwrap_or(0);
 
         if self.is_horizontal() {
@@ -307,16 +348,16 @@ impl Type0Font {
         }
     }
 
-    pub(crate) fn char_code_to_unicode(&self, code: u32) -> Option<BfString> {
+    pub(crate) fn char_code_to_unicode(&self, code: CharCode) -> Option<BfString> {
         let to_unicode = self.to_unicode.as_ref()?;
 
         if self.to_unicode_is_cid_indexed {
             return to_unicode.lookup_bf_string(self.code_to_cid(code).unwrap_or(0));
         }
 
-        to_unicode.lookup_bf_string(code).or_else(|| {
+        to_unicode.lookup_bf_string(code.value).or_else(|| {
             // Some `ToUnicode` maps use `cidrange` instead of `bfrange` (pdfjs_issue9367).
-            let value = (1..=4).find_map(|len| to_unicode.lookup_cid_code(code, len))?;
+            let value = (1..=4).find_map(|len| to_unicode.lookup_cid_code(code.value, len))?;
             char::from_u32(value).map(BfString::Char)
         })
     }
@@ -428,6 +469,10 @@ impl<T: Copy> Widths<T> {
         Self { ranges }
     }
 
+    fn values(&self) -> impl Iterator<Item = T> + '_ {
+        self.ranges.values().map(|(_, value)| *value)
+    }
+
     fn get(&self, cid: u32) -> Option<T> {
         let (_, &(last, value)) = self.ranges.range(..=cid).next_back()?;
 
@@ -493,8 +538,12 @@ fn read_cid_system_info(descendant_font: &Dict<'_>) -> Option<CharacterCollectio
     Some(CharacterCollection { family, supplement })
 }
 
-fn read_encoding(object: &Object<'_>, cmap_resolver: &CMapResolverFn) -> Option<CMap> {
-    // TODO: Support fetching CMaps referenced via `usecmap` in the PDF.
+fn read_encoding(object: &Object<'_>, cmap_resolver: &CMapResolverFn, depth: u32) -> Option<CMap> {
+    const MAX_DEPTH: u32 = 16;
+    if depth >= MAX_DEPTH {
+        return None;
+    }
+
     match object {
         Object::Name(n) => {
             let cmap_type = hayro_cmap::CMapName::from_bytes(n.deref());
@@ -509,10 +558,60 @@ fn read_encoding(object: &Object<'_>, cmap_resolver: &CMapResolverFn) -> Option<
             }
         }
         Object::Stream(s) => {
+            if let Some(base @ (Object::Name(_) | Object::Stream(_))) =
+                s.dict().get::<Object<'_>>(USE_CMAP)
+            {
+                let base = read_encoding(&base, cmap_resolver, depth + 1)?;
+                return CMap::parse_with_base(&s.decoded_data().ok()?, base);
+            }
+
             let decoded = s.decoded_data().ok()?;
             let resolver = cmap_resolver.clone();
             CMap::parse(&decoded, move |n| (resolver)(n))
         }
         _ => None,
+    }
+}
+
+fn is_variation_selector(c: char) -> bool {
+    matches!(u32::from(c), 0xFE00..=0xFE0F | 0xE0100..=0xE01EF)
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::standard_font::StandardFont;
+    use crate::{CMapResolverFn, FontCache, FontQuery, FontResolverFn};
+    use hayro_syntax::object::{Dict, FromBytes};
+    use std::sync::{Arc, Mutex};
+
+    fn query_for(base_font: &str, ordering: &str) -> String {
+        let data = format!(
+            "<< /Type /Font /Subtype /Type0 /BaseFont /{base_font} /Encoding /Identity-H \
+             /DescendantFonts [ << /Type /Font /Subtype /CIDFontType0 \
+             /CIDSystemInfo << /Registry (Adobe) /Ordering ({ordering}) /Supplement 0 >> >> ] >>"
+        );
+        let dict = Dict::from_bytes(data.as_bytes()).unwrap();
+        let queries = Arc::new(Mutex::new(vec![]));
+        let recorded = queries.clone();
+        let font_resolver: FontResolverFn = Arc::new(move |query| {
+            recorded.lock().unwrap().push(match query {
+                FontQuery::Standard(s) => format!("{s:?}"),
+                FontQuery::Fallback(f) => format!("{:?}", f.character_collection.as_ref()?.family),
+            });
+            Some(StandardFont::Helvetica.get_font_data())
+        });
+        let cmap_resolver: CMapResolverFn = Arc::new(|_| None);
+
+        let _ = FontCache::new().font(&dict, &font_resolver, &cmap_resolver);
+        queries.lock().unwrap().join(", ")
+    }
+
+    #[test]
+    fn non_embedded_cjk_fonts() {
+        assert_eq!(query_for("NotoSansKR-Regular", "Korea1"), "AdobeKorea1");
+        assert_eq!(query_for("SourceHanSerifSC", "GB1"), "AdobeGB1");
+        assert_eq!(query_for("TimesNewRomanPSMT", "GB1"), "TimesRoman");
+        assert_eq!(query_for("ArialMT", "Japan1"), "Helvetica");
+        assert_eq!(query_for("NotoSans-Regular", "Identity"), "Helvetica");
     }
 }

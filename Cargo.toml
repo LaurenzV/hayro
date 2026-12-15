@@ -27,17 +27,17 @@ readme = "README.md"
 license = "Apache-2.0 OR MIT"
 
 [workspace.dependencies]
-hayro = { path = "hayro", version = "0.9.0", default-features = false }
-hayro-ccitt = { path = "hayro-ccitt", version = "0.5.0", default-features = false }
-hayro-interpret = { path = "hayro-interpret", version = "0.9.0", default-features = false }
-hayro-jpeg2000 = { path = "hayro-jpeg2000", version = "0.5.0", default-features = false }
-hayro-jbig2 = { path = "hayro-jbig2", version = "0.4.0", default-features = false }
-hayro-syntax = { path = "hayro-syntax", version = "0.9.0", default-features = false }
-hayro-svg = { path = "hayro-svg", version = "0.9.0", default-features = false }
-hayro-write = { path = "hayro-write", version = "0.9.0", default-features = false }
+hayro = { path = "hayro", version = "0.10.0", default-features = false }
+hayro-ccitt = { path = "hayro-ccitt", version = "0.6.0", default-features = false }
+hayro-interpret = { path = "hayro-interpret", version = "0.10.0", default-features = false }
+hayro-jpeg2000 = { path = "hayro-jpeg2000", version = "0.6.0", default-features = false }
+hayro-jbig2 = { path = "hayro-jbig2", version = "0.5.0", default-features = false }
+hayro-syntax = { path = "hayro-syntax", version = "0.10.0", default-features = false }
+hayro-svg = { path = "hayro-svg", version = "0.10.0", default-features = false }
+hayro-write = { path = "hayro-write", version = "0.11.0", default-features = false }
 hayro-postscript = { path = "hayro-postscript", version = "0.2.0", default-features = false }
-hayro-cmap = { path = "hayro-cmap", version = "0.1.1", default-features = false }
-hayro-font = { path = "hayro-font", version = "0.5.0", default-features = false }
+hayro-cmap = { path = "hayro-cmap", version = "0.1.2", default-features = false }
+hayro-font = { path = "hayro-font", version = "0.6.0", default-features = false }
 
 ab_glyph_rasterizer = { version = "0.1.10", default-features = false, features = ["std"] }
 bitflags = { version = "2.10" }
@@ -52,9 +52,9 @@ phf = { version = "0.13.1", default-features = false }
 moxcms = { version = "0.8.1" }
 rustc-hash = { version = "2" }
 siphasher = "1"
-skrifa = { version = "0.49.0" }
+skrifa = { version = "0.50.0", features = ["type1"] }
 smallvec = { version = "1" }
-pdf-writer = { version = "0.15" }
+pdf-writer = "0.16"
 xmlwriter = { version = "0.1" }
 base64 = { version = "0.22" }
 zune-jpeg = { version = "0.5", default-features = false }

@@ -354,6 +354,11 @@ impl CMap {
         parse::parse_inner(data, get_cmap, 0)
     }
 
+    /// Parse a cmap that is based on `base`, ignoring its own `usecmap`.
+    pub fn parse_with_base(data: &[u8], base: Self) -> Option<Self> {
+        parse::parse_text(data, Some(base), |_| None)
+    }
+
     /// Create an Identity-H cmap.
     pub fn identity_h() -> Self {
         Self::identity(WritingMode::Horizontal, b"Identity-H")
@@ -404,7 +409,7 @@ impl CMap {
         &self.metadata
     }
 
-    /// Return the cmap referenced via `usecmap`, if any.
+    /// Return the attached base cmap, if any.
     pub fn base(&self) -> Option<&Self> {
         self.base.as_deref()
     }
@@ -427,29 +432,35 @@ impl CMap {
     /// Look up the CID of a character code.
     pub fn lookup_cid_code(&self, code: u32, byte_len: u8) -> Option<Cid> {
         // Codespace ranges are deliberately not checked first, matching Acrobat.
-        let cid_ranges = self.cid_ranges.get(byte_len)?;
-        let notdef_ranges = self.notdef_ranges.get(byte_len)?;
-
-        if let Some(entry) = find_in_ranges(cid_ranges, code) {
-            let offset = code.checked_sub(entry.range.start)?;
-            return entry.cid_start.checked_add(offset);
-        } else if let Some(entry) = find_in_ranges(notdef_ranges, code) {
-            return Some(entry.cid_start);
+        for cmap in self.chain() {
+            if let Some(entry) = find_in_ranges(cmap.cid_ranges.get(byte_len)?, code) {
+                return entry.cid_start.checked_add(code - entry.range.start);
+            }
         }
 
-        // Some files map text codes via bf chars (pdfjs_bug920426); only check this level.
-        if let Some(BfString::Char(lookup)) = self.lookup_bf_string_inner(code, false) {
-            return Some(lookup as u32);
+        for cmap in self.chain() {
+            if let Some(entry) = find_in_ranges(cmap.notdef_ranges.get(byte_len)?, code) {
+                return Some(entry.cid_start);
+            }
         }
 
-        self.base
-            .as_ref()
-            .and_then(|b| b.lookup_cid_code(code, byte_len))
+        // Some files map text codes via bf chars (pdfjs_bug920426).
+        for cmap in self.chain() {
+            if let Some(BfString::Char(lookup)) = cmap.lookup_bf_string_inner(code, false) {
+                return Some(lookup as u32);
+            }
+        }
+
+        None
     }
 
     /// Look up the bf string of a character code.
     pub fn lookup_bf_string(&self, code: u32) -> Option<BfString> {
         self.lookup_bf_string_inner(code, true)
+    }
+
+    fn chain(&self) -> impl Iterator<Item = &Self> {
+        core::iter::successors(Some(self), |cmap| cmap.base())
     }
 
     fn lookup_bf_string_inner(&self, code: u32, recurse: bool) -> Option<BfString> {
@@ -1087,6 +1098,15 @@ endnotdefchar
         assert_eq!(cmap.lookup_cid_code(0x03, 1), Some(10));
         assert_eq!(cmap.lookup_cid_code(0x20, 1), Some(20));
         assert_eq!(cmap.lookup_cid_code(0x04, 1), None);
+    }
+
+    #[test]
+    fn normal_cid_precedes_child_notdef() {
+        let base = CMap::parse(b"1 begincidchar <01> 17 endcidchar", |_| None).unwrap();
+        let cmap =
+            CMap::parse_with_base(b"1 beginnotdefrange <01> <02> 42 endnotdefrange", base).unwrap();
+        assert_eq!(cmap.lookup_cid_code(1, 1), Some(17));
+        assert_eq!(cmap.lookup_cid_code(2, 1), Some(42));
     }
 
     #[test]

@@ -14,11 +14,11 @@ use std::ops::Deref;
 
 mod type3;
 
+pub(crate) use hayro_font::{CharCode, Font, FontCache, FontGlyph, UNITS_PER_EM};
 pub use hayro_font::{
     FallbackFontQuery, FontData, FontQuery, FontStretch, GlyphId, GlyphIdentifier, HintingCache,
     OutlineFontData, OutlineGlyph, StandardFont,
 };
-pub(crate) use hayro_font::{Font, FontCache, FontGlyph, UNITS_PER_EM};
 
 /// A glyph that can be drawn.
 pub enum Glyph<'a> {
@@ -90,6 +90,7 @@ impl<'run, 'a> GlyphRun<'run, 'a> {
 pub struct Type3Glyph<'a> {
     pub(crate) glyph: hayro_font::Type3Glyph<'a>,
     pub(crate) state: State<'a>,
+    pub(crate) stroke_paint: Paint<'a>,
     pub(crate) bbox: Rect,
     pub(crate) parent_resources: Resources<'a>,
     pub(crate) cache: InterpreterCache<'a>,
@@ -128,7 +129,11 @@ impl<'a> Type3Glyph<'a> {
 
 impl CacheKey for Type3Glyph<'_> {
     fn cache_key(&self) -> u128 {
-        hash128(&(self.glyph.cache_key(), self.bbox.cache_key()))
+        hash128(&(
+            self.glyph.cache_key(),
+            self.bbox.cache_key(),
+            self.stroke_paint.cache_key(),
+        ))
     }
 }
 
@@ -141,16 +146,17 @@ impl CacheKey for GlyphIdentifier {
 pub(crate) fn get_glyph<'a>(
     font: &Font<'a>,
     glyph: GlyphId,
-    char_code: u32,
+    char_code: CharCode,
     ctx: &mut Context<'a>,
     resources: &Resources<'a>,
 ) -> Glyph<'a> {
     match font.glyph(glyph, char_code) {
         FontGlyph::Outline(outline) => Glyph::Outline(outline),
         FontGlyph::Type3(glyph) => {
-            let nesting_depth = ctx.nesting_depth() + 1;
+            let nesting_depth = ctx.nesting_depth().saturating_add(1);
 
             Glyph::Type3(Box::new(Type3Glyph {
+                stroke_paint: ctx.get_paint(true),
                 glyph,
                 state: ctx.snapshot(),
                 bbox: ctx.bbox(),

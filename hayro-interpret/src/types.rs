@@ -46,6 +46,11 @@ impl<'a, 'b> StencilImage<'a, 'b> {
         self.image_xobject.stream()
     }
 
+    /// Return the paint used to fill this stencil.
+    pub fn paint(&self) -> &Paint<'a> {
+        &self.paint
+    }
+
     // Hidden: clients should use the dimensions of the decoded data.
     #[doc(hidden)]
     pub fn width(&self) -> u32 {

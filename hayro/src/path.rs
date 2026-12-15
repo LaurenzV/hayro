@@ -14,7 +14,7 @@ impl Renderer<'_> {
         let mut line_width = stroke_props.line_width.max(0.01 / min_factor);
         let transformed_width = line_width * min_factor;
 
-        if transformed_width < threshold && !self.inside_pattern && !self.in_type3_glyph {
+        if transformed_width < threshold && !self.inside_pattern {
             line_width /= transformed_width;
             line_width *= threshold;
         }
@@ -30,7 +30,7 @@ impl Renderer<'_> {
             join => join,
         };
 
-        let dash_period: f32 = stroke_props.dash_array.iter().map(|n| n.abs()).sum();
+        let dash_period: f32 = stroke_props.dash_array.iter().sum();
         let dash_pattern = if dash_period * min_factor >= MIN_DASH_PERIOD {
             stroke_props.dash_array.iter().map(|n| *n as f64).collect()
         } else {

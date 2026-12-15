@@ -1,7 +1,7 @@
 use crate::FillRule;
 use crate::color::ColorSpace;
 use crate::context::Context;
-use crate::convert::{convert_line_cap, convert_line_join};
+use crate::convert::{convert_dash_array, convert_line_cap, convert_line_join};
 use crate::device::Device;
 use crate::interpret::path::{
     close_path, end_path, fill_path, fill_path_impl, fill_stroke_path, stroke_path,
@@ -109,7 +109,7 @@ pub fn interpret_page<'a>(
     if render_content.contains(RenderContent::ANNOTATIONS)
         && let Some(annot_arr) = page.raw().get::<Array<'_>>(ANNOTS)
     {
-        for annot in annot_arr.iter::<Dict<'_>>() {
+        for annot in annot_arr.filter_iter::<Dict<'_>>() {
             interpret_annotation(&annot, resources, context, device);
         }
     }
@@ -399,11 +399,7 @@ pub fn interpret<'a>(
             }
             TypedInstruction::DashPattern(p) => {
                 context.stroke_props_mut().dash_offset = p.1.as_f32();
-                // kurbo apparently cannot properly deal with offsets that are exactly 0.
-                context.stroke_props_mut().dash_array =
-                    p.0.iter::<f32>()
-                        .map(|n| if n == 0.0 { 0.01 } else { n })
-                        .collect();
+                context.stroke_props_mut().dash_array = convert_dash_array(p.0);
             }
             TypedInstruction::RenderingIntent(_) => {}
             TypedInstruction::NonStrokeColorNamed(n) => {
@@ -411,7 +407,7 @@ pub fn interpret<'a>(
                 context.fill_paint_mut().pattern = n.1.and_then(|name| {
                     resources
                         .get_pattern(name)
-                        .and_then(|d| Pattern::new(d, context))
+                        .and_then(|d| Pattern::new(d, context, context.fill_paint()))
                 });
             }
             TypedInstruction::StrokeColorNamed(n) => {
@@ -419,7 +415,7 @@ pub fn interpret<'a>(
                 context.stroke_paint_mut().pattern = n.1.and_then(|name| {
                     resources
                         .get_pattern(name)
-                        .and_then(|d| Pattern::new(d, context))
+                        .and_then(|d| Pattern::new(d, context, context.stroke_paint()))
                 });
             }
             TypedInstruction::BeginMarkedContentWithProperties(bdc) => {

@@ -1,3 +1,4 @@
+use crate::CharCode;
 use crate::cid::Type0Font;
 use crate::program::FontProgram;
 use crate::true_type::TrueTypeFont;
@@ -49,18 +50,18 @@ impl OutlineFont {
         }
     }
 
-    pub(crate) fn char_code_to_unicode(&self, char_code: u32) -> Option<BfString> {
+    pub(crate) fn char_code_to_unicode(&self, char_code: CharCode) -> Option<BfString> {
         match self {
-            Self::Type1(t) => t.char_code_to_unicode(char_code),
-            Self::TrueType(t) => t.char_code_to_unicode(char_code),
+            Self::Type1(t) => t.char_code_to_unicode(char_code.value),
+            Self::TrueType(t) => t.char_code_to_unicode(char_code.value),
             Self::Type0(t) => t.char_code_to_unicode(char_code),
         }
     }
 
-    pub(crate) fn glyph_advance_width(&self, char_code: u32) -> Option<f32> {
+    pub(crate) fn glyph_advance_width(&self, char_code: CharCode) -> Option<f32> {
         match self {
-            Self::Type1(t) => t.glyph_width(char_code as u8),
-            Self::TrueType(t) => Some(t.glyph_width(char_code as u8)),
+            Self::Type1(t) => t.glyph_width(char_code.value as u8),
+            Self::TrueType(t) => Some(t.glyph_width(char_code.value as u8)),
             Self::Type0(t) => Some(t.code_advance(char_code).x as f32),
         }
     }

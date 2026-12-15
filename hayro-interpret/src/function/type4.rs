@@ -136,7 +136,7 @@ fn execute(code: &[PostScriptOp], stack: &mut Stack) -> Option<()> {
             Op::Ln => unary!(f32::ln),
             Op::Log => unary!(f32::log10),
             Op::Neg => unary!(|n: f32| -n),
-            Op::Round => unary!(f32::round),
+            Op::Round => unary!(|n: f32| (f64::from(n) + 0.5).floor() as f32),
             Op::Sin => unary!(|n: f32| n.to_radians().sin()),
             Op::Sqrt => unary!(f32::sqrt),
             Op::Add => number!(|a, b| a + b),
@@ -158,13 +158,15 @@ fn execute(code: &[PostScriptOp], stack: &mut Stack) -> Option<()> {
             Op::Mul => number!(|a, b| a * b),
             Op::Sub => number!(|a, b| a - b),
             Op::Bitshift => number!(|a: f32, b: f32| {
-                let (num, shift) = (a as u32, b as i32);
+                let (num, shift) = (a as i32 as u32, b as i32);
 
-                if shift >= 0 {
-                    num.checked_shl(shift as u32).unwrap_or(0) as f32
+                let result = if shift >= 0 {
+                    num.checked_shl(shift as u32).unwrap_or(0)
                 } else {
-                    num.checked_shr(shift.unsigned_abs()).unwrap_or(0) as f32
-                }
+                    num.checked_shr(shift.unsigned_abs()).unwrap_or(0)
+                };
+
+                result as i32 as f32
             }),
             Op::Eq => compare!(|a, b| a == b),
             Op::Ge => compare!(|a, b| a >= b),
@@ -566,7 +568,10 @@ mod tests {
         op_impl("3.2 round", &[3.0]);
         op_impl("6.5 round", &[7.0]);
         op_impl("-4.8 round", &[-5.0]);
-        // TODO: `-6.5 round` should yield -6 per the PostScript spec.
+        op_impl("-6.5 round", &[-6.0]);
+        op_impl("-1.5 round", &[-1.0]);
+        op_impl("-0.5 round", &[0.0]);
+        op_impl("0.49999997 round", &[0.0]);
         op_impl("99 round", &[99.0]);
     }
 
@@ -608,6 +613,14 @@ mod tests {
     fn op_bitshift() {
         op_impl("7 3 bitshift", &[56.0]);
         op_impl("142 -3 bitshift", &[17.0]);
+        op_impl("1 31 bitshift 0 lt", &[1.0]);
+        op_impl("1 31 bitshift -31 bitshift", &[1.0]);
+        op_impl("-2 1 bitshift", &[-4.0]);
+        op_impl("-1 -24 bitshift", &[255.0]);
+        op_impl("-2 -1 bitshift 1 and", &[1.0]);
+        op_impl("1 32 bitshift", &[0.0]);
+        op_impl("1 -32 bitshift", &[0.0]);
+        op_impl("-1 -32 bitshift", &[0.0]);
     }
 
     #[test]
