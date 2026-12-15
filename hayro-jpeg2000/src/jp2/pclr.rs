@@ -23,8 +23,7 @@ pub(crate) fn parse(boxes: &mut ImageBoxes, data: &[u8]) -> Result<()> {
             .ok_or(FormatError::InvalidBox)?;
         let is_signed = (descriptor & 0x80) != 0;
 
-        // In theory up to 38 bits are allowed, but just like for component
-        // precisions in the SIZ marker, we don't support more than 31.
+        // Up to 38 bits are allowed, but like SIZ precisions we only support 31.
         if is_signed || bit_depth > 31 {
             bail!(FormatError::InvalidBox);
         }

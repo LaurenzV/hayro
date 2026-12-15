@@ -57,6 +57,6 @@ fn unresolved() {
 
 #[test]
 fn column_too_deep_ignored() {
-    let decoded = decode("palette_column_too_deep", &DecodeSettings::default());
-    assert!(decoded.is_ok());
+    let decoded = decode("palette_column_too_deep", &DecodeSettings::default()).unwrap();
+    assert_eq!(decoded.samples, [128; 4]);
 }

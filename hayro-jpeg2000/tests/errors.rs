@@ -35,7 +35,7 @@ fn jp2_invalid_codestream() {
 #[test]
 fn palette_empty_cmap() {
     check_error(
-        "palette_empty_cmap",
+        "errors_palette_empty_cmap",
         DecodeSettings::default(),
         "failed to resolve palette indices",
     );
