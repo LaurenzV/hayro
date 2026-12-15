@@ -10,6 +10,27 @@ fn too_few_exponents() {
 }
 
 #[test]
+fn palette_empty_cmap() {
+    check_error(
+        "errors_palette_empty_cmap",
+        DecodeSettings::default(),
+        "invalid JP2 box",
+    );
+}
+
+#[test]
+fn palette_column_too_deep() {
+    check_error(
+        "errors_palette_column_too_deep",
+        DecodeSettings {
+            strict: true,
+            ..Default::default()
+        },
+        "invalid JP2 box",
+    );
+}
+
+#[test]
 fn reduced_below_tile_levels() {
     check_error(
         "codestream_tile_cod_fewer_levels",
