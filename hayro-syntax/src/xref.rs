@@ -722,7 +722,7 @@ fn populate_xref_impl_inner<'a>(
         .read_without_context::<ObjectIdentifier>()
         .is_some()
     {
-        populate_from_xref_stream(data, &mut r2, xref_map, visited)
+        populate_from_xref_stream(data, &mut r2, xref_map, Some(visited))
     } else {
         populate_from_xref_table(data, &mut r2, xref_map, visited)
     }
@@ -768,7 +768,9 @@ fn populate_from_xref_table<'a>(
 
     // In hybrid files, `XRefStm` entries override `Prev` ones.
     if let Some(xref_stm) = trailer.get::<i32>(XREF_STM) {
-        populate_xref_impl_inner(data, xref_stm as usize, insert_map, visited)?;
+        let mut stm_reader = Reader::new_with(data, xref_stm as usize);
+        stm_reader.skip_white_spaces_and_comments();
+        populate_from_xref_stream(data, &mut stm_reader, insert_map, None)?;
     }
 
     while let Some(header) = reader.read_without_context::<SubsectionHeader>() {
@@ -799,14 +801,16 @@ fn populate_from_xref_stream<'a>(
     data: &'a [u8],
     reader: &mut Reader<'a>,
     insert_map: &mut XrefMap,
-    visited: &mut BTreeSet<usize>,
+    visited: Option<&mut BTreeSet<usize>>,
 ) -> Option<&'a [u8]> {
     let stream = reader
         .read_with_context::<IndirectObject<Stream<'_>>>(&ReaderContext::dummy())?
         .get();
 
-    if let Some(prev) = stream.dict().get::<i32>(PREV) {
-        let _ = populate_xref_impl_inner(data, prev as usize, insert_map, visited)?;
+    if let Some(visited) = visited
+        && let Some(prev) = stream.dict().get::<i32>(PREV)
+    {
+        populate_xref_impl_inner(data, prev as usize, insert_map, visited)?;
     }
 
     let size = stream.dict().get::<u32>(SIZE)?;
@@ -1130,7 +1134,62 @@ mod tests {
 
         let mut xref_map = FxHashMap::default();
         let xref_pos = find_last_xref_pos(pdf.as_ref()).unwrap();
-        let _result = populate_xref_impl(pdf.as_ref(), xref_pos, &mut xref_map);
+        assert!(populate_xref_impl(pdf.as_ref(), xref_pos, &mut xref_map).is_none());
+    }
+
+    #[test]
+    fn hybrid_xref_ignores_prev_of_supplement() {
+        let prev = 0;
+        let mut data = b"xref\n1 3\n0000000011 00000 n \n0000000012 00000 n \n\
+            0000000013 00000 n \ntrailer\n<< /Size 4 >>\n"
+            .to_vec();
+        let stm = data.len();
+        data.extend_from_slice(
+            format!(
+                "4 0 obj\n<< /Type /XRef /Size 5 /W [1 1 0] /Index [2 2] /Prev {prev} /Length 4 >>\n\
+                 stream\n\x01\x16\x01\x17\nendstream\nendobj\n"
+            )
+            .as_bytes(),
+        );
+        let table = data.len();
+        data.extend_from_slice(
+            format!(
+                "xref\n3 1\n0000000033 00000 n \ntrailer\n\
+                 << /Size 5 /Prev {prev} /XRefStm {stm} >>\n"
+            )
+            .as_bytes(),
+        );
+
+        let mut map = XrefMap::default();
+        assert!(populate_xref_impl(&data, table, &mut map).is_some());
+        assert_eq!(map[&ObjectIdentifier::new(1, 0)], EntryType::Normal(11));
+        assert_eq!(map[&ObjectIdentifier::new(2, 0)], EntryType::Normal(22));
+        assert_eq!(map[&ObjectIdentifier::new(3, 0)], EntryType::Normal(33));
+    }
+
+    #[test]
+    fn hybrid_xref_supplement_shared_by_two_sections() {
+        let mut data = b"3 0 obj\n<< /Type /XRef /Size 4 /W [1 1 0] /Index [1 1] /Length 2 >>\n\
+            stream\n\x01\x15\nendstream\nendobj\n"
+            .to_vec();
+        let prev = data.len();
+        data.extend_from_slice(
+            b"xref\n2 1\n0000000012 00000 n \ntrailer\n<< /Size 4 /XRefStm 0 >>\n",
+        );
+        let table = data.len();
+        data.extend_from_slice(
+            format!(
+                "xref\n4 1\n0000000034 00000 n \ntrailer\n\
+                 << /Size 5 /Prev {prev} /XRefStm 0 >>\n"
+            )
+            .as_bytes(),
+        );
+
+        let mut map = XrefMap::default();
+        assert!(populate_xref_impl(&data, table, &mut map).is_some());
+        assert_eq!(map[&ObjectIdentifier::new(1, 0)], EntryType::Normal(21));
+        assert_eq!(map[&ObjectIdentifier::new(2, 0)], EntryType::Normal(12));
+        assert_eq!(map[&ObjectIdentifier::new(4, 0)], EntryType::Normal(34));
     }
 
     #[test]
