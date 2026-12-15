@@ -8,7 +8,7 @@ use crate::standard_font::{StandardMatch, select_standard_font};
 use crate::{
     FallbackFontQuery, FontFlags, FontQuery, read_to_unicode, stretch_factor, strip_subset_prefix,
 };
-use hayro_cmap::{BfString, CMap, CMapName, CharacterCollection, CidFamily, WritingMode};
+use hayro_cmap::{BfString, CMap, CharacterCollection, CidFamily, WritingMode};
 use hayro_syntax::object;
 use hayro_syntax::object::Dict;
 use hayro_syntax::object::Name;
@@ -28,7 +28,6 @@ pub(crate) struct Type0Font {
     dw2: (f32, f32),
     widths: Widths<f32>,
     encoding: CMap,
-    horizontal_encoding: Option<CMap>,
     to_unicode: Option<CMap>,
     widths2: Widths<[f32; 3]>,
     cid_to_gid_map: CidToGIdMap,
@@ -96,13 +95,6 @@ impl Type0Font {
                 }
             };
 
-        let horizontal_encoding = if fallback && !horizontal {
-            dict.get::<Name<'_>>(ENCODING)
-                .and_then(|name| horizontal_variant(&name, cmap_resolver))
-        } else {
-            None
-        };
-
         let default_width = descendant_font.get::<f32>(DW).unwrap_or(1000.0);
         let dw2 = descendant_font
             .get::<[f32; 2]>(DW2)
@@ -141,7 +133,6 @@ impl Type0Font {
         Some(Self {
             horizontal,
             encoding: cmap,
-            horizontal_encoding,
             to_unicode,
             program,
             dw: default_width,
@@ -170,9 +161,7 @@ impl Type0Font {
         if self.fallback
             && let Some(glyph) = self.map_via_unicode(to_unicode_key)
         {
-            // Where the `-V` CMap's CID differs from `-H`, the PDF asks for a vertical form.
-            if let Some(horizontal) = &self.horizontal_encoding
-                && horizontal.lookup_cid_code(code.value, code.len) != Some(cid)
+            if self.wants_vertical_form(code, cid)
                 && let Some(vertical) = self.program.vertical_glyph(glyph)
             {
                 return vertical;
@@ -197,6 +186,16 @@ impl Type0Font {
             }
             ProgramKind::Type1 => GlyphId::new(cid),
         }
+    }
+
+    fn wants_vertical_form(&self, code: CharCode, cid: u32) -> bool {
+        if self.horizontal {
+            return false;
+        }
+
+        std::iter::successors(self.encoding.base(), |cmap| cmap.base())
+            .find(|cmap| cmap.metadata().writing_mode != Some(WritingMode::Vertical))
+            .is_some_and(|horizontal| horizontal.lookup_cid_code(code.value, code.len) != Some(cid))
     }
 
     fn map_via_unicode(&self, key: u32) -> Option<GlyphId> {
@@ -546,7 +545,18 @@ fn read_encoding(object: &Object<'_>, cmap_resolver: &CMapResolverFn, depth: u32
     }
 
     match object {
-        Object::Name(n) => predefined_cmap(CMapName::from_bytes(n.deref()), cmap_resolver),
+        Object::Name(n) => {
+            let cmap_type = hayro_cmap::CMapName::from_bytes(n.deref());
+            match cmap_type {
+                hayro_cmap::CMapName::IdentityH => Some(CMap::identity_h()),
+                hayro_cmap::CMapName::IdentityV => Some(CMap::identity_v()),
+                _ => {
+                    let data = (cmap_resolver)(cmap_type)?;
+                    let resolver = cmap_resolver.clone();
+                    CMap::parse(data, move |n| (resolver)(n))
+                }
+            }
+        }
         Object::Stream(s) => {
             if let Some(base @ (Object::Name(_) | Object::Stream(_))) =
                 s.dict().get::<Object<'_>>(USE_CMAP)
@@ -560,27 +570,6 @@ fn read_encoding(object: &Object<'_>, cmap_resolver: &CMapResolverFn, depth: u32
             CMap::parse(&decoded, move |n| (resolver)(n))
         }
         _ => None,
-    }
-}
-
-fn predefined_cmap(name: CMapName<'_>, cmap_resolver: &CMapResolverFn) -> Option<CMap> {
-    match name {
-        CMapName::IdentityH => Some(CMap::identity_h()),
-        CMapName::IdentityV => Some(CMap::identity_v()),
-        _ => {
-            let data = (cmap_resolver)(name)?;
-            let resolver = cmap_resolver.clone();
-            CMap::parse(data, move |n| (resolver)(n))
-        }
-    }
-}
-
-fn horizontal_variant(name: &[u8], cmap_resolver: &CMapResolverFn) -> Option<CMap> {
-    let name = [name.strip_suffix(b"V")?, b"H"].concat();
-
-    match CMapName::from_bytes(&name) {
-        CMapName::Custom(_) => None,
-        name => predefined_cmap(name, cmap_resolver),
     }
 }
 
