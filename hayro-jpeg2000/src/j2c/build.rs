@@ -1,35 +1,32 @@
-//! Building and setting up decompositions, sub-bands, precincts and code-blocks.
-
 use super::decode::{DecompositionStorage, TileDecompositions};
 use super::rect::IntRect;
 use super::tag_tree::TagTree;
 use super::tile::{ResolutionTile, Tile};
+use crate::cancel::Cancel;
 use crate::error::{DecodingError, Result, ValidationError};
 use alloc::vec;
 use core::iter;
 use core::ops::Range;
 
-/// Build and allocate all necessary structures to process the code-blocks
-/// for a specific tile. Also parses the segments for each code-block.
 pub(crate) fn build(
     tile: &Tile<'_>,
     storage: &mut DecompositionStorage<'_>,
     skipped_resolution_levels: u8,
+    cancel: Cancel<'_>,
 ) -> Result<()> {
-    build_decompositions(tile, storage, skipped_resolution_levels)
+    build_decompositions(tile, storage, skipped_resolution_levels, cancel)
 }
 
 fn build_decompositions(
     tile: &Tile<'_>,
     storage: &mut DecompositionStorage<'_>,
     skipped_resolution_levels: u8,
+    cancel: Cancel<'_>,
 ) -> Result<()> {
     let mut component_samples = vec![];
 
     for component_tile in tile.component_tiles() {
-        // The number of skipped resolution levels is determined from the main
-        // header, but tile-part headers can reduce the number of resolution
-        // levels further.
+        // Tile-part headers can lower the resolution levels below the skipped count.
         let decoded_resolutions = component_tile
             .component_info
             .num_resolution_levels()
@@ -48,7 +45,7 @@ fn build_decompositions(
         // Fast path that requests pre-zeroed memory from the OS where available.
         storage.coefficients = vec![0.0; max_coefficients];
     } else {
-        storage.coefficients.resize(max_coefficients, 0.0);
+        cancel.resize(&mut storage.coefficients, max_coefficients)?;
     }
 
     for (component_idx, component_tile) in tile.component_tiles().enumerate() {
@@ -64,9 +61,8 @@ fn build_decompositions(
          -> Result<usize> {
             let sub_band_rect = resolution_tile.sub_band_rect(sub_band_type);
 
-            let precincts = build_precincts(resolution_tile, sub_band_rect, tile, storage)?;
+            let precincts = build_precincts(resolution_tile, sub_band_rect, tile, storage, cancel)?;
 
-            // No need to allocate coefficients for skipped resolution levels.
             let added_coefficients = if resolution_tile.resolution < decoded_resolutions {
                 usize::try_from(sub_band_rect.area()).map_err(|_| ValidationError::ImageTooLarge)?
             } else {
@@ -89,7 +85,6 @@ fn build_decompositions(
             Ok(idx)
         };
 
-        // Resolution 0 always is the LL sub-band.
         let ll_resolution_tile = resolution_tiles.next().unwrap();
         let first_ll_sub_band = build_sub_band(SubBandType::LowLow, &ll_resolution_tile, storage)?;
 
@@ -125,6 +120,7 @@ fn build_precincts(
     sub_band_rect: IntRect,
     tile: &Tile<'_>,
     storage: &mut DecompositionStorage<'_>,
+    cancel: Cancel<'_>,
 ) -> Result<Range<usize>> {
     let start = storage.precincts.len();
 
@@ -132,44 +128,23 @@ fn build_precincts(
         .precincts()
         .ok_or(DecodingError::InvalidPrecinct)?
     {
-        let precinct_rect = precinct_data.rect;
+        cancel.check()?;
 
-        let cb_width = resolution_tile.code_block_width();
-        let cb_height = resolution_tile.code_block_height();
-
-        // See Figure B.9. Conceptually, the area of code-blocks is aligned
-        // to the width/height of a code block.
-        let cb_x0 = (u32::max(precinct_rect.x0, sub_band_rect.x0) / cb_width) * cb_width;
-        let cb_y0 = (u32::max(precinct_rect.y0, sub_band_rect.y0) / cb_height) * cb_height;
-        let cb_x1 = (u32::min(precinct_rect.x1, sub_band_rect.x1).div_ceil(cb_width)) * cb_width;
-        let cb_y1 = (u32::min(precinct_rect.y1, sub_band_rect.y1).div_ceil(cb_height)) * cb_height;
-
-        let code_block_area = IntRect::from_ltrb(cb_x0, cb_y0, cb_x1, cb_y1);
-
-        // If the sub-band is empty, there are no code-blocks, but due to our
-        // flooring/ceiling above, we would get 1 code-block in each direction.
-        // Because of this, we need to special-case this.
-        let code_blocks_x = if sub_band_rect.width() == 0 {
-            0
-        } else {
-            code_block_area.width() / cb_width
-        };
-
-        let code_blocks_y = if sub_band_rect.height() == 0 {
-            0
-        } else {
-            code_block_area.height() / cb_height
-        };
+        let rect = precinct_data.rect.intersect(sub_band_rect);
+        let columns = block_indices(rect.x0, rect.x1, resolution_tile.code_block_width());
+        let rows = block_indices(rect.y0, rect.y1, resolution_tile.code_block_height());
+        let code_blocks_x = columns.end - columns.start;
+        let code_blocks_y = rows.end - rows.start;
 
         let blocks = build_code_blocks(
-            code_block_area,
+            columns,
+            rows,
             sub_band_rect,
             resolution_tile,
-            code_blocks_x,
-            code_blocks_y,
             tile,
             storage,
-        );
+            cancel,
+        )?;
 
         let code_inclusion_tree =
             TagTree::new(code_blocks_x, code_blocks_y, &mut storage.tag_tree_nodes);
@@ -189,46 +164,39 @@ fn build_precincts(
 }
 
 fn build_code_blocks(
-    code_block_area: IntRect,
+    columns: Range<u32>,
+    rows: Range<u32>,
     sub_band_rect: IntRect,
     tile_instance: &ResolutionTile<'_>,
-    code_blocks_x: u32,
-    code_blocks_y: u32,
     tile: &Tile<'_>,
     storage: &mut DecompositionStorage<'_>,
-) -> Range<usize> {
-    let mut y = code_block_area.y0;
-
+    cancel: Cancel<'_>,
+) -> Result<Range<usize>> {
     let code_block_width = tile_instance.code_block_width();
     let code_block_height = tile_instance.code_block_height();
 
     let start = storage.code_blocks.len();
 
-    for y_idx in 0..code_blocks_y {
-        let mut x = code_block_area.x0;
+    for row in rows.clone() {
+        cancel.check()?;
 
-        for x_idx in 0..code_blocks_x {
-            // "Code-blocks in the partition may extend beyond the boundaries of
-            // the sub-band coefficients. When this happens, only the
-            // coefficients lying within the sub-band are coded using the method
-            // described in Annex D."
+        let y = row * code_block_height;
+
+        for column in columns.clone() {
+            let x = column * code_block_width;
             let area = IntRect::from_xywh(x, y, code_block_width, code_block_height)
                 .intersect(sub_band_rect);
 
             let start = storage.layers.len();
             storage.layers.extend(iter::repeat_n(
-                Layer {
-                    // This will be updated once we actually read the
-                    // layer segments.
-                    segments: None,
-                },
+                Layer { segments: None },
                 tile.num_layers as usize,
             ));
             let end = storage.layers.len();
 
             storage.code_blocks.push(CodeBlock {
-                x_idx,
-                y_idx,
+                x_idx: column - columns.start,
+                y_idx: row - rows.start,
                 rect: area,
                 has_been_included: false,
                 missing_bit_planes: 0,
@@ -237,22 +205,17 @@ fn build_code_blocks(
                 layers: start..end,
                 non_empty_layer_count: 0,
             });
-
-            x += code_block_width;
         }
-
-        y += code_block_height;
     }
 
     let end = storage.code_blocks.len();
 
-    start..end
+    Ok(start..end)
 }
 
 pub(crate) struct Decomposition {
-    /// In the order low-high, high-low and high-high.
+    // In the order low-high, high-low and high-high.
     pub(crate) sub_bands: [usize; 3],
-    /// The rectangle of the decomposition.
     pub(crate) rect: IntRect,
 }
 
@@ -280,14 +243,9 @@ pub(crate) struct Precinct {
 }
 
 pub(crate) struct PrecinctData {
-    /// The x coordinate mapped back to the reference grid.
     pub(crate) r_x: u32,
-    /// The y coordinate mapped back to the reference grid.
     pub(crate) r_y: u32,
-    /// The actual rectangle of the precinct (in the sub-band coordinate
-    /// system).
     pub(crate) rect: IntRect,
-    /// The index of the precinct in the sub-band.
     pub(crate) idx: u64,
 }
 
@@ -314,4 +272,12 @@ pub(crate) struct Segment<'a> {
 #[derive(Clone)]
 pub(crate) struct Layer {
     pub(crate) segments: Option<Range<usize>>,
+}
+
+fn block_indices(start: u32, end: u32, size: u32) -> Range<u32> {
+    if start == end {
+        0..0
+    } else {
+        start / size..end.div_ceil(size)
+    }
 }

@@ -3,6 +3,7 @@ use crate::harness::runner::Test;
 use crate::harness::snapshot::encode_png;
 use crate::harness::ui::Ui;
 use crate::harness::{args, assets, references, report, runner, ui};
+use hayro::RenderSettings;
 use hayro::hayro_interpret::InterpreterSettings;
 use hayro::hayro_interpret::font::{FontData, FontQuery, StandardFont};
 use hayro::hayro_interpret::hayro_cmap::CidFamily;
@@ -195,9 +196,10 @@ pub(crate) fn render_pdf(
     pdf: &Pdf,
     name: &str,
     settings: InterpreterSettings,
+    render_settings: &RenderSettings,
     range: Option<RangeInclusive<usize>>,
 ) -> Vec<RgbaImage> {
-    hayro::render_pdf(pdf, 1.0, settings, range)
+    hayro::render_pdf(pdf, 1.0, settings, render_settings, range)
         .unwrap()
         .into_iter()
         .enumerate()
@@ -279,8 +281,7 @@ pub(crate) fn render_svg(
         .collect::<Vec<_>>()
 }
 
-// We don't use the `embed-fonts` feature because we use the more complete liberation fonts for
-// testing.
+// Liberation fonts instead of `embed-fonts`, since they have better coverage.
 fn get_standard(font: &StandardFont) -> Option<FontData> {
     match font {
         StandardFont::Helvetica => Some(Arc::new(
@@ -320,10 +321,10 @@ fn get_standard(font: &StandardFont) -> Option<FontData> {
             &include_bytes!("../assets/LiberationSerif-BoldItalic.ttf")[..],
         )),
         StandardFont::ZapfDingBats => Some(Arc::new(
-            &include_bytes!("../../hayro-interpret/assets/FoxitDingbats.pfb")[..],
+            &include_bytes!("../../hayro-font/assets/FoxitDingbats.pfb")[..],
         )),
         StandardFont::Symbol => Some(Arc::new(
-            &include_bytes!("../../hayro-interpret/assets/FoxitSymbol.pfb")[..],
+            &include_bytes!("../../hayro-font/assets/FoxitSymbol.pfb")[..],
         )),
     }
 }
@@ -333,7 +334,6 @@ fn visibility() {
     fn decryption(error: &LoadPdfError) {
         match error {
             LoadPdfError::Decryption(d) => match d {
-                DecryptionError::MissingIDEntry => {}
                 DecryptionError::PasswordProtected => {}
                 DecryptionError::InvalidEncryption => {}
                 DecryptionError::UnsupportedAlgorithm => {}

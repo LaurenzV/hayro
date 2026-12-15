@@ -24,6 +24,8 @@ pub trait Device<'a> {
         opacity: f32,
         mask: Option<SoftMask<'a>>,
         blend_mode: BlendMode,
+        isolated: bool,
+        knockout: bool,
     );
     /// Draw a run of positioned glyphs.
     fn draw_glyph_run(
@@ -42,10 +44,7 @@ pub trait Device<'a> {
     fn draw_rect(&mut self, rect: &Rect, props: DrawProps<'a>, draw_mode: &DrawMode) {
         self.draw_path(&rect.to_path(0.1), props, draw_mode);
     }
-    /// Called at the beginning of a marked content sequence (BMC/BDC).
-    ///
-    /// The tag is the marked content tag (e.g. b"P", b"Span"). The properties are the property list
-    /// dictionary.
+    /// Called at the start of a marked-content sequence with its tag and property list.
     fn begin_marked_content(&mut self, _tag: &[u8], _properties: Option<&Dict<'_>>) {}
     /// Called at the end of a marked content sequence (EMC).
     fn end_marked_content(&mut self) {}
@@ -57,7 +56,15 @@ pub struct DummyDevice;
 impl Device<'_> for DummyDevice {
     fn draw_path(&mut self, _: &BezPath, _: DrawProps<'_>, _: &DrawMode) {}
     fn push_clip_path(&mut self, _: &ClipPath) {}
-    fn push_transparency_group(&mut self, _: f32, _: Option<SoftMask<'_>>, _: BlendMode) {}
+    fn push_transparency_group(
+        &mut self,
+        _: f32,
+        _: Option<SoftMask<'_>>,
+        _: BlendMode,
+        _: bool,
+        _: bool,
+    ) {
+    }
     fn draw_glyph_run(&mut self, _: &GlyphRun<'_, '_>, _: DrawProps<'_>, _: &DrawMode) {}
     fn draw_image(&mut self, _: Image<'_, '_>, _: ImageDrawProps<'_>) {}
     fn pop_clip(&mut self) {}

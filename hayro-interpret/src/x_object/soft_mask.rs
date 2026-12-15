@@ -19,7 +19,7 @@ use std::hash::{Hash, Hasher};
 use std::ops::Deref;
 use std::rc::Rc;
 
-/// Type type of mask.
+/// The type of a soft mask.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MaskType {
     /// A luminosity mask.
@@ -109,7 +109,7 @@ impl<'a> SoftMask<'a> {
             ),
             _ => return None,
         };
-        let nesting_depth = context.nesting_depth() + 1;
+        let nesting_depth = context.nesting_depth().saturating_add(1);
         let parent_resources_key = group
             .resources
             .is_none()

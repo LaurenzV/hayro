@@ -1,5 +1,3 @@
-//! Palettes (I.5.3.4, I.5.3.5).
-
 use crate::*;
 
 #[test]
@@ -36,6 +34,11 @@ fn out_of_range_indices() {
 #[test]
 fn cdef() {
     check("palette_cdef", reference("palette_basic"));
+}
+
+#[test]
+fn signed_indices() {
+    check("palette_signed_indices", reference("palette_basic"));
 }
 
 #[test]

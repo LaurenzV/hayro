@@ -1,5 +1,3 @@
-//! Main header syntax and image geometry (Annex A, B.2-B.5).
-
 use crate::*;
 
 #[test]
@@ -104,6 +102,11 @@ fn signed_12() {
 #[test]
 fn signed_16() {
     check("codestream_signed_16", reference("main_r_16bit"));
+}
+
+#[test]
+fn signed_16_samples() {
+    check_signed("codestream_signed_16", "codestream_precision_16");
 }
 
 #[test]
@@ -303,6 +306,22 @@ fn reserved_marker() {
 #[test]
 fn tile_size_huge() {
     check("codestream_tile_size_huge", reference("main_r"));
+}
+
+#[test]
+fn out_of_range() {
+    check_in_range(
+        "codestream_out_of_range",
+        reference("codestream_out_of_range"),
+    );
+}
+
+#[test]
+fn out_of_range_signed() {
+    check_in_range(
+        "codestream_out_of_range_signed",
+        reference("codestream_out_of_range"),
+    );
 }
 
 #[test]

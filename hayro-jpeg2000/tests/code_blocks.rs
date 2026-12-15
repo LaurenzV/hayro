@@ -1,5 +1,3 @@
-//! Code-block coding styles (Annex D.6, Table A.19).
-
 use crate::*;
 
 #[test]
@@ -118,5 +116,17 @@ fn no_coding_passes() {
     check(
         "code_blocks_no_coding_passes",
         reference("code_blocks_no_coding_passes"),
+    );
+}
+
+#[test]
+fn bypass_data_exhausted_strict() {
+    check_error(
+        "code_blocks_bypass_data_exhausted",
+        DecodeSettings {
+            strict: true,
+            ..Default::default()
+        },
+        "failed to decode code-block",
     );
 }

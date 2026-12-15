@@ -17,8 +17,7 @@ pub struct Array<'a> {
     ctx: ReaderContext<'a>,
 }
 
-// Note that this is not structural equality, i.e. two arrays with the same
-// items are still considered different if they have different whitespaces.
+// Compares raw bytes, so white space matters.
 impl PartialEq for Array<'_> {
     fn eq(&self, other: &Self) -> bool {
         self.data == other.data
@@ -41,6 +40,20 @@ impl<'a> Array<'a> {
         T: ObjectLike<'a>,
     {
         ResolvedArrayIter::new(self.data, &self.ctx)
+    }
+
+    /// Returns an iterator over the entries that resolve to `T`, skipping all others.
+    #[allow(
+        private_bounds,
+        reason = "users shouldn't be able to implement `ObjectLike` for custom objects."
+    )]
+    pub fn filter_iter<T>(&self) -> impl Iterator<Item = T> + 'a
+    where
+        T: ObjectLike<'a>,
+    {
+        let ctx = self.ctx.clone();
+        self.raw_iter()
+            .filter_map(move |item| item.resolve(&ctx)?.try_into().ok())
     }
 
     /// Return a flex iterator over the items in the array.
@@ -149,8 +162,7 @@ impl<'a> Iterator for ArrayIter<'a> {
             return None;
         }
 
-        // The array was validated by skipping its items, which accepts some items that
-        // can't be read.
+        // Skipping accepts some items that can't be read.
         self.reader
             .read_with_context::<MaybeRef<Object<'_>>>(&self.ctx)
     }
@@ -451,6 +463,36 @@ mod tests {
         let res = array_impl(b"[34 /quotedbl /# 37 /percent]").unwrap();
         assert_eq!(res.len(), 5);
         assert!(matches!(&res[2], Object::Name(name) if name.as_ref() == b"#"));
+    }
+
+    #[test]
+    fn array_with_lone_plus() {
+        let array = Array::from_bytes(b"[+ 1]").unwrap();
+        assert_eq!(array.iter::<i32>().collect::<Vec<_>>(), vec![0, 1]);
+    }
+
+    #[test]
+    fn filter_iter_skips_other_entries() {
+        let array = Array::from_bytes(b"[1 /Name 2 99 0 R (3) 3]").unwrap();
+        assert_eq!(
+            array.filter_iter::<i32>().collect::<Vec<_>>(),
+            vec![1, 2, 3]
+        );
+    }
+
+    #[test]
+    fn array_with_stray_delimiters() {
+        let numbers = array_impl(b"[1 ) 2 } { > 3]")
+            .unwrap()
+            .into_iter()
+            .filter_map(|o| i32::try_from(o).ok())
+            .collect::<Vec<_>>();
+        assert_eq!(numbers, vec![1, 2, 3]);
+    }
+
+    #[test]
+    fn array_with_unclosed_dict_end() {
+        assert!(Array::from_bytes(b"[1 2 >> 3]").is_none());
     }
 
     #[test]

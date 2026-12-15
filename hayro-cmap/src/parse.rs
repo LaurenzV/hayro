@@ -1,7 +1,7 @@
 use alloc::boxed::Box;
 use alloc::vec::Vec;
 
-use hayro_postscript::{Object, Scanner};
+use hayro_postscript::{Number, Scanner, Token};
 
 #[cfg(feature = "embed-cmaps")]
 use crate::bcmap;
@@ -20,23 +20,31 @@ pub(crate) fn parse_inner<'a>(
     get_cmap: impl Fn(CMapName<'_>) -> Option<&'a [u8]> + Clone + 'a,
     depth: u32,
 ) -> Option<CMap> {
-    // Prevent stack overflow for malicious cmap files or circular references.
     if depth >= MAX_NESTING_DEPTH {
         return None;
     }
 
-    // Check if it's in our custom embedded cmap format.
     #[cfg(feature = "embed-cmaps")]
     if data.starts_with(b"bcmap") {
         return bcmap::parse(data, get_cmap, depth);
     }
 
+    parse_text(data, None, |name| {
+        parse_inner(get_cmap(name)?, get_cmap.clone(), depth + 1)
+    })
+}
+
+pub(crate) fn parse_text(
+    data: &[u8],
+    supplied_base: Option<CMap>,
+    get_cmap: impl Fn(CMapName<'_>) -> Option<CMap>,
+) -> Option<CMap> {
     let mut scanner = Scanner::new(data);
     let mut ctx = Context {
         buf: Vec::new(),
         get_cmap,
     };
-    let mut _codespace_ranges = Vec::new();
+    let mut codespace_ranges = Vec::new();
     let mut ranges = PartitionedRanges::new();
     let mut notdef_ranges = PartitionedRanges::new();
     let mut bf_entries = Vec::new();
@@ -47,18 +55,17 @@ pub(crate) fn parse_inner<'a>(
     let mut supplement = None;
     let mut cmap_name = None;
     let mut writing_mode = None;
-    let mut last_name: Option<Vec<u8>> = None;
+    let mut last = None;
 
     while !scanner.at_end() {
-        let obj = scanner.parse_object().ok()?;
+        let obj = scanner.parse_token().ok()?;
+        let prev = last.replace(obj.clone());
 
-        let Object::Name(name) = &obj else { continue };
+        let Token::Name(name) = &obj else { continue };
 
         if name.is_literal() {
             match name.as_str() {
-                // Strictly speaking, Registry and Ordering should be strings,
-                // but some PDF generators emit names instead, so be lenient
-                // and try both.
+                // Some generators emit Registry/Ordering as names instead of strings.
                 Some("Registry") => {
                     registry = parse_string_or_name(&mut scanner);
                 }
@@ -66,22 +73,20 @@ pub(crate) fn parse_inner<'a>(
                     ordering = parse_string_or_name(&mut scanner);
                 }
                 Some("Supplement") => {
-                    supplement = scanner.parse_number().ok().map(|n| n.as_i32());
+                    supplement = parse_integer(&mut scanner).and_then(|n| i32::try_from(n).ok());
                 }
                 Some("CMapName") => {
-                    cmap_name = scanner.parse_name().ok().and_then(|n| n.decode().ok());
+                    cmap_name = scanner.parse_name().ok().map(|n| n.as_bytes().to_vec());
                 }
                 Some("WMode") => {
                     writing_mode = parse_writing_mode(&mut scanner);
                 }
-                _ => {
-                    last_name = name.decode().ok();
-                }
+                _ => {}
             }
         } else {
             match name.as_str() {
                 Some("begincodespacerange") => {
-                    parse_codespace_range(&mut scanner, &mut _codespace_ranges, &mut ctx)?;
+                    parse_codespace_range(&mut scanner, &mut codespace_ranges, &mut ctx)?;
                 }
                 Some("begincidrange") => {
                     parse_range(&mut scanner, &mut ranges, &mut ctx, "endcidrange")?;
@@ -102,26 +107,30 @@ pub(crate) fn parse_inner<'a>(
                     parse_bf_range(&mut scanner, &mut bf_entries, &mut ctx)?;
                 }
                 Some("usecmap") => {
-                    let nested_data = (ctx.get_cmap)(CMapName::from_bytes(last_name.as_deref()?))?;
+                    let Some(Token::Name(operand)) = prev else {
+                        return None;
+                    };
 
-                    base = Some(Box::new(parse_inner(
-                        nested_data,
-                        ctx.get_cmap.clone(),
-                        depth + 1,
-                    )?));
+                    if !operand.is_literal() {
+                        return None;
+                    }
+
+                    if supplied_base.is_none() {
+                        base = Some(Box::new((ctx.get_cmap)(CMapName::from_bytes(
+                            operand.as_bytes(),
+                        ))?));
+                    }
                 }
                 _ => {}
             }
         }
     }
 
-    // Since we will use binary search for finding the correct entry, sort now.
     ranges.sort();
     notdef_ranges.sort();
     bf_entries.sort_by_key(|a| a.range.start);
 
-    // See PDFJS-3323, which has an invalid CIDSystemInfo entry.
-    // We ignore it if it's invalid.
+    // PDFJS-3323 has an invalid CIDSystemInfo, which is ignored.
     let character_collection = if let (Some(registry), Some(ordering), Some(supplement)) =
         (registry, ordering, supplement)
     {
@@ -141,26 +150,33 @@ pub(crate) fn parse_inner<'a>(
 
     Some(CMap {
         metadata,
-        _codespace_ranges,
+        codespace_ranges,
         cid_ranges: ranges,
         notdef_ranges,
         bf_entries,
-        base,
+        base: supplied_base.map(Box::new).or(base),
     })
 }
 
 fn parse_writing_mode(scanner: &mut Scanner<'_>) -> Option<WritingMode> {
-    match scanner.parse_number().ok()?.as_i32() {
+    match parse_integer(scanner)? {
         0 => Some(WritingMode::Horizontal),
         1 => Some(WritingMode::Vertical),
         _ => None,
     }
 }
 
+fn parse_integer(scanner: &mut Scanner<'_>) -> Option<i64> {
+    match scanner.parse_number().ok()? {
+        Number::Integer(n) => Some(n),
+        Number::Real(_) => None,
+    }
+}
+
 fn parse_string_or_name(scanner: &mut Scanner<'_>) -> Option<Vec<u8>> {
-    match scanner.parse_object().ok()? {
-        Object::String(s) => s.decode().ok(),
-        Object::Name(n) => n.decode().ok(),
+    match scanner.parse_token().ok()? {
+        Token::String(s) => s.decode().ok(),
+        Token::Name(n) => Some(n.as_bytes().to_vec()),
         _ => None,
     }
 }
@@ -171,7 +187,7 @@ fn parse_codespace_range<F>(
     ctx: &mut Context<F>,
 ) -> Option<()> {
     loop {
-        let obj = scanner.parse_object().ok()?;
+        let obj = scanner.parse_token().ok()?;
 
         if name_matches(&obj, "endcodespacerange") {
             return Some(());
@@ -200,7 +216,7 @@ fn parse_range<F>(
     end_marker: &str,
 ) -> Option<()> {
     loop {
-        let obj = scanner.parse_object().ok()?;
+        let obj = scanner.parse_token().ok()?;
 
         if name_matches(&obj, end_marker) {
             return Some(());
@@ -209,7 +225,7 @@ fn parse_range<F>(
         let start = extract_u32_code(&obj, &mut ctx.buf)?;
         let byte_len = ctx.buf.len();
         let end = read_u32_code(scanner, &mut ctx.buf)?;
-        let cid_start = u32::try_from(scanner.parse_number().ok()?.as_i32()).ok()?;
+        let cid_start = u32::try_from(parse_integer(scanner)?).ok()?;
 
         ranges.push(
             byte_len,
@@ -228,7 +244,7 @@ fn parse_char<F>(
     end_marker: &str,
 ) -> Option<()> {
     loop {
-        let obj = scanner.parse_object().ok()?;
+        let obj = scanner.parse_token().ok()?;
 
         if name_matches(&obj, end_marker) {
             return Some(());
@@ -236,7 +252,7 @@ fn parse_char<F>(
 
         let code = extract_u32_code(&obj, &mut ctx.buf)?;
         let byte_len = ctx.buf.len();
-        let cid_start = u32::try_from(scanner.parse_number().ok()?.as_i32()).ok()?;
+        let cid_start = u32::try_from(parse_integer(scanner)?).ok()?;
 
         ranges.push(
             byte_len,
@@ -257,7 +273,7 @@ fn parse_bf_char<F>(
     ctx: &mut Context<F>,
 ) -> Option<()> {
     loop {
-        let obj = scanner.parse_object().ok()?;
+        let obj = scanner.parse_token().ok()?;
 
         if name_matches(&obj, "endbfchar") {
             return Some(());
@@ -267,12 +283,15 @@ fn parse_bf_char<F>(
         let dst = scanner.parse_string().ok()?;
         dst.decode_into(&mut ctx.buf).ok()?;
 
+        let Some(dst_base) = decode_be(&ctx.buf) else {
+            continue;
+        };
         entries.push(BfRange {
             range: Range {
                 start: code,
                 end: code,
             },
-            dst_base: decode_be(&ctx.buf)?,
+            dst_base,
         });
     }
 }
@@ -283,7 +302,7 @@ fn parse_bf_range<F>(
     ctx: &mut Context<F>,
 ) -> Option<()> {
     loop {
-        let obj = scanner.parse_object().ok()?;
+        let obj = scanner.parse_token().ok()?;
 
         if name_matches(&obj, "endbfrange") {
             return Some(());
@@ -292,31 +311,39 @@ fn parse_bf_range<F>(
         let start = extract_u32_code(&obj, &mut ctx.buf)?;
         let end = read_u32_code(scanner, &mut ctx.buf)?;
 
-        let next = scanner.parse_object().ok()?;
+        let next = scanner.parse_token().ok()?;
 
         match &next {
-            Object::String(s) => {
+            Token::String(s) => {
                 s.decode_into(&mut ctx.buf).ok()?;
 
+                let Some(dst_base) = decode_be(&ctx.buf) else {
+                    continue;
+                };
                 entries.push(BfRange {
                     range: Range { start, end },
-                    dst_base: decode_be(&ctx.buf)?,
+                    dst_base,
                 });
             }
-            Object::Array(array) => {
-                let mut array_scanner = array.objects();
-
+            _ if name_matches(&next, "[") => {
                 for code in start..=end {
-                    let s = array_scanner.parse_string().ok()?;
+                    let s = scanner.parse_string().ok()?;
                     s.decode_into(&mut ctx.buf).ok()?;
 
+                    let Some(dst_base) = decode_be(&ctx.buf) else {
+                        continue;
+                    };
                     entries.push(BfRange {
                         range: Range {
                             start: code,
                             end: code,
                         },
-                        dst_base: decode_be(&ctx.buf)?,
+                        dst_base,
                     });
+                }
+
+                if !name_matches(&scanner.parse_token().ok()?, "]") {
+                    return None;
                 }
             }
             _ => return None,
@@ -324,7 +351,6 @@ fn parse_bf_range<F>(
     }
 }
 
-/// Convert the buffer into native-endian u16, so that we can use `String::from_utf16`.
 fn decode_be(bytes: &[u8]) -> Option<Vec<u16>> {
     if bytes.is_empty() {
         return None;
@@ -333,9 +359,7 @@ fn decode_be(bytes: &[u8]) -> Option<Vec<u16>> {
     let mut out = Vec::with_capacity(bytes.len().div_ceil(2));
     let mut i = 0;
 
-    // My understanding is that the bf strings should always be UTF16-BE encoded,
-    // but it seems like some PDFs only have a single byte there? I guess we just
-    // pad them? Wasn't able to find anything specific in the specifications.
+    // Some files have odd-length bf strings; treat the leading byte as its own unit.
     if !bytes.len().is_multiple_of(2) {
         out.push(u16::from(bytes[0]));
         i = 1;
@@ -357,8 +381,8 @@ fn read_u32_code(scanner: &mut Scanner<'_>, buf: &mut Vec<u8>) -> Option<u32> {
 }
 
 #[inline]
-fn extract_u32_code(obj: &Object<'_>, buf: &mut Vec<u8>) -> Option<u32> {
-    let Object::String(s) = obj else { return None };
+fn extract_u32_code(obj: &Token<'_>, buf: &mut Vec<u8>) -> Option<u32> {
+    let Token::String(s) = obj else { return None };
     s.decode_into(buf).ok()?;
     bytes_to_u32(buf)
 }
@@ -377,6 +401,6 @@ fn bytes_to_u32(bytes: &[u8]) -> Option<u32> {
     Some(val)
 }
 
-fn name_matches(obj: &Object<'_>, expected: &str) -> bool {
-    matches!(obj, Object::Name(name) if !name.is_literal() && name.as_str() == Some(expected))
+fn name_matches(obj: &Token<'_>, expected: &str) -> bool {
+    matches!(obj, Token::Name(name) if !name.is_literal() && name.as_str() == Some(expected))
 }

@@ -1,8 +1,8 @@
 use crate::StrokeProps;
 use crate::color::{AlphaColor, ColorComponents, ColorSpace};
 use crate::context::Context;
-use crate::convert::{convert_line_cap, convert_line_join};
-use crate::font::{Font, UNITS_PER_EM};
+use crate::convert::{convert_dash_array, convert_line_cap, convert_line_join};
+use crate::font::{CharCode, Font, UNITS_PER_EM};
 use crate::function::{Function, TransferFunction};
 use crate::interpret::text::TextRenderingMode;
 use crate::pattern::Pattern;
@@ -26,8 +26,7 @@ pub enum ActiveTransferFunction {
 }
 
 impl ActiveTransferFunction {
-    /// Apply the transfer function to the RGB channels of an RGBA color.
-    /// The alpha channel is left unchanged.
+    /// Apply the transfer function to the RGB channels of a color.
     pub fn apply(&self, color: &AlphaColor) -> AlphaColor {
         let mut rgba = color.components();
 
@@ -51,7 +50,6 @@ impl ActiveTransferFunction {
         match self {
             Self::Single(function) => function.apply_to(values),
             Self::Four(functions) => {
-                // Since we are converting to RGB, we only need the first three.
                 for (channel, function) in functions[..3].iter().enumerate() {
                     function.apply_to_stride(&mut values[channel..], 3);
                 }
@@ -66,7 +64,6 @@ pub(crate) enum ClipType {
     Real,
 }
 
-/// The graphics state.
 #[derive(Clone, Debug)]
 pub(crate) struct State<'a> {
     pub(crate) ctm: Affine,
@@ -101,10 +98,7 @@ impl<'a> State<'a> {
 
 #[derive(Clone, Debug)]
 pub(crate) enum TextStateFont<'a> {
-    /// The font in the text state was explicitly set and resolves to a valid
-    /// font.
     Font(Font<'a>),
-    /// The font was not set or an invalid font was set.
     Fallback(Font<'a>),
 }
 
@@ -123,7 +117,7 @@ impl<'a> Deref for TextStateFont<'a> {
 pub(crate) struct TextState<'a> {
     pub(crate) char_space: f32,
     pub(crate) word_space: f32,
-    // Note that this stores 1/100 of the actual scaling.
+    // In percent, as given by `Tz`.
     pub(crate) horizontal_scaling: f32,
     pub(crate) leading: f32,
     pub(crate) font: Option<TextStateFont<'a>>,
@@ -134,8 +128,6 @@ pub(crate) struct TextState<'a> {
     pub(crate) text_matrix: Affine,
     pub(crate) text_line_matrix: Affine,
 
-    // When setting the text rendering mode to `clip`, the glyphs should instead be collected
-    // as paths and then applied as 1 single clip path. This field stores those clip paths.
     pub(crate) clip_paths: BezPath,
 }
 
@@ -181,7 +173,7 @@ impl<'a> TextState<'a> {
         self.text_matrix *= Affine::new([1.0, 0.0, 0.0, 1.0, tx as f64, ty as f64]);
     }
 
-    pub(crate) fn apply_code_advance(&mut self, char_code: u32, code_len: usize) {
+    pub(crate) fn apply_code_advance(&mut self, char_code: CharCode) {
         let glyph_advance = self
             .font
             .as_ref()
@@ -189,7 +181,7 @@ impl<'a> TextState<'a> {
             .unwrap_or(Vec2::ZERO);
         let horizontal = self.font_horizontal();
 
-        let word_space = if char_code == 32 && code_len == 1 {
+        let word_space = if char_code == (CharCode { value: 32, len: 1 }) {
             self.word_space
         } else {
             0.0
@@ -226,7 +218,7 @@ impl Default for TextState<'_> {
             horizontal_scaling: 100.0,
             leading: 0.0,
             font: None,
-            // Not in the specification, but we just define it so we don't need to use an option.
+            // Unspecified; defaulted to avoid an `Option`.
             font_size: 1.0,
             render_mode: TextRenderingMode::default(),
             text_matrix: Affine::IDENTITY,
@@ -237,7 +229,6 @@ impl Default for TextState<'_> {
     }
 }
 
-/// Paint parameters for strokes or fills.
 #[derive(Clone, Debug)]
 pub(crate) struct PaintState<'a> {
     pub(crate) color: ColorComponents,
@@ -257,7 +248,6 @@ impl Default for PaintState<'_> {
     }
 }
 
-/// Compositing parameters.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct CompositingState<'a> {
     pub(crate) soft_mask: Option<SoftMask<'a>>,
@@ -375,11 +365,7 @@ pub(crate) fn handle_gs_single<'a>(
             let dash_phase = iter.next()?.into_number()?.as_f32();
 
             context.stroke_props_mut().dash_offset = dash_phase;
-            context.stroke_props_mut().dash_array = dash_array
-                .iter::<f32>()
-                // kurbo apparently cannot properly deal with offsets that are exactly 0.
-                .map(|n| if n == 0.0 { 0.01 } else { n })
-                .collect();
+            context.stroke_props_mut().dash_array = convert_dash_array(&dash_array);
         }
         "Type" => {}
         _ => {}

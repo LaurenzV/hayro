@@ -1,14 +1,14 @@
 //! Reading and querying the xref table of a PDF file.
 
-use crate::crypto::{DecryptionError, DecryptionTarget, Decryptor, get};
+use crate::crypto::{DecryptionError, DecryptionTarget, Decryptor};
 use crate::data::Data;
 use crate::metadata::Metadata;
 use crate::object::Name;
 use crate::object::ObjectIdentifier;
 use crate::object::Stream;
 use crate::object::dict::keys::{
-    AUTHOR, CREATION_DATE, CREATOR, ENCRYPT, FIRST, ID, INDEX, INFO, KEYWORDS, MOD_DATE, N,
-    OCPROPERTIES, PAGES, PREV, PRODUCER, ROOT, SIZE, SUBJECT, TITLE, TYPE, VERSION, W, XREF_STM,
+    AUTHOR, CREATION_DATE, CREATOR, ENCRYPT, FIRST, ID, INDEX, INFO, KEYWORDS, METADATA, MOD_DATE,
+    N, OCPROPERTIES, PAGES, PREV, PRODUCER, ROOT, SIZE, SUBJECT, TITLE, TYPE, VERSION, W, XREF_STM,
 };
 use crate::object::dict::probe_dict;
 use crate::object::indirect::IndirectObject;
@@ -28,7 +28,7 @@ use alloc::vec;
 use alloc::vec::Vec;
 use core::cmp::max;
 use core::iter;
-use core::ops::Deref;
+use core::ops::{Deref, Range};
 
 pub(crate) const XREF_ENTRY_LEN: usize = 20;
 
@@ -38,7 +38,6 @@ pub(crate) enum XRefError {
     Encryption(DecryptionError),
 }
 
-/// Parse the "root" xref from the PDF.
 pub(crate) fn root_xref(data: PdfData, password: &[u8]) -> Result<XRef, XRefError> {
     let mut xref_map = FxHashMap::default();
     let xref_pos = find_last_xref_pos(data.as_ref()).ok_or(XRefError::Unknown)?;
@@ -54,7 +53,6 @@ pub(crate) fn root_xref(data: PdfData, password: &[u8]) -> Result<XRef, XRefErro
     )
 }
 
-/// Try to manually parse the PDF to build an xref table and trailer dictionary.
 pub(crate) fn fallback(data: PdfData, password: &[u8]) -> Option<XRef> {
     let (xref_map, xref_input) = fallback_xref_map(&data, password);
 
@@ -88,11 +86,9 @@ fn fallback_xref_map_inner<'a>(
 
         let mut old_r = r.clone();
 
-        // First try to check if we have an object identifier.
         if r.peek_byte().is_some_and(|b: u8| b.is_ascii_digit()) {
             if let Some(obj_id) = r.read::<ObjectIdentifier>(&dummy_ctx) {
                 let mut cloned = r.clone();
-                // Check that the object following it is actually valid before inserting it.
                 cloned.skip_white_spaces_and_comments();
                 if cloned.skip::<Object<'_>>(false).is_some() {
                     xref_map.insert(obj_id, EntryType::Normal(cur_pos));
@@ -100,12 +96,9 @@ fn fallback_xref_map_inner<'a>(
                     dummy_ctx.set_obj_number(obj_id);
                 }
             } else {
-                // There must be a white space before the next object number.
                 r.forward_while(|b| !is_white_space_character(b));
             }
         } else {
-            // Then, try to check whether we have a dictionary, in particular a trailer
-            // dictionary.
             let mut probe_reader = r.clone();
             if r.peek_bytes(2).is_some_and(|b| b == b"<<")
                 && let Some(probe) =
@@ -132,30 +125,23 @@ fn fallback_xref_map_inner<'a>(
                                 after_dict.skip_white_spaces_and_comments();
                                 after_dict.forward_tag(b"stream").is_some()
                             }
-                            && let Some(stream) = old_r.read::<Stream<'_>>(&dummy_ctx)
+                            && let Some(stream) = old_r.read_indirect::<Stream<'_>>(&dummy_ctx)
                             && let Some(last_obj_num) = last_obj_num
                             && let Some(obj_stream) = ObjectStream::new(&stream)
                         {
-                            for (idx, (obj_num, offset)) in obj_stream.offsets.iter().enumerate() {
-                                if offset.is_none() {
+                            for (idx, (obj_num, range)) in obj_stream.members.iter().enumerate() {
+                                if range.is_none() {
                                     continue;
                                 }
 
-                                let id = ObjectIdentifier::new(*obj_num as i32, 0);
-                                // If we already found an entry for that object number that was not
-                                // inside an object stream. Somewhat arbitrary and maybe
-                                // we can do better, but that seems to work for the current
-                                // set of tests.
+                                let id = ObjectIdentifier::new(*obj_num, 0);
                                 if xref_map
                                     .get(&id)
                                     .is_none_or(|e| !matches!(e, &EntryType::Normal(_)))
                                 {
                                     xref_map.insert(
                                         id,
-                                        EntryType::ObjStream(
-                                            last_obj_num.obj_number as u32,
-                                            idx as u32,
-                                        ),
+                                        EntryType::ObjStream(last_obj_num.obj_number, idx as u32),
                                     );
                                 }
                             }
@@ -163,9 +149,6 @@ fn fallback_xref_map_inner<'a>(
                     }
                 }
             } else {
-                // We can skip everything until the next white space character,
-                // as there cannot possibly be any new dictionary/object identifier
-                // until then.
                 let old_pos = r.offset;
                 r.forward_while(|b| !is_white_space_character(b));
                 if r.offset == old_pos {
@@ -179,7 +162,6 @@ fn fallback_xref_map_inner<'a>(
         }
     }
 
-    // Try to choose the right trailer dict by doing basic validation.
     let mut trailer_dict = None;
 
     for dict in trailer_dicts {
@@ -203,7 +185,7 @@ fn fallback_xref_map_inner<'a>(
                     }
                     Some(EntryType::ObjStream(obj_num, idx)) => {
                         if let Some(EntryType::Normal(offset)) =
-                            xref_map.get(&ObjectIdentifier::new(*obj_num as i32, 0))
+                            xref_map.get(&ObjectIdentifier::new(*obj_num, 0))
                         {
                             let mut reader = Reader::new(&data.as_ref()[*offset..]);
 
@@ -240,10 +222,7 @@ fn fallback_xref_map_inner<'a>(
         .is_some_and(|t| t.contains_key(ENCRYPT));
 
     if has_encryption && recurse {
-        // The problem is that in this case, we have used a dummy reader context which does not have
-        // a decryptor. Therefore, we were unable to decrypt any of the object streams and missed
-        // all objects that are inside of such a stream. Therefore, we need to redo the process
-        // using a `ReaderContext` that does have the ability to decrypt.
+        // Redo with a decrypting context to find objects in encrypted object streams.
         if let Ok(xref) = XRef::new(
             data.clone(),
             xref_map.clone(),
@@ -283,26 +262,22 @@ impl XRef {
         repaired: bool,
         password: &[u8],
     ) -> Result<Self, XRefError> {
-        // This is a bit hacky, but the problem is we can't read the resolved trailer dictionary
-        // before we actually created the xref struct. So we first create it using dummy data
-        // and then populate the data.
+        // The trailer can only be resolved once the xref exists.
         let trailer_data = TrailerData::dummy();
 
         let mut xref = Self(Inner::Some(Arc::new(SomeRepr {
             data: Arc::new(Data::new(data)),
             map: Arc::new(RwLock::new(MapRepr { xref_map, repaired })),
-            decryptor: Arc::new(Decryptor::None),
+            decryptor: None,
             has_ocgs: false,
             metadata: Arc::new(Metadata::default()),
             trailer_data,
             password: password.to_vec(),
         })));
 
-        // We read the trailer twice, once to determine the encryption used and then a second
-        // time to resolve the catalog dictionary, etc. This allows us to support catalog dictionaries
-        // that are stored in an encrypted object stream.
+        // Read the trailer twice so the catalog can be in an encrypted object stream.
 
-        let decryptor = {
+        let mut decryptor = {
             match input {
                 XRefInput::TrailerDictData(trailer_dict_data) => {
                     let mut r = Reader::new(trailer_dict_data);
@@ -313,7 +288,7 @@ impl XRef {
 
                     get_decryptor(&trailer_dict, password)?
                 }
-                XRefInput::RootRef(_) => Decryptor::None,
+                XRefInput::RootRef(_) => None,
             }
         };
 
@@ -321,7 +296,7 @@ impl XRef {
             Inner::Dummy => unreachable!(),
             Inner::Some(r) => {
                 let mutable = Arc::make_mut(r);
-                mutable.decryptor = Arc::new(decryptor.clone());
+                mutable.decryptor = decryptor.clone().map(Arc::new);
             }
         }
 
@@ -343,6 +318,13 @@ impl XRef {
                     .unwrap_or_default();
                 let pages_ref = root.get_ref(PAGES).ok_or(XRefError::Unknown)?;
                 let has_ocgs = root.get::<Dict<'_>>(OCPROPERTIES).is_some();
+
+                if let Some(decryptor) = &mut decryptor
+                    && let Some(metadata_ref) = root.get_ref(METADATA)
+                {
+                    decryptor.set_metadata_id(metadata_ref.into());
+                }
+
                 let version = root
                     .get::<Name<'_>>(VERSION)
                     .and_then(|v| PdfVersion::from_bytes(v.deref()));
@@ -374,7 +356,7 @@ impl XRef {
             Inner::Some(r) => {
                 let mutable = Arc::make_mut(r);
                 mutable.trailer_data = trailer_data;
-                mutable.decryptor = Arc::new(decryptor);
+                mutable.decryptor = decryptor.map(Arc::new);
                 mutable.has_ocgs = has_ocgs;
                 mutable.metadata = Arc::new(metadata);
             }
@@ -434,7 +416,7 @@ impl XRef {
                             EntryType::Normal(o) => (*o, 0),
                             EntryType::ObjStream(id, index) => {
                                 if let Some(EntryType::Normal(offset)) =
-                                    locked.xref_map.get(&ObjectIdentifier::new(*id as i32, 0))
+                                    locked.xref_map.get(&ObjectIdentifier::new(*id, 0))
                                 {
                                     (*offset, *index)
                                 } else {
@@ -447,8 +429,6 @@ impl XRef {
                     })
                     .collect::<Vec<_>>();
 
-                // Try to yield in the order the objects appeared in the
-                // PDF.
                 elements.sort_by_key(|e1| e1.1);
 
                 let mut iter = elements.into_iter();
@@ -458,7 +438,6 @@ impl XRef {
                         if let Some(obj) = self.get_with(next.0, &ReaderContext::new(self, false)) {
                             return Some(obj);
                         } else {
-                            // Skip invalid objects.
                             continue;
                         }
                     }
@@ -489,11 +468,7 @@ impl XRef {
         match &self.0 {
             Inner::Dummy => false,
             Inner::Some(r) => {
-                if matches!(r.decryptor.as_ref(), Decryptor::None) {
-                    false
-                } else {
-                    !ctx.in_content_stream() && !ctx.in_object_stream()
-                }
+                r.decryptor.is_some() && !ctx.in_content_stream() && !ctx.in_object_stream()
             }
         }
     }
@@ -503,11 +478,14 @@ impl XRef {
         &self,
         id: ObjectIdentifier,
         data: &[u8],
-        target: DecryptionTarget,
+        target: DecryptionTarget<'_>,
     ) -> Option<Vec<u8>> {
         match &self.0 {
             Inner::Dummy => Some(data.to_vec()),
-            Inner::Some(r) => r.decryptor.decrypt(id, data, target),
+            Inner::Some(r) => match &r.decryptor {
+                Some(decryptor) => decryptor.decrypt(id, data, target),
+                None => Some(data.to_vec()),
+            },
         }
     }
 
@@ -521,7 +499,6 @@ impl XRef {
         self.get_with(id, &ctx)
     }
 
-    /// Return the object with the given identifier.
     #[allow(private_bounds)]
     pub(crate) fn get_with<'a, T>(
         &'a self,
@@ -538,7 +515,6 @@ impl XRef {
         // The flag must describe the map this entry came from.
         let (entry, was_repaired) = {
             let locked = repr.map.get();
-            // References to undefined objects are treated as null.
             (*locked.xref_map.get(&id)?, locked.repaired)
         };
 
@@ -558,8 +534,7 @@ impl XRef {
                         return Some(object.get());
                     }
                 } else {
-                    // There is a valid object at the offset, it's just not of the type the caller
-                    // expected, which is fine.
+                    // A valid object of another type needs no repair.
                     if r.skip::<IndirectObject<Object<'_>>>(false).is_some() {
                         return None;
                     }
@@ -568,15 +543,12 @@ impl XRef {
                 self.repair_and_get(id, caller_ctx, was_repaired)
             }
             EntryType::ObjStream(obj_stram_gen_num, index) => {
-                // Generation number is implicitly 0.
-                let obj_stream_id = ObjectIdentifier::new(obj_stram_gen_num as i32, 0);
+                let obj_stream_id = ObjectIdentifier::new(obj_stram_gen_num, 0);
 
                 if obj_stream_id == id || ctx.parent_chain_contains(&id) {
                     return None;
                 }
 
-                // An object stream is a stream, so it can't itself be stored in an object
-                // stream (ISO 32000-2, 7.5.7).
                 if !matches!(
                     repr.map.get().xref_map.get(&obj_stream_id),
                     Some(EntryType::Normal(_))
@@ -588,7 +560,7 @@ impl XRef {
 
                 let object_stream = repr.data.object_stream(obj_stream_id, &ctx)?;
 
-                if object_stream.obj_number(index) == Some(id.obj_number as u32) {
+                if object_stream.obj_number(index) == Some(id.obj_number) {
                     return object_stream.get(index, &ctx);
                 }
 
@@ -606,32 +578,19 @@ impl XRef {
     where
         T: ObjectLike<'a>,
     {
-        // The xref table is broken, try to repair if not already repaired.
         if was_repaired {
             None
         } else {
             self.repair();
 
-            // Now try reading again.
             self.get_with::<T>(id, ctx)
         }
     }
 }
 
-/// An input that is passed to the xref constructor so that we can fully resolve
-/// the PDF.
 #[derive(Debug, Copy, Clone)]
 pub(crate) enum XRefInput<'a> {
-    /// This option is going to be uesd in 99.999% of the case. It contains the
-    /// raw data of the trailer dictionary which is then going to be processed.
     TrailerDictData(&'a [u8]),
-    /// In case the trailer dictionary could not be read (for example because
-    /// it is cut-off), we just pass the object ID of the root dictionary
-    /// in case we have found one, and try our best to build the PDF just
-    /// with the information we have there.
-    ///
-    /// Note that this won't work if the document is encrypted, as we
-    /// can't access the crypto dictionary.
     RootRef(ObjectIdentifier),
 }
 
@@ -645,20 +604,14 @@ pub(crate) fn find_last_xref_pos(data: &[u8]) -> Option<usize> {
     finder.read_without_context::<i32>()?.try_into().ok()
 }
 
-/// A type of xref entry.
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]
 enum EntryType {
-    /// An indirect object that is at a specific offset in the original data.
     Normal(usize),
-    /// An indirect object that is part of an object stream. First number indicates the object
-    /// number of the _object stream_ (the generation number is always 0), the second number indicates
-    /// the index in the object stream.
     ObjStream(u32, u32),
 }
 
 type XrefMap = FxHashMap<ObjectIdentifier, EntryType>;
 
-/// Representation of a proper xref table.
 #[derive(Debug)]
 struct MapRepr {
     xref_map: XrefMap,
@@ -687,7 +640,7 @@ struct SomeRepr {
     data: Arc<Data>,
     map: Arc<RwLock<MapRepr>>,
     metadata: Arc<Metadata>,
-    decryptor: Arc<Decryptor>,
+    decryptor: Option<Arc<Decryptor>>,
     has_ocgs: bool,
     password: Vec<u8>,
     trailer_data: TrailerData,
@@ -695,9 +648,7 @@ struct SomeRepr {
 
 #[derive(Debug, Clone)]
 enum Inner {
-    /// A dummy xref table that doesn't have any entries.
     Dummy,
-    /// A proper xref table.
     Some(Arc<SomeRepr>),
 }
 
@@ -744,7 +695,6 @@ fn populate_xref_impl<'a>(data: &'a [u8], pos: usize, xref_map: &mut XrefMap) ->
     populate_xref_impl_inner(data, pos, xref_map, &mut visited)
 }
 
-/// Maximum number of allowed xref `Prev` pointers before we abort.
 const MAX_XREF_CHAIN_DEPTH: usize = 256;
 
 fn populate_xref_impl_inner<'a>(
@@ -795,7 +745,6 @@ impl Readable<'_> for SubsectionHeader {
     }
 }
 
-/// Populate the xref table, and return the trailer dict.
 fn populate_from_xref_table<'a>(
     data: &'a [u8],
     reader: &mut Reader<'a>,
@@ -814,12 +763,10 @@ fn populate_from_xref_table<'a>(
     let mut max_obj = 0;
 
     if let Some(prev) = trailer.get::<i32>(PREV) {
-        // First insert the entries from any previous xref tables.
         populate_xref_impl_inner(data, prev as usize, insert_map, visited)?;
     }
 
-    // In hybrid files, entries in `XRefStm` should have higher priority, therefore we insert them
-    // after looking at `PREV`.
+    // In hybrid files, `XRefStm` entries override `Prev` ones.
     if let Some(xref_stm) = trailer.get::<i32>(XREF_STM) {
         populate_xref_impl_inner(data, xref_stm as usize, insert_map, visited)?;
     }
@@ -835,11 +782,10 @@ fn populate_from_xref_table<'a>(
             let bytes = reader.read_bytes(XREF_ENTRY_LEN)?;
             let entry = XRefEntry::read(bytes)?;
 
-            // Specification says we should ignore any object number > SIZE, but probably
-            // not important?
+            // Entries beyond `Size` are not ignored.
             if entry.used {
                 insert_map.insert(
-                    ObjectIdentifier::new(obj_number as i32, entry.gen_number),
+                    ObjectIdentifier::new(obj_number, entry.gen_number),
                     EntryType::Normal(entry.offset),
                 );
             }
@@ -860,7 +806,6 @@ fn populate_from_xref_stream<'a>(
         .get();
 
     if let Some(prev) = stream.dict().get::<i32>(PREV) {
-        // First insert the entries from any previous xref tables.
         let _ = populate_xref_impl_inner(data, prev as usize, insert_map, visited)?;
     }
 
@@ -868,11 +813,11 @@ fn populate_from_xref_stream<'a>(
 
     let [f1_len, f2_len, f3_len] = stream.dict().get::<[u8; 3]>(W)?;
 
-    if f2_len > size_of::<u64>() as u8 {
+    if f2_len == 0 || f2_len > size_of::<u64>() as u8 {
         return None;
     }
 
-    let xref_data = stream.decoded().ok()?;
+    let xref_data = stream.decoded_data().ok()?;
     let mut xref_reader = Reader::new(xref_data.as_ref());
 
     if let Some(arr) = stream.dict().get::<Array<'_>>(INDEX) {
@@ -937,14 +882,13 @@ fn xref_stream_subsection<'a>(
         let f_type = if f1_len == 0 {
             1
         } else {
-            // We assume a length of 1.
+            // TODO: Support a first-field width other than 1.
             xref_reader.read_bytes(1)?[0]
         };
 
-        let obj_number = start + i;
+        let obj_number = start.checked_add(i)?;
 
         match f_type {
-            // We don't care about free objects.
             0 => {
                 xref_reader.skip_bytes(f2_len as usize + f3_len as usize)?;
             }
@@ -964,7 +908,7 @@ fn xref_stream_subsection<'a>(
                 };
 
                 insert_map.insert(
-                    ObjectIdentifier::new(obj_number as i32, gen_number as i32),
+                    ObjectIdentifier::new(obj_number, gen_number as i32),
                     EntryType::Normal(offset as usize),
                 );
             }
@@ -982,7 +926,7 @@ fn xref_stream_subsection<'a>(
                 };
 
                 insert_map.insert(
-                    ObjectIdentifier::new(obj_number as i32, gen_number),
+                    ObjectIdentifier::new(obj_number, gen_number),
                     EntryType::ObjStream(obj_stream_number, index),
                 );
             }
@@ -1015,82 +959,82 @@ fn read_xref_table_trailer<'a>(
     reader.read_with_context::<Dict<'_>>(ctx)
 }
 
-fn get_decryptor(trailer_dict: &Dict<'_>, password: &[u8]) -> Result<Decryptor, XRefError> {
-    if let Some(encryption_dict) = trailer_dict.get::<Dict<'_>>(ENCRYPT) {
-        let id = if let Some(id) = trailer_dict
-            .get::<Array<'_>>(ID)
-            .and_then(|a| a.flex_iter().next::<object::String<'_>>())
-        {
-            id.to_vec()
-        } else {
-            // Assume an empty ID entry.
-            vec![]
-        };
+fn get_decryptor(trailer_dict: &Dict<'_>, password: &[u8]) -> Result<Option<Decryptor>, XRefError> {
+    let Some(encryption_dict) = trailer_dict.get::<Dict<'_>>(ENCRYPT) else {
+        return Ok(None);
+    };
 
-        get(&encryption_dict, &id, password).map_err(XRefError::Encryption)
-    } else {
-        Ok(Decryptor::None)
-    }
+    let id = trailer_dict
+        .get::<Array<'_>>(ID)
+        .and_then(|a| a.flex_iter().next::<object::String<'_>>())
+        .map(|id| id.to_vec())
+        .unwrap_or_default();
+
+    Decryptor::new(&encryption_dict, &id, password)
+        .map(Some)
+        .map_err(XRefError::Encryption)
 }
 
 pub(crate) struct ObjectStream {
     data: Vec<u8>,
-    offsets: Vec<(u32, Option<usize>)>,
+    members: Vec<(u32, Option<Range<usize>>)>,
 }
 
 impl ObjectStream {
     pub(crate) fn new(stream: &Stream<'_>) -> Option<Self> {
-        let data = stream.decoded().ok()?.into_owned();
-        let offsets = Self::read_offsets(stream, &data).unwrap_or_default();
+        let data = stream.decoded_data().ok()?.into_owned();
+        let members = Self::read_members(stream, &data).unwrap_or_default();
 
-        Some(Self { data, offsets })
+        Some(Self { data, members })
     }
 
-    fn read_offsets(stream: &Stream<'_>, data: &[u8]) -> Option<Vec<(u32, Option<usize>)>> {
+    fn read_members(stream: &Stream<'_>, data: &[u8]) -> Option<Vec<(u32, Option<Range<usize>>)>> {
         let num_objects = stream.dict().get::<usize>(N)?;
         let first_offset = stream.dict().get::<usize>(FIRST)?;
 
-        let mut r = Reader::new(data);
-
-        let mut offsets = vec![];
-        let mut last_offset = None;
+        let mut r = Reader::new(data.get(..first_offset)?);
+        let mut members = vec![];
+        let mut last_start = None;
 
         for _ in 0..num_objects {
             r.skip_white_spaces_and_comments();
-            // Skip object number
             let obj_num = r.read_without_context::<u32>()?;
             r.skip_white_spaces_and_comments();
             let relative_offset = r.read_without_context::<usize>()?;
-            let offset = first_offset + relative_offset;
 
-            // Offsets must increase, otherwise any number of objects could share one member.
-            // The start of the previous member excludes the white space before it, so that
-            // offsets into that white space can't share it either.
-            if offset >= data.len() || last_offset.is_some_and(|last| offset <= last) {
-                offsets.push((obj_num, None));
-            } else {
-                let mut member = Reader::new(data);
-                member.jump(offset);
-                member.skip_white_spaces_and_comments();
-                last_offset = Some(member.offset());
-                offsets.push((obj_num, Some(member.offset())));
+            // Offsets must strictly increase, or members could overlap.
+            let start = first_offset
+                .checked_add(relative_offset)
+                .filter(|&start| start < data.len() && last_start.is_none_or(|last| start > last));
+            last_start = start.or(last_start);
+            members.push((obj_num, start.map(|start| start..data.len())));
+        }
+
+        let mut end = data.len();
+        for (_, member) in members.iter_mut().rev() {
+            if let Some(range) = member.take() {
+                let mut r = Reader::new(&data[range.start..end]);
+                r.skip_white_spaces_and_comments();
+                if !r.at_end() {
+                    *member = Some(range.start + r.offset()..end);
+                }
+                end = range.start;
             }
         }
 
-        Some(offsets)
+        Some(members)
     }
 
     fn obj_number(&self, index: u32) -> Option<u32> {
-        Some(self.offsets.get(index as usize)?.0)
+        Some(self.members.get(index as usize)?.0)
     }
 
     fn get<'a, T>(&'a self, index: u32, ctx: &ReaderContext<'a>) -> Option<T>
     where
         T: ObjectLike<'a>,
     {
-        let offset = self.offsets.get(index as usize)?.1?;
-        let mut r = Reader::new(&self.data);
-        r.jump(offset);
+        let range = self.members.get(index as usize)?.1.clone()?;
+        let mut r = Reader::new(&self.data[range]);
 
         let mut ctx = ctx.clone();
         ctx.set_in_object_stream(true);
@@ -1131,6 +1075,43 @@ fn parse_metadata(info_dict: &Dict<'_>) -> Metadata {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use alloc::format;
+
+    fn object_stream(count: usize, header: &str, body: &str) -> ObjectStream {
+        let first = header.len();
+        let len = first + body.len();
+        let data = format!(
+            "<< /N {count} /First {first} /Length {len} >> stream\n{header}{body}\nendstream"
+        );
+        let stream = Reader::new(data.as_bytes())
+            .read_indirect::<Stream<'_>>(&ReaderContext::dummy())
+            .unwrap();
+        ObjectStream::new(&stream).unwrap()
+    }
+
+    #[test]
+    fn object_stream_header_ends_at_first() {
+        let objects = object_stream(2, "1 0 ", "2 4 42");
+        assert!(objects.obj_number(1).is_none());
+    }
+
+    #[test]
+    fn object_stream_member_ends_at_next_start() {
+        let objects = object_stream(2, "1 0 2 3 ", "(a 42)");
+        let ctx = ReaderContext::dummy();
+        assert!(objects.get::<object::String<'_>>(0, &ctx).is_none());
+        assert_eq!(objects.get::<u32>(1, &ctx), Some(42));
+    }
+
+    #[test]
+    fn object_stream_duplicate_and_empty_slots() {
+        let objects = object_stream(4, "1 0 2 0 3 2 4 4 ", "11  42");
+        let ctx = ReaderContext::dummy();
+        assert_eq!(objects.get::<u32>(0, &ctx), Some(11));
+        assert!(objects.get::<Object<'_>>(1, &ctx).is_none());
+        assert!(objects.get::<Object<'_>>(2, &ctx).is_none());
+        assert_eq!(objects.get::<u32>(3, &ctx), Some(42));
+    }
 
     #[test]
     fn circular_prev_chain() {
@@ -1163,5 +1144,15 @@ mod tests {
         let data = b"xref\n0 999999999999999999999\ntrailer\n<<>>";
         let mut reader = Reader::new(data);
         assert!(read_xref_table_trailer(&mut reader, &ReaderContext::dummy()).is_none());
+    }
+
+    #[test]
+    fn xref_stream_subsection_rejects_overflowing_object_number() {
+        let data = [1, 0, 1, 0];
+        let mut xref_map = FxHashMap::default();
+        let result =
+            xref_stream_subsection(&mut Reader::new(&data), u32::MAX, 2, 1, 1, 0, &mut xref_map);
+        assert!(result.is_none());
+        assert!(xref_map.contains_key(&ObjectIdentifier::new(u32::MAX, 0)));
     }
 }

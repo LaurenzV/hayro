@@ -129,9 +129,9 @@ impl<'a> SvgRenderer<'a> {
                         let shading_paint = if let EncodedShadingType::RadialAxial(gradient) =
                             &encoded.shading_type
                             && let Some(native) =
-                                gradient.as_svg_gradient(&encoded, bbox, NATIVE_GRADIENT_TOLERANCE)
+                                gradient.as_svg_gradient(&encoded, NATIVE_GRADIENT_TOLERANCE)
                         {
-                            let gradient_key = gradient_key(shading_key, &native);
+                            let gradient_key = gradient_key(&native);
                             let gradient_id =
                                 self.gradients
                                     .insert_with(gradient_key, || CachedNativeGradient {
@@ -175,23 +175,18 @@ impl<'a> SvgRenderer<'a> {
                     }
                     Pattern::Tiling(t) => {
                         let inverse_transform = path_transform.inverse();
-                        let pattern = *t.clone();
-                        let cache_key = (pattern.clone(), inverse_transform).cache_key();
+                        let cache_key = (t.cache_key(), inverse_transform).cache_key();
 
                         if !self.tiling_patterns.contains(cache_key) {
                             self.with_dummy(|r| {
-                                t.interpret(
-                                    r,
-                                    Affine::translate((-pattern.bbox.x0, -pattern.bbox.y0)),
-                                    false,
-                                );
+                                t.interpret(r, Affine::translate((-t.bbox.x0, -t.bbox.y0)));
                             });
                         }
 
                         self.tiling_patterns
                             .insert_with(cache_key, || CachedTilingPattern {
                                 transform: inverse_transform,
-                                tiling_pattern: pattern,
+                                tiling_pattern: *t.clone(),
                             })
                     }
                 };
@@ -316,7 +311,6 @@ impl<'a> SvgRenderer<'a> {
                     -pattern.tiling_pattern.bbox.x0,
                     -pattern.tiling_pattern.bbox.y0,
                 )),
-                false,
             );
 
             self.xml.end_element();
@@ -356,7 +350,7 @@ fn rgba_to_hex(color: [f32; 4]) -> String {
     format!("#{r:02x}{g:02x}{b:02x}")
 }
 
-fn gradient_key(shading_key: u128, gradient: &SvgGradient) -> u128 {
+fn gradient_key(gradient: &SvgGradient) -> u128 {
     let kind = match &gradient.kind {
         SvgGradientKind::Linear { start, end } => (
             0_u8,
@@ -397,7 +391,7 @@ fn gradient_key(shading_key: u128, gradient: &SvgGradient) -> u128 {
         })
         .collect::<Vec<_>>();
 
-    hash128(&(shading_key, kind, transform, stops))
+    hash128(&(kind, transform, stops))
 }
 
 fn write_gradient(xml: &mut xmlwriter::XmlWriter, id: &str, gradient: &SvgGradient) {
@@ -408,10 +402,7 @@ fn write_gradient(xml: &mut xmlwriter::XmlWriter, id: &str, gradient: &SvgGradie
             xml.write_attribute("gradientUnits", "userSpaceOnUse");
             xml.write_attribute(
                 "gradientTransform",
-                &format!(
-                    "matrix({})",
-                    convert_transform(&(Affine::translate((-0.5, -0.5)) * gradient.transform))
-                ),
+                &format!("matrix({})", convert_transform(&gradient.transform)),
             );
             xml.write_attribute("x1", &start.x);
             xml.write_attribute("y1", &start.y);
@@ -429,10 +420,7 @@ fn write_gradient(xml: &mut xmlwriter::XmlWriter, id: &str, gradient: &SvgGradie
             xml.write_attribute("gradientUnits", "userSpaceOnUse");
             xml.write_attribute(
                 "gradientTransform",
-                &format!(
-                    "matrix({})",
-                    convert_transform(&(Affine::translate((-0.5, -0.5)) * gradient.transform))
-                ),
+                &format!("matrix({})", convert_transform(&gradient.transform)),
             );
             xml.write_attribute("fx", &start_center.x);
             xml.write_attribute("fy", &start_center.y);

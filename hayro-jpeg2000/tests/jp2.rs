@@ -1,5 +1,3 @@
-//! The JP2 and JPX file formats (Annex I, T.801 Annex M).
-
 use crate::*;
 
 #[test]
@@ -118,4 +116,17 @@ fn colr_first_wins() {
 #[test]
 fn colr_ycck() {
     check("jp2_colr_ycck", reference("jp2_colr_ycck"));
+}
+
+#[test]
+fn colr_sycc_signed_chroma() {
+    check(
+        "jp2_colr_sycc_signed_chroma",
+        reference("jp2_colr_sycc_444"),
+    );
+}
+
+#[test]
+fn colr_ycck_signed_chroma() {
+    check("jp2_colr_ycck_signed_chroma", reference("jp2_colr_ycck"));
 }

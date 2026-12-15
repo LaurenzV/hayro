@@ -1,4 +1,4 @@
-use super::{ColorSpace, ToRgb, U8Lookup};
+use super::{ColorSpace, ToRgb, U8Lookup, u8_to_f32};
 use crate::cache::Cache;
 use crate::function::{Function, MAX_COMPONENTS};
 use hayro_syntax::object::{Array, Name, Object};
@@ -12,15 +12,13 @@ pub(crate) struct Separation {
 }
 
 impl Separation {
-    pub(super) fn new(array: &Array<'_>, cache: &Cache) -> Option<Self> {
+    pub(super) fn new(array: &Array<'_>, cache: &Cache, depth: u8) -> Option<Self> {
         let mut iter = array.flex_iter();
-        // Skip `/Separation`
         let _ = iter.next::<Name<'_>>()?;
         let name = iter.next::<Name<'_>>()?;
-        let alternate_space = ColorSpace::new(iter.next::<Object<'_>>()?, cache)?;
+        let alternate_space = ColorSpace::new_nested(iter.next::<Object<'_>>()?, cache, depth)?;
         let tint_transform = Function::new(&iter.next::<Object<'_>>()?)?;
-        // Either I did something wrong, or no other viewers properly handles
-        // `All`, so let's just ignore it as well.
+        // `All` is deliberately not special-cased, matching other viewers.
         let is_none_separation = name.as_str() == "None";
 
         Some(Self {
@@ -37,11 +35,7 @@ impl Separation {
         let mut evaluated = Vec::with_capacity(input.len() * values.len());
 
         for n in input {
-            if self
-                .tint_transform
-                .eval(&[*n as f32 * (1.0 / 255.0)], values)
-                .is_some()
-            {
+            if self.tint_transform.eval(&[u8_to_f32(*n)], values).is_some() {
                 evaluated.extend(self.alternate_space.encode_values(values));
             } else {
                 evaluated.extend(

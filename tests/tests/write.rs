@@ -2,9 +2,10 @@ use crate::harness::assets::FALLBACK_FONTS;
 use crate::harness::runner::{Outcome, Test};
 use crate::harness::snapshot::{Suite, check};
 use crate::{interpreter_settings, load_pdf, render_pdf, try_load_pdf};
-use hayro_syntax::Pdf;
-use hayro_syntax::object::dict::keys::GROUP;
+use hayro::RenderSettings;
+use hayro_syntax::object::dict::keys::{DECODE_PARMS, FILTER, GROUP};
 use hayro_syntax::object::{Dict, Stream};
+use hayro_syntax::{Filter, Pdf};
 use hayro_write::ExtractionQuery;
 use pdf_writer::Ref;
 
@@ -93,7 +94,6 @@ const TESTS: &[WriteTest] = &[
         &[0, 1, 7],
         Kind::Page,
     ),
-    // Original PDF contains reference for `ToUnicode`, but doesn't actually have it in the PDF.
     (
         "write_page_missing_ref",
         "write_page_missing_ref",
@@ -122,8 +122,6 @@ const TESTS: &[WriteTest] = &[
         &[0],
         Kind::Page,
     ),
-    // This PDF uses named property lists in `BDC` operators, so its `Properties` resources must be
-    // preserved. Omitting them causes rendering issues in Quartz and a warning in Ghostscript.
     (
         "write_page_with_properties",
         "write_page_with_properties",
@@ -232,12 +230,18 @@ pub(crate) fn tests() -> Vec<Test> {
             }
 
             let pdf = Pdf::new(buf).unwrap();
-            let rendered = render_pdf(&pdf, snapshot, interpreter_settings(), None);
+            let rendered = render_pdf(
+                &pdf,
+                snapshot,
+                interpreter_settings(),
+                &RenderSettings::default(),
+                None,
+            );
             check(Suite::Write, snapshot, rendered, 0)
         })
     });
 
-    let units: [(&str, fn()); 4] = [
+    let units: [(&str, fn()); 5] = [
         (
             "write::dont_cache_page_references",
             dont_cache_page_references,
@@ -251,6 +255,10 @@ pub(crate) fn tests() -> Vec<Test> {
             write_xobject_preserves_page_group,
         ),
         ("write::write_null_objects", write_null_objects),
+        (
+            "write::write_without_crypt_filters",
+            write_without_crypt_filters,
+        ),
     ];
 
     snapshots
@@ -269,15 +277,12 @@ fn dont_cache_page_references() {
     )
     .unwrap();
 
-    // Adobe Acrobat does not seem to like reusing the same page reference, so we must always
-    // create a new one and not cache them.
     assert_ne!(
         extracted.root_refs[0].unwrap(),
         extracted.root_refs[1].unwrap()
     );
 }
 
-// See also https://github.com/LaurenzV/krilla/pull/410 for more info.
 fn write_xobject_does_not_synthesize_group() {
     let hayro_pdf = load_pdf("pdfs/custom/clip_path_evenodd.pdf");
     let extracted = hayro_write::extract_pages_as_xobject_to_pdf(&hayro_pdf, &[0]);
@@ -288,7 +293,6 @@ fn write_xobject_does_not_synthesize_group() {
     assert!(x_object.dict().get::<Dict<'_>>(GROUP).is_none());
 }
 
-// See also https://github.com/LaurenzV/krilla/pull/410 for more info.
 fn write_xobject_preserves_page_group() {
     let hayro_pdf = load_pdf("pdfs/custom/shading_operator_2.pdf");
     let extracted = hayro_write::extract_pages_as_xobject_to_pdf(&hayro_pdf, &[0]);
@@ -323,9 +327,6 @@ fn write_xobject_preserves_page_group() {
 
 fn write_null_objects() {
     let hayro_pdf = load_pdf("pdfs/other/issue188.pdf");
-    // Ghostscript still complains that this is an invalid PDF since a dictionary is expected
-    // for fonts, but not sure if there is anything better we can do in the first place if the
-    // object doesn't exist at all / is invalid.
     let extracted = hayro_write::extract_pages_to_pdf(&hayro_pdf, &[0]);
 
     let reread = Pdf::new(extracted).unwrap();
@@ -338,4 +339,26 @@ fn write_null_objects() {
     let data = dict.data();
 
     assert_eq!(data, b"<<\n      /F1 5 0 R\n      /F2 null\n    >>");
+}
+
+fn write_without_crypt_filters() {
+    let hayro_pdf = load_pdf("pdfs/custom/encrypted_crypt_filter_streams.pdf");
+    let extracted = hayro_write::extract_pages_to_pdf(&hayro_pdf, &[0]);
+    let rewritten = Pdf::new(extracted).unwrap();
+    let page = &rewritten.pages()[0];
+
+    let flate = page.resources().x_objects.get::<Stream<'_>>("A").unwrap();
+    assert_eq!(flate.filters().as_slice(), [Filter::FlateDecode]);
+    assert_eq!(
+        flate.decoded().unwrap().as_ref(),
+        b"0.9 0.5 0 rg 30 25 60 60 re f"
+    );
+
+    let rc4 = page.resources().x_objects.get::<Stream<'_>>("B").unwrap();
+    assert!(!rc4.dict().contains_key(FILTER));
+    assert!(!rc4.dict().contains_key(DECODE_PARMS));
+    assert_eq!(
+        rc4.decoded().unwrap().as_ref(),
+        b"0.6 0 0.6 rg 150 25 60 60 re f"
+    );
 }

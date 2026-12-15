@@ -1,34 +1,4 @@
-/*!
-PDF content operators.
-
-This module provides facilities to read and interpret PDF content streams using
-high-level types.
-
-```
-use hayro_syntax::object::Number;
-use hayro_syntax::content::*;
-use hayro_syntax::content::ops::*;
-
-let content_stream = b"1 0 0 -1 0 200 cm
-0 1.0 0 rg
-0 0 m
-200 0 l
-200 200 l
-0 200 l
-h
-f";
-
-let mut iter = TypedIter::new(content_stream);
-assert!(matches!(iter.next(), Some(TypedInstruction::Transform(_))));
-assert!(matches!(iter.next(), Some(TypedInstruction::NonStrokeColorDeviceRgb(_))));
-assert!(matches!(iter.next(), Some(TypedInstruction::MoveTo(_))));
-assert!(matches!(iter.next(), Some(TypedInstruction::LineTo(_))));
-assert!(matches!(iter.next(), Some(TypedInstruction::LineTo(_))));
-assert!(matches!(iter.next(), Some(TypedInstruction::LineTo(_))));
-assert!(matches!(iter.next(), Some(TypedInstruction::ClosePath(_))));
-assert!(matches!(iter.next(), Some(TypedInstruction::FillPathNonZero(_))));
-```
-*/
+//! PDF content operators.
 
 #[allow(missing_docs)]
 pub mod ops;
@@ -37,6 +7,7 @@ use crate::content::ops::TypedInstruction;
 use crate::object;
 use crate::object::dict::InlineImageDict;
 use crate::object::name::{Name, skip_name_like};
+use crate::object::skip_stray_token;
 use crate::object::{Array, Number, Object, Stream};
 use crate::reader::Reader;
 use crate::reader::{Readable, ReaderContext, ReaderExt, Skippable};
@@ -105,12 +76,13 @@ impl<'a> Readable<'a> for Operator<'a> {
     }
 }
 
-/// An iterator over operators in the PDF content streams, providing raw access to the instructions.
+/// An untyped iterator over the instructions of a content stream.
 #[derive(Debug, Clone)]
 pub struct UntypedIter<'a> {
     reader: Reader<'a>,
     stack: Stack<'a>,
     operator: Option<Operator<'a>>,
+    inline_images: InlineImageState,
 }
 
 impl<'a> UntypedIter<'a> {
@@ -120,6 +92,7 @@ impl<'a> UntypedIter<'a> {
             reader: Reader::new(data),
             stack: Stack::new(),
             operator: None,
+            inline_images: InlineImageState::default(),
         }
     }
 
@@ -129,6 +102,7 @@ impl<'a> UntypedIter<'a> {
             reader: Reader::new(&[]),
             stack: Stack::new(),
             operator: None,
+            inline_images: InlineImageState::default(),
         }
     }
 
@@ -137,7 +111,8 @@ impl<'a> UntypedIter<'a> {
     pub fn next(&mut self) -> Option<Instruction<'_, 'a>> {
         self.stack.clear();
 
-        let operator = read_instruction(&mut self.reader, &mut self.stack)?;
+        let operator =
+            read_instruction(&mut self.reader, &mut self.stack, &mut self.inline_images)?;
         self.operator = Some(operator);
         Some(Instruction {
             operands: &self.stack,
@@ -146,7 +121,11 @@ impl<'a> UntypedIter<'a> {
     }
 }
 
-fn read_instruction<'a>(r: &mut Reader<'a>, stack: &mut Stack<'a>) -> Option<Operator<'a>> {
+fn read_instruction<'a>(
+    r: &mut Reader<'a>,
+    stack: &mut Stack<'a>,
+    inline_images: &mut InlineImageState,
+) -> Option<Operator<'a>> {
     // Keeps the read position in a register; must be written back before calling out.
     let mut cur = r.clone();
 
@@ -173,7 +152,6 @@ fn read_instruction<'a>(r: &mut Reader<'a>, stack: &mut Stack<'a>) -> Option<Ope
         }
 
         match first {
-            // I believe booleans/null never appear as an operator?
             b'.' | b'+' | b'-' | b'0'..=b'9' | b'/' | b'[' | b'<' | b'(' => {
                 *r = cur;
                 read_operand(r, stack)?;
@@ -182,13 +160,17 @@ fn read_instruction<'a>(r: &mut Reader<'a>, stack: &mut Stack<'a>) -> Option<Ope
             _ => {
                 *r = cur;
                 let Some(operator) = r.read_without_context::<Operator<'a>>() else {
+                    if skip_stray_token(r).is_some() {
+                        cur = r.clone();
+                        continue;
+                    }
+
                     r.jump_to_end();
                     return None;
                 };
 
-                // Inline images need special casing...
                 if operator.as_ref() == b"BI" {
-                    read_inline_image(r, stack)?;
+                    read_inline_image(r, stack, inline_images)?;
                 }
 
                 return Some(operator);
@@ -198,13 +180,7 @@ fn read_instruction<'a>(r: &mut Reader<'a>, stack: &mut Stack<'a>) -> Option<Ope
 }
 
 fn read_operand<'a>(r: &mut Reader<'a>, stack: &mut Stack<'a>) -> Option<()> {
-    // See issue 994. In all sane scenarios, if the next byte is a number
-    // it has to be an operand (a number). However, it's possible that
-    // the number is followed by a regular character, in which case it
-    // should behave more like an operator (even though there exists
-    // no operator that starts with a number). In order to preserve
-    // similar behavior to Acrobat and Chromium, we try to consume
-    // such an operator and then simply skip it.
+    // A number glued to regular characters acts as an unknown operator; skip it (issue 994).
     if let Some(object) = r.read_without_context::<Object<'a>>() {
         stack.push(object)
     } else if r.read_without_context::<Operator<'a>>().is_some() {
@@ -215,187 +191,173 @@ fn read_operand<'a>(r: &mut Reader<'a>, stack: &mut Stack<'a>) -> Option<()> {
     }
 }
 
-fn read_inline_image<'a>(r: &mut Reader<'a>, stack: &mut Stack<'a>) -> Option<()> {
-    // The ID operator will already be consumed by this.
-    let inline_dict = r.read_without_context::<InlineImageDict<'_>>()?;
-    let dict = inline_dict.get_dict().clone();
+fn read_inline_image<'a>(
+    r: &mut Reader<'a>,
+    stack: &mut Stack<'a>,
+    state: &mut InlineImageState,
+) -> Option<()> {
+    let dict = r
+        .read_without_context::<InlineImageDict<'_>>()?
+        .get_dict()
+        .clone();
 
-    // One whitespace after "ID".
-    r.read_white_space()?;
+    // One whitespace after "ID", which ASCIIHexDecode and ASCII85Decode don't need.
+    let _ = r.read_white_space();
 
-    let stream_data = r.tail()?;
-    let start_offset = r.offset();
+    let data = r.tail()?;
+    let Some(end) = image_end(data, state) else {
+        r.jump_to_end();
+        return None;
+    };
 
-    'outer: while let Some(pos) = find_needle(r.tail()?, b"EI") {
-        r.read_bytes(pos)?;
-
-        if r.peek_bytes(2) == Some(b"EI") {
-            // If the following character is not a whitespace character, then we are in a ASCII-85 stream.
-            if r.peek_bytes(3)
-                .is_some_and(|b| !is_white_space_character(b[2]))
-            {
-                r.read_bytes(3)?;
-
-                continue;
-            }
-
-            let end_offset = r.offset() - start_offset;
-            let image_data = &stream_data[..end_offset];
-
-            let stream = Stream::new(image_data, dict.clone());
-
-            // Note that there is a possibility that the encoded stream data
-            // contains the "EI" operator as part of the data, in which case we
-            // cannot confidently know whether we have hit the actual end of the
-            // stream. See also <https://github.com/pdf-association/pdf-issues/issues/543>
-            // PDF 2.0 does have a `/Length` attribute we can read, but since it's relatively
-            // new we don't bother trying to read it.
-            let tail = &r.tail()?[2..];
-            let mut find_reader = Reader::new(tail);
-            let mut binary = BinaryTracker::default();
-            let mut is_content = None;
-            let mut next_bi = find_needle(tail, b"BI");
-
-            while !find_reader.at_end() {
-                let offset = find_reader.offset();
-
-                if next_bi.is_some_and(|bi| bi < offset) {
-                    next_bi = find_needle(&tail[offset..], b"BI").map(|bi| offset + bi);
-                }
-
-                let next_ei = find_needle(&tail[offset..], b"EI").map(|ei| offset + ei);
-
-                let (next_pos, is_ei) = match (next_ei, next_bi) {
-                    (Some(ei), Some(bi)) if ei <= bi => (ei, true),
-                    (Some(_), Some(bi)) => (bi, false),
-                    (Some(ei), None) => (ei, true),
-                    (None, Some(bi)) => (bi, false),
-                    (None, None) => break,
-                };
-
-                find_reader.read_bytes(next_pos - offset)?;
-
-                if is_ei {
-                    // If there is any binary data in-between, we for sure
-                    // have not reached the end.
-                    if binary.found_before(tail, next_pos) {
-                        r.read_bytes(2)?;
-                        continue 'outer;
-                    }
-
-                    // Otherwise, the only possibility that we reached an
-                    // "EI", even though the previous one was valid, is
-                    // that it's part of a string in the content
-                    // stream that follows the inline image. Therefore,
-                    // it should be valid to interpret `tail` as a content
-                    // stream.
-                    if !*is_content.get_or_insert_with(|| starts_with_content(tail)) {
-                        // Seems like the data in-between is not a valid content
-                        // stream, so we are likely still within the image data.
-                        r.read_bytes(2)?;
-                        continue 'outer;
-                    }
-                } else {
-                    // Possibly another inline image, if so, the previously found "EI"
-                    // is indeed the end of data.
-                    let mut cloned = find_reader.clone();
-                    cloned.read_bytes(2)?;
-                    if cloned
-                        .read_without_context::<InlineImageDict<'_>>()
-                        .is_some()
-                    {
-                        break;
-                    }
-                }
-
-                find_reader.read_byte()?;
-            }
-
-            stack.push(Object::Stream(stream))?;
-
-            r.read_bytes(2)?;
-            r.skip_white_spaces();
-
-            break;
-        }
-    }
+    stack.push(Object::Stream(Stream::new(&data[..end], dict)))?;
+    r.read_bytes(end + 2)?;
+    r.skip_white_spaces();
 
     Some(())
 }
 
-fn starts_with_content(data: &[u8]) -> bool {
-    let mut iter = TypedIter::new(data);
-    let mut counter = 0;
+#[derive(Debug, Clone, Default)]
+struct InlineImageState {
+    // No later `EI` is followed by content.
+    no_end_ahead: bool,
+}
 
-    while let Some(op) = iter.next() {
-        // If we have read more than 20 valid operators, it should be
-        // safe to assume that we are in a content stream, so abort
-        // early. The only situation where this could reasonably
-        // be violated is if we have 20 subsequent instances of
-        // q/Q in the image data, which seems very unlikely.
-        if counter >= 20 {
-            return true;
+fn image_end(data: &[u8], state: &mut InlineImageState) -> Option<usize> {
+    let mut first = None;
+    let mut first_after_white_space = None;
+    let mut pos = 0;
+
+    while let Some(found) = find_needle(&data[pos..], b"EI") {
+        let ei = pos + found;
+        pos = ei + 2;
+
+        if !is_image_end(data, ei) {
+            continue;
         }
 
-        if matches!(
-            op,
-            TypedInstruction::NextLineAndShowText(_)
-                | TypedInstruction::ShowText(_)
-                | TypedInstruction::ShowTexts(_)
-                | TypedInstruction::ShowTextWithParameters(_)
-        ) {
-            return true;
+        first.get_or_insert(ei);
+
+        if ei > 0 && is_white_space_character(data[ei - 1]) {
+            first_after_white_space.get_or_insert(ei);
         }
 
-        counter += 1;
+        if state.no_end_ahead {
+            break;
+        }
+
+        if follows_content(&data[ei + 2..]) {
+            return Some(ei);
+        }
     }
 
-    false
+    state.no_end_ahead = true;
+
+    first_after_white_space.or(first)
 }
 
-// Content streams only hold non-ASCII bytes within strings, so one outside
-// of them means that we are still within binary image data.
-#[derive(Default)]
-struct BinaryTracker {
-    pos: usize,
-    string_depth: usize,
-    escaped: bool,
-    found: bool,
+fn is_image_end(data: &[u8], pos: usize) -> bool {
+    data.get(pos..pos + 2) == Some(b"EI")
+        && data
+            .get(pos + 2)
+            .is_none_or(|b| is_white_space_character(*b))
 }
 
-impl BinaryTracker {
-    fn found_before(&mut self, data: &[u8], end: usize) -> bool {
-        if self.found || end <= self.pos {
-            return self.found;
-        }
+fn follows_content(data: &[u8]) -> bool {
+    const WINDOW: usize = 256;
 
-        for (i, &b) in data[self.pos..end].iter().enumerate() {
-            if self.string_depth > 0 {
-                if self.escaped {
-                    self.escaped = false;
-                } else if b == b'\\' {
-                    self.escaped = true;
-                } else if b == b'(' {
-                    self.string_depth += 1;
-                } else if b == b')' {
-                    self.string_depth -= 1;
+    let truncated = data.len() > WINDOW;
+    let data = &data[..data.len().min(WINDOW)];
+    let mut i = 0;
+
+    while i < data.len() {
+        let b = data[i];
+
+        match b {
+            _ if is_white_space_character(b) => i += 1,
+            b'%' => {
+                while i < data.len() && !matches!(data[i], b'\n' | b'\r') {
+                    i += 1;
                 }
-            } else if !b.is_ascii() {
-                self.found = true;
-                self.pos += i;
-                return true;
-            } else if b == b'(' {
-                self.string_depth = 1;
+            }
+            b'(' => {
+                let mut depth = 0_usize;
+
+                while i < data.len() {
+                    match data[i] {
+                        b'\\' => i += 1,
+                        b'(' => depth += 1,
+                        b')' => depth -= 1,
+                        _ => {}
+                    }
+
+                    i += 1;
+
+                    if depth == 0 {
+                        break;
+                    }
+                }
+            }
+            b'<' if data.get(i + 1) == Some(&b'<') => i += 2,
+            b'>' if data.get(i + 1) == Some(&b'>') => i += 2,
+            b'<' => {
+                i += 1;
+
+                while i < data.len() && data[i] != b'>' {
+                    if !data[i].is_ascii_hexdigit() && !is_white_space_character(data[i]) {
+                        return false;
+                    }
+
+                    i += 1;
+                }
+
+                i += 1;
+            }
+            b'[' | b']' => i += 1,
+            b'/' => {
+                i += 1;
+
+                while i < data.len() && is_regular_character(data[i]) {
+                    i += 1;
+                }
+            }
+            b')' | b'>' | b'{' | b'}' => return false,
+            _ if !b.is_ascii() => return false,
+            _ => {
+                let start = i;
+
+                while i < data.len() && is_regular_character(data[i]) {
+                    i += 1;
+                }
+
+                let token = &data[start..i];
+                let is_number = token
+                    .iter()
+                    .all(|c| matches!(c, b'0'..=b'9' | b'.' | b'+' | b'-'));
+                let is_operator = token.len() <= 3
+                    && token
+                        .iter()
+                        .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'*' | b'\'' | b'"'));
+
+                if truncated && i == data.len() && (is_number || is_operator || token.len() < 5) {
+                    break;
+                }
+
+                match token {
+                    b"BI" => return true,
+                    b"ID" | b"EI" => return false,
+                    b"true" | b"false" | b"null" => {}
+                    _ if is_number || is_operator => {}
+                    _ => return false,
+                }
             }
         }
-
-        self.pos = end;
-        false
     }
+
+    true
 }
 
-/// An iterator over PDF content streams that provide access to the instructions
-/// in a typed fashion.
+/// A typed iterator over the instructions of a content stream.
 #[derive(Clone)]
 pub struct TypedIter<'a> {
     untyped: UntypedIter<'a>,
@@ -420,10 +382,7 @@ impl<'a> TypedIter<'a> {
         // TODO: Explore whether dispatching can be made more efficient.
         match TypedInstruction::dispatch(&op) {
             Some(op) => Some(op),
-            // In case this returns `None`, the content stream is invalid. In case a path-drawing
-            // operator was used, let's abort completely, otherwise we might end up drawing random stuff.
-            // However, for other operators it could be worth it to just skip it but keep attempting
-            // to read other content operators.
+            // Abort on invalid path operators to avoid drawing garbage, and skip other operators.
             None => {
                 if [
                     &b"m"[..],
@@ -445,12 +404,12 @@ impl<'a> TypedIter<'a> {
     }
 }
 
-/// An instruction (= operator and its operands) in a content stream.
+/// An operator and its operands.
 #[derive(Debug)]
 pub struct Instruction<'b, 'a> {
     /// The stack containing the operands.
     pub operands: &'b Stack<'a>,
-    /// The actual operator.
+    /// The operator.
     pub operator: &'b Operator<'a>,
 }
 
@@ -690,10 +649,7 @@ mod macros {
         };
     }
 
-    // The `shift` parameter will always be 0 in valid PDFs. The purpose of the parameter is
-    // so that in case there are garbage operands in the content stream, we prefer to use
-    // the operands that are closer to the operator instead of the values at the bottom
-    // of the stack.
+    // With garbage operands, prefer those closest to the operator.
 
     macro_rules! op0 {
         ($t:ident $(<$($l:lifetime),+>)?, $e:expr) => {

@@ -1,5 +1,3 @@
-//! The starting point for reading PDF files.
-
 use crate::PdfData;
 use crate::object::Object;
 use crate::page::Pages;
@@ -28,18 +26,32 @@ pub enum LoadPdfError {
     Invalid,
 }
 
+impl core::fmt::Display for LoadPdfError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::Decryption(_) => write!(f, "failed to decrypt PDF"),
+            Self::Invalid => write!(f, "invalid PDF"),
+        }
+    }
+}
+
+impl core::error::Error for LoadPdfError {
+    fn source(&self) -> Option<&(dyn core::error::Error + 'static)> {
+        match self {
+            Self::Decryption(e) => Some(e),
+            Self::Invalid => None,
+        }
+    }
+}
+
 #[allow(clippy::len_without_is_empty)]
 impl Pdf {
     /// Try to read the given PDF file.
-    ///
-    /// Returns `Err` if it was unable to read it.
     pub fn new(data: impl Into<PdfData>) -> Result<Self, LoadPdfError> {
         Self::new_with_password(data, "")
     }
 
     /// Try to read the given PDF file with a password.
-    ///
-    /// Returns `Err` if it was unable to read it or if the password is incorrect.
     pub fn new_with_password(
         data: impl Into<PdfData>,
         password: &str,
@@ -160,6 +172,7 @@ impl PdfVersion {
 
 #[cfg(test)]
 mod tests {
+    use crate::object::{ObjectIdentifier, Stream};
     use crate::pdf::{Pdf, PdfVersion};
 
     #[test]
@@ -181,5 +194,17 @@ mod tests {
         let pdf = Pdf::new(data).unwrap();
 
         assert_eq!(pdf.version(), PdfVersion::Pdf17);
+    }
+
+    #[test]
+    fn xref_stream_in_encrypted_pdf() {
+        let data = std::fs::read("../tests/pdfs/custom/catalog-in-objstm-aes.pdf").unwrap();
+        let pdf = Pdf::new(data).unwrap();
+        let stream = pdf
+            .xref()
+            .get::<Stream<'_>>(ObjectIdentifier::new(13, 0))
+            .unwrap();
+
+        assert_eq!(stream.decoded().unwrap().len(), 98);
     }
 }

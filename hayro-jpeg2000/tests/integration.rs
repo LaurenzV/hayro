@@ -1,5 +1,3 @@
-//! The 8-bit output of the `image` crate integration.
-
 use crate::*;
 
 #[test]
@@ -88,6 +86,14 @@ fn colr_cielab_16bit() {
     check_output(
         "integration_colr_cielab_16bit",
         reference("integration_colr_cielab_16bit").tolerance(2),
+    );
+}
+
+#[test]
+fn colr_cielab_signed() {
+    check_output(
+        "integration_colr_cielab_signed",
+        reference("integration_colr_cielab").tolerance(2),
     );
 }
 

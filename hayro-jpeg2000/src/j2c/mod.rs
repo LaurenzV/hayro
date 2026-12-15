@@ -33,6 +33,7 @@ pub(crate) struct ParsedCodestream<'a> {
 pub struct ComponentData {
     pub(crate) container: SimdBuffer<{ SIMD_WIDTH }>,
     pub(crate) bit_depth: u8,
+    pub(crate) is_signed: bool,
 }
 
 impl ComponentData {
@@ -41,54 +42,93 @@ impl ComponentData {
         self.bit_depth
     }
 
+    /// Whether the samples of this component are signed.
+    pub fn is_signed(&self) -> bool {
+        self.is_signed
+    }
+
     /// The decoded samples of this component.
     pub fn samples(&self) -> &[f32] {
         self.container.truncated()
     }
+
+    pub(crate) fn level_shift_and_clamp(&mut self) {
+        use crate::math::{Level, dispatch, f32x8};
+
+        let half = (1_u32 << (self.bit_depth - 1)) as f32;
+        let (offset, min, max) = if self.is_signed {
+            (0.0, -half, half - 1.0)
+        } else {
+            (half, 0.0, 2.0 * half - 1.0)
+        };
+        dispatch!(Level::new(), simd => {
+            let offset_v = f32x8::splat(simd, offset);
+            let min_v = f32x8::splat(simd, min);
+            let max_v = f32x8::splat(simd, max);
+            for chunk in self.container.as_chunks_mut::<8>().0 {
+                let v = f32x8::from_slice(simd, chunk);
+                (v + offset_v).max(min_v).min(max_v).store(chunk);
+            }
+        });
+    }
 }
 
-pub(crate) fn parse<'a>(stream: &'a [u8], settings: &DecodeSettings) -> Result<Image<'a>> {
+pub(crate) fn parse<'a>(
+    stream: &'a [u8],
+    settings: &DecodeSettings,
+    color_channels: Option<u8>,
+) -> Result<Image<'a>> {
     let parsed_codestream = parse_raw(stream, settings)?;
     let header = &parsed_codestream.header;
     let mut boxes = ImageBoxes::default();
 
-    // If we are just decoding a raw codestream, we assume greyscale or
-    // RGB. The exception are three components where the last two are
-    // subsampled relative to the first one, since that's practically only
-    // done for YCbCr.
-    let subsampling = |c: &codestream::ComponentInfo| {
+    let (color_space, has_alpha) = if let Some(channels) = color_channels {
+        let color_space = match channels {
+            1 => crate::ColorSpace::Gray,
+            3 => crate::ColorSpace::RGB,
+            4 => crate::ColorSpace::CMYK,
+            num_channels => crate::ColorSpace::Unknown { num_channels },
+        };
+
         (
-            c.size_info.horizontal_resolution,
-            c.size_info.vertical_resolution,
+            color_space,
+            header.component_infos.len() == usize::from(channels) + 1,
         )
-    };
-    let has_subsampled_chroma = matches!(
-        header.component_infos.as_slice(),
-        [y, cb, cr] if {
-            let (y, cb, cr) = (subsampling(y), subsampling(cb), subsampling(cr));
-
-            cb == cr && cb != y && cb.0 >= y.0 && cb.1 >= y.1
-        }
-    );
-
-    let cs = if header.component_infos.len() < 3 {
-        ColorSpace::Enumerated(EnumeratedColorspace::Greyscale)
-    } else if has_subsampled_chroma {
-        ColorSpace::Enumerated(EnumeratedColorspace::Sycc)
     } else {
-        ColorSpace::Enumerated(EnumeratedColorspace::Srgb)
+        // Three components with subsampled chroma are practically always YCbCr.
+        let subsampling = |c: &codestream::ComponentInfo| {
+            (
+                c.size_info.horizontal_resolution,
+                c.size_info.vertical_resolution,
+            )
+        };
+        let has_subsampled_chroma = matches!(
+            header.component_infos.as_slice(),
+            [y, cb, cr] if {
+                let (y, cb, cr) = (subsampling(y), subsampling(cb), subsampling(cr));
+
+                cb == cr && cb != y && cb.0 >= y.0 && cb.1 >= y.1
+            }
+        );
+
+        let cs = if header.component_infos.len() < 3 {
+            ColorSpace::Enumerated(EnumeratedColorspace::Greyscale)
+        } else if has_subsampled_chroma {
+            ColorSpace::Enumerated(EnumeratedColorspace::Sycc)
+        } else {
+            ColorSpace::Enumerated(EnumeratedColorspace::Srgb)
+        };
+
+        boxes.color_specification = Some(ColorSpecificationBox { color_space: cs });
+
+        resolve_alpha_and_color_space(&boxes, &parsed_codestream.header, settings)?
     };
-
-    boxes.color_specification = Some(ColorSpecificationBox { color_space: cs });
-
-    let (color_space, has_alpha) =
-        resolve_alpha_and_color_space(&boxes, &parsed_codestream.header, settings)?;
 
     Ok(Image {
         codestream: parsed_codestream.data,
         header: parsed_codestream.header,
         boxes,
-        settings: *settings,
+        settings: settings.clone(),
         color_space,
         has_alpha,
     })
