@@ -123,6 +123,7 @@ fn resolve_pages<'a>(
     if let Some(id) = pages_dict.obj_id() {
         visited.insert(id);
     }
+    visited_kids.extend(pages_dict.get_ref(KIDS).map(ObjectIdentifier::from));
 
     let mut stack = vec![PageTreeFrame::new(pages_dict, ctx)?];
 
@@ -570,6 +571,17 @@ trailer <</Root 1 0 R>>"
             "2 0 obj <</Type/Pages/Kids[3 0 R 4 0 R]>> endobj
 3 0 obj <</Type/Pages/Kids 4 0 R>> endobj
 4 0 obj <</Type/Page>> endobj",
+        );
+
+        assert_eq!(count, 1);
+    }
+
+    #[test]
+    fn page_tree_node_with_the_kids_of_the_root() {
+        let count = page_count(
+            "2 0 obj <</Type/Pages/Kids 3 0 R>> endobj
+3 0 obj [<</Type/Page>> 4 0 R] endobj
+4 0 obj <</Type/Pages/Kids 3 0 R>> endobj",
         );
 
         assert_eq!(count, 1);
