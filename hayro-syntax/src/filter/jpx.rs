@@ -21,7 +21,7 @@ pub(crate) fn decode(data: &[u8], params: &ImageDecodeParams) -> Option<FilterRe
     use crate::object::stream::ImageColorSpace;
 
     let settings = DecodeSettings {
-        resolve_palette_indices: false,
+        resolve_palette_indices: !params.is_indexed,
         strict: false,
         target_resolution: params.target_dimension,
         cancel: None,
