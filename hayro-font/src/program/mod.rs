@@ -137,34 +137,20 @@ impl FontProgram {
         let lookups = gsub.lookup_list().ok()?.lookups();
         let glyph = glyph.to_skrifa();
 
-        for record in features.feature_records() {
-            if record.feature_tag() != Tag::new(b"vert") {
-                continue;
-            }
-
-            let Ok(feature) = record.feature(features.offset_data()) else {
-                continue;
-            };
-
-            for index in feature.lookup_list_indices() {
-                let Ok(SubstitutionSubtables::Single(subtables)) = lookups
-                    .get(usize::from(index.get()))
-                    .and_then(|lookup| lookup.subtables())
-                else {
-                    continue;
-                };
-
-                if let Some(substitute) = subtables
-                    .iter()
-                    .flatten()
-                    .find_map(|subtable| single_substitute(&subtable, glyph))
-                {
-                    return Some(GlyphId::new(u32::from(substitute)));
-                }
-            }
-        }
-
-        None
+        features
+            .feature_records()
+            .iter()
+            .filter(|record| record.feature_tag() == Tag::new(b"vert"))
+            .filter_map(|record| record.feature(features.offset_data()).ok())
+            .flat_map(|feature| feature.lookup_list_indices())
+            .filter_map(|index| lookups.get(usize::from(index.get())).ok()?.subtables().ok())
+            .filter_map(|subtables| match subtables {
+                SubstitutionSubtables::Single(subtables) => Some(subtables),
+                _ => None,
+            })
+            .flat_map(|subtables| subtables.iter().flatten())
+            .find_map(|subtable| single_substitute(&subtable, glyph))
+            .map(|glyph| GlyphId::new(u32::from(glyph)))
     }
 
     pub(crate) fn cmap_variant_glyph(&self, c: char, selector: char) -> Option<GlyphId> {
