@@ -1,6 +1,8 @@
 use super::ToRgb;
 use hayro_syntax::object::Dict;
 use hayro_syntax::object::dict::keys::{BLACK_POINT, GAMMA, MATRIX, WHITE_POINT};
+use std::array;
+use std::sync::LazyLock;
 
 #[derive(Debug, Clone)]
 pub(crate) struct CalRgb {
@@ -164,7 +166,47 @@ impl CalRgb {
 
 pub(super) fn d65_xyz_to_srgb(xyz: [f32; 3]) -> [u8; 3] {
     CalRgb::matrix_product(&CalRgb::SRGB_D65_XYZ_TO_RGB_MATRIX, &xyz)
-        .map(|channel| (CalRgb::srgb_transfer_function(channel) * 255.0 + 0.5) as u8)
+        .map(|channel| SRGB_ENCODER.encode(channel))
+}
+
+const SRGB_BUCKETS: usize = 4096;
+
+static SRGB_ENCODER: LazyLock<SrgbEncoder> = LazyLock::new(SrgbEncoder::new);
+
+struct SrgbEncoder {
+    buckets: [u8; SRGB_BUCKETS],
+    thresholds: [f32; 256],
+}
+
+impl SrgbEncoder {
+    fn new() -> Self {
+        let encode = |c: f32| (CalRgb::srgb_transfer_function(c) * 255.0 + 0.5) as u8;
+        let buckets = array::from_fn(|i| encode(i as f32 / SRGB_BUCKETS as f32));
+        let thresholds = array::from_fn(|k| {
+            let (mut lo, mut hi) = (0_u32, 1.0_f32.to_bits());
+            while lo < hi {
+                let mid = lo + (hi - lo) / 2;
+                if usize::from(encode(f32::from_bits(mid))) >= k {
+                    hi = mid;
+                } else {
+                    lo = mid + 1;
+                }
+            }
+            f32::from_bits(lo)
+        });
+
+        Self {
+            buckets,
+            thresholds,
+        }
+    }
+
+    fn encode(&self, c: f32) -> u8 {
+        let index = ((c * SRGB_BUCKETS as f32) as usize).min(SRGB_BUCKETS - 1);
+        let value = self.buckets[index];
+        // A bucket is narrower than one output step, so it can only round up by one.
+        value + u8::from(value < 255 && c >= self.thresholds[usize::from(value) + 1])
+    }
 }
 
 impl ToRgb for CalRgb {
