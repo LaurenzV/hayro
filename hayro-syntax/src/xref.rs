@@ -40,9 +40,8 @@ pub(crate) enum XRefError {
 
 pub(crate) fn root_xref(data: PdfData, password: &[u8]) -> Result<XRef, XRefError> {
     let mut xref_map = FxHashMap::default();
-    let xref_pos = find_last_xref_pos(data.as_ref()).ok_or(XRefError::Unknown)?;
-    let trailer =
-        populate_xref_impl(data.as_ref(), xref_pos, &mut xref_map).ok_or(XRefError::Unknown)?;
+    let xref_pos = last_xref_pos(&data).ok_or(XRefError::Unknown)?;
+    let trailer = populate_xref_impl(&data, xref_pos, &mut xref_map).ok_or(XRefError::Unknown)?;
 
     XRef::new(
         data.clone(),
@@ -264,10 +263,19 @@ impl XRef {
     ) -> Result<Self, XRefError> {
         // The trailer can only be resolved once the xref exists.
         let trailer_data = TrailerData::dummy();
+        let offsets = if data.is_partial() {
+            sorted_offsets(&xref_map)
+        } else {
+            vec![]
+        };
 
         let mut xref = Self(Inner::Some(Arc::new(SomeRepr {
             data: Arc::new(Data::new(data)),
-            map: Arc::new(RwLock::new(MapRepr { xref_map, repaired })),
+            map: Arc::new(RwLock::new(MapRepr {
+                xref_map,
+                repaired,
+                offsets,
+            })),
             decryptor: None,
             has_ocgs: false,
             metadata: Arc::new(Metadata::default()),
@@ -513,12 +521,17 @@ impl XRef {
         };
 
         // The flag must describe the map this entry came from.
-        let (entry, was_repaired) = {
+        let (entry, was_repaired, next_offset) = {
             let locked = repr.map.get();
-            (*locked.xref_map.get(&id)?, locked.repaired)
+            let entry = *locked.xref_map.get(&id)?;
+            let next_offset = match entry {
+                EntryType::Normal(offset) => locked.next_offset(offset),
+                EntryType::ObjStream(..) => None,
+            };
+            (entry, locked.repaired, next_offset)
         };
 
-        let mut r = Reader::new(repr.data.get().as_ref());
+        let data = repr.data.get();
         let caller_ctx = ctx;
         let mut ctx = ctx.clone();
         ctx.set_obj_number(id);
@@ -527,7 +540,16 @@ impl XRef {
         match entry {
             EntryType::Normal(offset) => {
                 ctx.set_in_object_stream(false);
-                r.jump(offset);
+                let next_offset =
+                    next_offset.filter(|&next| next < data.len() && data.is_partial());
+                let mut bytes = data.range(offset, next_offset.unwrap_or(data.len()))?;
+
+                // The next offset might be wrong and cut the object short.
+                if next_offset.is_some() && !is_complete::<T>(bytes) {
+                    bytes = data.as_ref().get(offset..)?;
+                }
+
+                let mut r = Reader::new(bytes);
 
                 if let Some(object) = r.read_with_context::<IndirectObject<T>>(&ctx) {
                     if object.id() == &id {
@@ -594,6 +616,95 @@ pub(crate) enum XRefInput<'a> {
     RootRef(ObjectIdentifier),
 }
 
+/// Whether the bytes contain the end of the object they start with.
+fn is_complete<'a, T: ObjectLike<'a>>(bytes: &[u8]) -> bool {
+    let mut r = Reader::new(bytes);
+
+    if r.skip::<IndirectObject<Object<'_>>>(false).is_none() {
+        return false;
+    }
+
+    if bytes[r.offset()..].starts_with(b"stream") {
+        if !T::CAN_BE_STREAM {
+            return true;
+        }
+
+        // Resolving the length here could take exponential time.
+        let Some(end) = findr_needle(bytes, b"endstream") else {
+            return false;
+        };
+        r.jump(end);
+        r.forward_tag(b"endstream");
+        r.skip_white_spaces_and_comments();
+        r.forward_tag(b"endobj");
+    }
+
+    bytes[..r.offset()].ends_with(b"endobj")
+}
+
+fn last_xref_pos(data: &PdfData) -> Option<usize> {
+    let len = data.len();
+    let mut size = if data.is_partial() { 1024 } else { len };
+
+    loop {
+        size = size.min(len);
+
+        if let Some(pos) = find_last_xref_pos(data.range(len - size, len)?) {
+            return Some(pos);
+        }
+
+        if size == len {
+            return None;
+        }
+
+        size = size.saturating_mul(64);
+    }
+}
+
+/// The bytes from `pos` on, at least up to the end of the xref section there.
+fn xref_section(data: &PdfData, pos: usize) -> Option<&[u8]> {
+    let mut end = if data.is_partial() {
+        pos.saturating_add(16 * 1024)
+    } else {
+        data.len()
+    };
+
+    loop {
+        let section = data.range(pos, end)?;
+
+        if end >= data.len() {
+            return Some(section);
+        }
+
+        let mut reader = Reader::new(section);
+        reader.skip_white_spaces_and_comments();
+        let ctx = ReaderContext::dummy();
+
+        if read_xref_table_trailer(&mut reader.clone(), &ctx).is_some()
+            || reader
+                .read_with_context::<IndirectObject<Stream<'_>>>(&ctx)
+                .is_some()
+        {
+            return Some(section);
+        }
+
+        end = pos.saturating_add((end - pos).saturating_mul(8));
+    }
+}
+
+fn sorted_offsets(map: &XrefMap) -> Vec<usize> {
+    let mut offsets: Vec<_> = map
+        .values()
+        .filter_map(|e| match e {
+            EntryType::Normal(offset) => Some(*offset),
+            EntryType::ObjStream(..) => None,
+        })
+        .collect();
+    offsets.sort_unstable();
+
+    offsets
+}
+
 pub(crate) fn find_last_xref_pos(data: &[u8]) -> Option<usize> {
     let needle = b"startxref";
     let pos = findr_needle(data, needle)?;
@@ -616,6 +727,16 @@ type XrefMap = FxHashMap<ObjectIdentifier, EntryType>;
 struct MapRepr {
     xref_map: XrefMap,
     repaired: bool,
+    // Only filled for streams.
+    offsets: Vec<usize>,
+}
+
+impl MapRepr {
+    fn next_offset(&self, offset: usize) -> Option<usize> {
+        let next = self.offsets.partition_point(|&o| o <= offset);
+
+        self.offsets.get(next).copied()
+    }
 }
 
 #[derive(Debug, Copy, Clone)]
@@ -690,7 +811,11 @@ impl XRefEntry {
     }
 }
 
-fn populate_xref_impl<'a>(data: &'a [u8], pos: usize, xref_map: &mut XrefMap) -> Option<&'a [u8]> {
+fn populate_xref_impl<'a>(
+    data: &'a PdfData,
+    pos: usize,
+    xref_map: &mut XrefMap,
+) -> Option<&'a [u8]> {
     let mut visited = BTreeSet::new();
     populate_xref_impl_inner(data, pos, xref_map, &mut visited)
 }
@@ -698,7 +823,7 @@ fn populate_xref_impl<'a>(data: &'a [u8], pos: usize, xref_map: &mut XrefMap) ->
 const MAX_XREF_CHAIN_DEPTH: usize = 256;
 
 fn populate_xref_impl_inner<'a>(
-    data: &'a [u8],
+    data: &'a PdfData,
     pos: usize,
     xref_map: &mut XrefMap,
     visited: &mut BTreeSet<usize>,
@@ -711,8 +836,7 @@ fn populate_xref_impl_inner<'a>(
         return None;
     }
 
-    let mut reader = Reader::new(data);
-    reader.jump(pos);
+    let mut reader = Reader::new(xref_section(data, pos)?);
     // In case the position points to before the object number of a xref stream.
     reader.skip_white_spaces_and_comments();
 
@@ -746,7 +870,7 @@ impl Readable<'_> for SubsectionHeader {
 }
 
 fn populate_from_xref_table<'a>(
-    data: &'a [u8],
+    data: &'a PdfData,
     reader: &mut Reader<'a>,
     insert_map: &mut XrefMap,
     visited: &mut BTreeSet<usize>,
@@ -796,7 +920,7 @@ fn populate_from_xref_table<'a>(
 }
 
 fn populate_from_xref_stream<'a>(
-    data: &'a [u8],
+    data: &'a PdfData,
     reader: &mut Reader<'a>,
     insert_map: &mut XrefMap,
     visited: &mut BTreeSet<usize>,
@@ -1130,7 +1254,7 @@ mod tests {
 
         let mut xref_map = FxHashMap::default();
         let xref_pos = find_last_xref_pos(pdf.as_ref()).unwrap();
-        let _result = populate_xref_impl(pdf.as_ref(), xref_pos, &mut xref_map);
+        let _result = populate_xref_impl(&pdf.into(), xref_pos, &mut xref_map);
     }
 
     #[test]

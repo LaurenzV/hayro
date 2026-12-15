@@ -33,7 +33,9 @@ pub mod array;
 pub mod dict;
 pub mod stream;
 
-pub(crate) trait ObjectLike<'a>: TryFrom<Object<'a>> + Readable<'a> + Debug + Clone {}
+pub(crate) trait ObjectLike<'a>: TryFrom<Object<'a>> + Readable<'a> + Debug + Clone {
+    const CAN_BE_STREAM: bool = false;
+}
 
 pub(crate) trait ObjectRefLike<'a>: Sized {
     fn cast_ref<'b>(obj: &'b Object<'a>) -> Option<&'b Self>;
@@ -163,7 +165,9 @@ impl<'a> Object<'a> {
     }
 }
 
-impl<'a> ObjectLike<'a> for Object<'a> {}
+impl<'a> ObjectLike<'a> for Object<'a> {
+    const CAN_BE_STREAM: bool = true;
+}
 impl<'a> ObjectRefLike<'a> for Object<'a> {
     fn cast_ref(obj: &Self) -> Option<&Self> {
         Some(obj)
