@@ -150,7 +150,12 @@ fn resolve_pages<'a>(
 
         match dict.get::<Name<'_>>(TYPE).as_deref() {
             Some(PAGES) => {
-                if let Some(child) = PageTreeFrame::new(&dict, frame.ctx.clone()) {
+                // Different nodes can share the same kids.
+                if dict
+                    .get_ref(KIDS)
+                    .is_none_or(|kids| visited.insert(kids.into()))
+                    && let Some(child) = PageTreeFrame::new(&dict, frame.ctx.clone())
+                {
                     stack.push(child);
                 }
             }
@@ -517,5 +522,58 @@ pub(crate) mod cached {
         pub(crate) fn get(&self) -> &Pages<'_> {
             &self.pages
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::pdf::Pdf;
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    #[test]
+    fn inline_page_tree_nodes_with_shared_kids() {
+        let mut data = "%PDF-1.7
+1 0 obj <</Type/Catalog/Pages 2 0 R>> endobj
+2 0 obj <</Type/Pages/Kids 3 0 R>> endobj
+"
+        .to_owned();
+        for id in 3..63 {
+            let node = format!("<</Type/Pages/Kids {} 0 R>>", id + 1);
+            data.push_str(&format!("{id} 0 obj [{node} {node}] endobj\n"));
+        }
+        data.push_str("63 0 obj [64 0 R] endobj\n");
+        data.push_str("64 0 obj <</Type/Page/MediaBox[0 0 50 9]>> endobj\n");
+        data.push_str("trailer <</Root 1 0 R>>\n");
+
+        let (sender, receiver) = mpsc::channel();
+        std::thread::spawn(move || {
+            let pdf = Pdf::new(data.into_bytes()).unwrap();
+            let _ = sender.send(pdf.pages().len());
+        });
+
+        assert_eq!(receiver.recv_timeout(Duration::from_secs(10)), Ok(1));
+    }
+
+    #[test]
+    fn indirect_page_tree_nodes_with_shared_kids() {
+        let count = 2000;
+        let nodes: String = (4..4 + count).map(|id| format!("{id} 0 R ")).collect();
+        let pages = "<</Type/Page/MediaBox[0 0 50 9]>>".repeat(count);
+        let mut data = format!(
+            "%PDF-1.7
+1 0 obj <</Type/Catalog/Pages 2 0 R>> endobj
+2 0 obj <</Type/Pages/Kids[{nodes}]>> endobj
+3 0 obj [{pages}] endobj
+"
+        );
+        for id in 4..4 + count {
+            data.push_str(&format!("{id} 0 obj <</Type/Pages/Kids 3 0 R>> endobj\n"));
+        }
+        data.push_str("trailer <</Root 1 0 R>>\n");
+
+        let pdf = Pdf::new(data.into_bytes()).unwrap();
+
+        assert_eq!(pdf.pages().len(), count);
     }
 }
