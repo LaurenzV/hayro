@@ -138,6 +138,7 @@ impl<'a> Readable<'a> for Array<'a> {
 }
 
 /// An iterator over the items of an array.
+#[derive(Clone)]
 pub struct ArrayIter<'a> {
     reader: Reader<'a>,
     ctx: ReaderContext<'a>,

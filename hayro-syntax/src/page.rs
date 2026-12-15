@@ -166,6 +166,64 @@ fn resolve_pages<'a>(
     Some(())
 }
 
+/// The number of pages according to the root of the page tree.
+pub(crate) fn count(xref: &XRef) -> Option<usize> {
+    xref.get::<Dict<'_>>(xref.trailer_data().pages_ref)?
+        .get::<usize>(COUNT)
+        .filter(|&count| count > 0)
+}
+
+/// Find a page by walking the page tree, skipping subtrees by their `Count`.
+pub(crate) fn find(xref: &XRef, mut index: usize) -> Option<Page<'_>> {
+    let reader_ctx = ReaderContext::new(xref, false);
+    let mut dict = xref.get::<Dict<'_>>(xref.trailer_data().pages_ref)?;
+    let mut ctx = PagesContext::new();
+    let mut visited = FxHashSet::default();
+
+    'descend: loop {
+        if let Some(id) = dict.obj_id()
+            && !visited.insert(id)
+        {
+            return None;
+        }
+
+        let frame = PageTreeFrame::new(&dict, ctx)?;
+        ctx = frame.ctx;
+
+        for kid in frame.kids {
+            let kid = match kid {
+                MaybeRef::Ref(id) if visited.contains(&id.into()) => continue,
+                MaybeRef::Ref(id) => xref.get_with::<Dict<'_>>(id.into(), &reader_ctx),
+                MaybeRef::NotRef(object) => object.into_dict(),
+            };
+
+            let is_tree = |d: &Dict<'_>| d.get::<Name<'_>>(TYPE).as_deref() == Some(PAGES);
+            let size = match &kid {
+                Some(kid) if is_tree(kid) => kid.get::<usize>(COUNT).unwrap_or(0),
+                _ => 1,
+            };
+
+            if index >= size {
+                index -= size;
+
+                continue;
+            }
+
+            let kid = kid?;
+
+            if is_tree(&kid) {
+                dict = kid;
+
+                continue 'descend;
+            }
+
+            return Page::new(&kid, &ctx, &reader_ctx, false);
+        }
+
+        return None;
+    }
+}
+
 /// The rotation of the page.
 #[derive(Debug, Copy, Clone)]
 pub enum Rotation {
@@ -180,6 +238,7 @@ pub enum Rotation {
 }
 
 /// A PDF page.
+#[derive(Clone)]
 pub struct Page<'a> {
     inner: Dict<'a>,
     media_box: Rect,
@@ -512,6 +571,19 @@ pub(crate) mod cached {
                 .or_else(|| Pages::new_brute_force(&ctx, xref_reference))?;
 
             Some(Self { pages, _xref: xref })
+        }
+
+        pub(crate) fn empty(xref: Arc<XRef>) -> Self {
+            // SAFETY: As in `new`.
+            let xref_reference: &'static XRef = unsafe { core::mem::transmute(xref.deref()) };
+
+            Self {
+                pages: Pages {
+                    pages: alloc::vec![],
+                    xref: xref_reference,
+                },
+                _xref: xref,
+            }
         }
 
         pub(crate) fn get(&self) -> &Pages<'_> {

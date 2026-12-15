@@ -1,9 +1,9 @@
 use crate::PdfData;
 use crate::object::Object;
-use crate::page::Pages;
 use crate::page::cached::CachedPages;
+use crate::page::{self, Page, Pages};
 use crate::reader::Reader;
-use crate::sync::Arc;
+use crate::sync::{Arc, OnceLock};
 use crate::xref::{XRef, XRefError, fallback, root_xref};
 
 pub use crate::crypto::DecryptionError;
@@ -13,7 +13,7 @@ use crate::metadata::Metadata;
 pub struct Pdf {
     xref: Arc<XRef>,
     header_version: PdfVersion,
-    pages: CachedPages,
+    pages: OnceLock<CachedPages>,
     data: PdfData,
 }
 
@@ -58,7 +58,10 @@ impl Pdf {
     ) -> Result<Self, LoadPdfError> {
         let data = data.into();
         let password = password.as_bytes();
-        let version = find_version(data.as_ref()).unwrap_or(PdfVersion::Pdf10);
+        let version = data
+            .range(0, 2000)
+            .and_then(find_version)
+            .unwrap_or(PdfVersion::Pdf10);
         let xref = match root_xref(data.clone(), password) {
             Ok(x) => x,
             Err(e) => match e {
@@ -70,7 +73,13 @@ impl Pdf {
         };
         let xref = Arc::new(xref);
 
-        let pages = CachedPages::new(xref.clone()).ok_or(LoadPdfError::Invalid)?;
+        let pages = OnceLock::new();
+
+        // Listing the pages can read all over the file, so a stream does it when asked to.
+        if !data.is_stream() || page::count(&xref).is_none() || page::find(&xref, 0).is_none() {
+            let cached = CachedPages::new(xref.clone()).ok_or(LoadPdfError::Invalid)?;
+            let _ = pages.set(cached);
+        }
 
         Ok(Self {
             xref,
@@ -105,7 +114,25 @@ impl Pdf {
 
     /// Return the pages of the PDF file.
     pub fn pages(&self) -> &Pages<'_> {
-        self.pages.get()
+        self.pages
+            .get_or_init(|| {
+                CachedPages::new(self.xref.clone())
+                    .unwrap_or_else(|| CachedPages::empty(self.xref.clone()))
+            })
+            .get()
+    }
+
+    /// Return the number of pages the page tree claims to have.
+    pub fn page_count(&self) -> usize {
+        page::count(&self.xref).unwrap_or_else(|| self.pages().len())
+    }
+
+    /// Return the page at the given index, without reading the others where possible.
+    pub fn page(&self, index: usize) -> Option<Page<'_>> {
+        match page::count(&self.xref) {
+            Some(_) => page::find(&self.xref, index),
+            None => self.pages().get(index).cloned(),
+        }
     }
 
     /// Return the xref of the PDF file.
