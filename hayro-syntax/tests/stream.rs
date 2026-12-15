@@ -102,6 +102,7 @@ fn one_page_reads_one_page() {
     assert!(read < 2 * IMAGE, "read {read} of {}", data.len());
 }
 
+#[cfg(feature = "std")]
 #[test]
 fn threads_share_what_they_read() {
     let data = large(20);
@@ -292,6 +293,53 @@ fn kids_that_are_also_nodes_hide_no_pages() {
         let listed = pdf.pages().iter().map(|page| page.render_dimensions().0);
         assert!(listed.eq(expected.into_iter().flatten()), "{kids} {shared}");
     }
+}
+
+#[test]
+fn null_kids_are_no_kids() {
+    for kids in ["null", "5 0 R"] {
+        let objects = [
+            "<</Type/Catalog/Pages 2 0 R>>".to_owned(),
+            "<</Type/Pages/Kids[3 0 R 4 0 R]>>".to_owned(),
+            format!("<</Type/Page/MediaBox[0 0 50 9]/Kids {kids}>>"),
+            "<</Type/Page/MediaBox[0 0 60 9]>>".to_owned(),
+            "null".to_owned(),
+        ];
+        let pdf = open(&file(&objects, &[])).0.unwrap();
+        assert_eq!(widths(&pdf, 3), [Some(50.0), Some(60.0), None], "{kids}");
+        assert_eq!(pdf.pages().len(), 2, "{kids}");
+    }
+}
+
+#[test]
+fn a_node_with_the_kids_of_the_root_repeats_no_pages() {
+    let objects = [
+        "<</Type/Catalog/Pages 2 0 R>>".to_owned(),
+        "<</Type/Pages/Kids 3 0 R>>".to_owned(),
+        "[<</Type/Page/MediaBox[0 0 50 9]>> 4 0 R]".to_owned(),
+        "<</Type/Pages/Kids 3 0 R>>".to_owned(),
+    ];
+    let pdf = open(&file(&objects, &[])).0.unwrap();
+    assert_eq!(widths(&pdf, 2), [Some(50.0), None]);
+    assert_eq!(pdf.pages().len(), 1);
+}
+
+#[test]
+fn passing_a_node_does_not_read_its_resources() {
+    let count = 2000;
+    let fonts: String = (0..20_000).map(|i| format!("/F{i} 1 0 R")).collect();
+    let mut objects = vec![
+        "<</Type/Catalog/Pages 4 0 R>>".to_owned(),
+        format!("<</Font 1 0 R{fonts}>>"),
+        "<</Type/Page/MediaBox[0 0 50 9]>>".to_owned(),
+    ];
+    objects.extend((1..count).map(|i| format!("<</Kids[{} 0 R]/Resources 2 0 R>>", 4 + i)));
+    objects.push("<</Kids[3 0 R]/Resources 2 0 R>>".to_owned());
+    let data = file(&objects, &[]);
+    let start = std::time::Instant::now();
+    let pdf = open(&data).0.unwrap();
+    assert_eq!(widths(&pdf, 1), [Some(50.0)]);
+    assert!(start.elapsed().as_millis() < 500);
 }
 
 #[test]

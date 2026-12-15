@@ -4,6 +4,7 @@ use crate::content::{TypedIter, UntypedIter};
 use crate::object::Array;
 use crate::object::Dict;
 use crate::object::Name;
+use crate::object::Null;
 use crate::object::ObjectIdentifier;
 use crate::object::Rect;
 use crate::object::Stream;
@@ -121,6 +122,7 @@ fn resolve_pages<'a>(
     if let Some(id) = pages_dict.obj_id() {
         visited.insert(id);
     }
+    visited_kids.extend(pages_dict.get_ref(KIDS).map(ObjectIdentifier::from));
 
     let mut stack = vec![PageTreeFrame::new(pages_dict, ctx)?];
 
@@ -183,7 +185,8 @@ type PageTreeId = (ObjectIdentifier, bool);
 
 struct PageTreeNode<'a> {
     id: Option<PageTreeId>,
-    frame: PageTreeFrame<'a>,
+    dict: Dict<'a>,
+    kids: ArrayIter<'a>,
     size: usize,
 }
 
@@ -201,7 +204,8 @@ pub(crate) fn find(xref: &XRef, mut index: usize) -> Option<Result<Option<Page<'
     let id = kids_id(&root).or(root.obj_id().map(|id| (id, false)));
     let mut stack = vec![PageTreeNode {
         id,
-        frame: PageTreeFrame::new(&root, PagesContext::new())?,
+        kids: root.get::<Array<'_>>(KIDS)?.raw_iter(),
+        dict: root,
         size: 0,
     }];
     // The size of each node, or `None` while inside of it.
@@ -209,7 +213,7 @@ pub(crate) fn find(xref: &XRef, mut index: usize) -> Option<Result<Option<Page<'
     sizes.extend(id.map(|id| (id, None)));
 
     while let Some(node) = stack.last_mut() {
-        let Some(kid) = node.frame.kids.next() else {
+        let Some(kid) = node.kids.next() else {
             let PageTreeNode { id, size, .. } = stack.pop()?;
             sizes.extend(id.map(|id| (id, Some(size))));
 
@@ -260,17 +264,33 @@ pub(crate) fn find(xref: &XRef, mut index: usize) -> Option<Result<Option<Page<'
 
         if let Some(dict) = &dict
             && dict.contains_key(KIDS)
+            && dict.get::<Null>(KIDS).is_none()
         {
-            let frame = PageTreeFrame::new(dict, node.frame.ctx.clone());
-            sizes.extend(id.map(|id| (id, frame.is_none().then_some(0))));
-            stack.extend(frame.map(|frame| PageTreeNode { id, frame, size: 0 }));
+            let kids = dict.get::<Array<'_>>(KIDS);
+            sizes.extend(id.map(|id| (id, kids.is_none().then_some(0))));
+            stack.extend(kids.map(|kids| PageTreeNode {
+                id,
+                dict: dict.clone(),
+                kids: kids.raw_iter(),
+                size: 0,
+            }));
 
             continue;
         }
 
         if index == 0 {
             return Some(Ok(dict.and_then(|dict| {
-                Page::new(&dict, &node.frame.ctx, &reader_ctx, false)
+                let nodes = || stack.iter().rev().map(|node| &node.dict);
+                let ctx = PagesContext {
+                    media_box: nodes().find_map(|node| node.get(MEDIA_BOX)),
+                    crop_box: nodes().find_map(|node| node.get(CROP_BOX)),
+                    rotate: nodes().find_map(|node| node.get(ROTATE)),
+                    resources: nodes()
+                        .find_map(|node| node.get(RESOURCES))
+                        .unwrap_or_default(),
+                };
+
+                Page::new(&dict, &ctx, &reader_ctx, false)
             })));
         }
 
