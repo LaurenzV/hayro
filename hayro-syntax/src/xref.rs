@@ -543,38 +543,34 @@ impl XRef {
         match entry {
             EntryType::Normal(offset) => {
                 ctx.set_in_object_stream(false);
-                let mut end = next_offset.unwrap_or(data.len());
+                let next_offset = next_offset.filter(|&next| next < data.len());
+                let mut cut = next_offset.is_some();
+                let mut bytes = data.range(offset, next_offset.unwrap_or(data.len()))?;
 
                 loop {
-                    let bytes = data.range(offset, end)?;
                     let mut r = Reader::new(bytes);
-
-                    if let Some(object) = r.read_with_context::<IndirectObject<T>>(&ctx) {
-                        if object.id() == &id {
-                            return Some(object.get());
-                        }
-
-                        break;
-                    }
-
+                    let object = r.read_with_context::<IndirectObject<T>>(&ctx);
                     // A valid object of another type needs no repair.
-                    let valid = if end < data.len() {
-                        r.read_with_context::<IndirectObject<Object<'_>>>(&ctx)
-                            .is_some()
-                    } else {
-                        r.skip::<IndirectObject<Object<'_>>>(false).is_some()
-                    };
-
-                    if valid {
-                        return None;
-                    }
-
-                    if end >= data.len() {
-                        break;
-                    }
+                    let valid =
+                        object.is_some() || r.skip::<IndirectObject<Object<'_>>>(false).is_some();
 
                     // The next offset might be wrong and cut the object short.
-                    end = data.len();
+                    if cut && !(valid && is_complete::<T>(bytes, r.offset())) {
+                        if ctx.parent_chain_contains(&id) {
+                            return None;
+                        }
+
+                        bytes = data.as_ref().get(offset..)?;
+                        cut = false;
+
+                        continue;
+                    }
+
+                    match object {
+                        Some(object) if object.id() == &id => return Some(object.get()),
+                        None if valid => return None,
+                        _ => break,
+                    }
                 }
 
                 self.repair_and_get(id, caller_ctx, was_repaired)
@@ -629,6 +625,11 @@ impl XRef {
 pub(crate) enum XRefInput<'a> {
     TrailerDictData(&'a [u8]),
     RootRef(ObjectIdentifier),
+}
+
+/// Whether the object that was read up to `end` is known to end there.
+fn is_complete<'a, T: ObjectLike<'a>>(bytes: &[u8], end: usize) -> bool {
+    bytes[..end].ends_with(b"endobj") || (!T::CAN_BE_STREAM && bytes[end..].starts_with(b"stream"))
 }
 
 fn last_xref_pos(data: &PdfData) -> Option<usize> {

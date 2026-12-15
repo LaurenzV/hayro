@@ -56,8 +56,14 @@ struct Streamed {
     stream: Box<dyn ByteStream>,
     // Append-only, so that objects can borrow from the ranges.
     ranges: SegmentList<Box<[u8]>, 32>,
-    map: Mutex<FxHashMap<(usize, usize), usize>>,
+    index: Mutex<RangeIndex>,
     all: OnceLock<Box<[u8]>>,
+}
+
+#[derive(Default)]
+struct RangeIndex {
+    map: FxHashMap<(usize, usize), usize>,
+    bytes: usize,
 }
 
 impl Streamed {
@@ -67,21 +73,38 @@ impl Streamed {
         self.stream.read_at(offset, &mut buf).then_some(buf)
     }
 
+    fn all(&self) -> &[u8] {
+        self.all
+            .get_or_init(|| self.read(0, self.stream.len()).unwrap_or_default())
+    }
+
     fn range(&self, offset: usize, end: usize) -> Option<&[u8]> {
         if let Some(all) = self.all.get() {
             return all.get(offset..end);
         }
 
-        if let Some(&idx) = self.map.get().get(&(offset, end)) {
-            return self.ranges.get(idx).map(|r| &**r);
+        let bytes = {
+            let index = self.index.get();
+            if let Some(&idx) = index.map.get(&(offset, end)) {
+                return self.ranges.get(idx).map(|r| &**r);
+            }
+            index.bytes
+        };
+
+        // Overlapping ranges could otherwise add up to many times the file.
+        if bytes + (end - offset) > 2 * self.stream.len() {
+            return self.all().get(offset..end);
         }
 
         // Reading can take long, so do it without holding the lock.
         let range = self.read(offset, end)?;
 
-        let mut locked = self.map.get();
-        let next = locked.len();
-        let idx = *locked.entry((offset, end)).or_insert(next);
+        let mut index = self.index.get();
+        let next = index.map.len();
+        let idx = *index.map.entry((offset, end)).or_insert(next);
+        if idx == next {
+            index.bytes += end - offset;
+        }
 
         Some(self.ranges.get_or_init(idx, || range))
     }
@@ -89,11 +112,13 @@ impl Streamed {
 
 impl PdfData {
     /// Read the file from a stream, as its parts are needed.
+    ///
+    /// Damage is only repaired when met, so a damaged file can read differently than from memory.
     pub fn from_stream(stream: impl ByteStream + 'static) -> Self {
         Self(Inner::Stream(Arc::new(Streamed {
             stream: Box::new(stream),
             ranges: SegmentList::new(),
-            map: Mutex::new(FxHashMap::default()),
+            index: Mutex::new(RangeIndex::default()),
             all: OnceLock::new(),
         })))
     }
@@ -134,9 +159,7 @@ impl AsRef<[u8]> for PdfData {
     fn as_ref(&self) -> &[u8] {
         match &self.0 {
             Inner::Slice(s) => (**s).as_ref(),
-            Inner::Stream(s) => s
-                .all
-                .get_or_init(|| s.read(0, s.stream.len()).unwrap_or_default()),
+            Inner::Stream(s) => s.all(),
         }
     }
 }

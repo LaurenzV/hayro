@@ -76,7 +76,7 @@ impl Pdf {
         let pages = OnceLock::new();
 
         // Listing the pages can read all over the file, so a stream does it when asked to.
-        if !data.is_stream() || page::count(&xref).is_none() || page::find(&xref, 0).is_none() {
+        if !data.is_stream() || !matches!(page::find(&xref, 0), Some(Ok(Some(_)))) {
             let cached = CachedPages::new(xref.clone()).ok_or(LoadPdfError::Invalid)?;
             let _ = pages.set(cached);
         }
@@ -122,15 +122,21 @@ impl Pdf {
             .get()
     }
 
-    /// Return the number of pages the page tree claims to have.
+    /// Return the number of pages the page tree claims to have, or has if that is implausible.
     pub fn page_count(&self) -> usize {
-        page::count(&self.xref).unwrap_or_else(|| self.pages().len())
+        page::count(&self.xref).unwrap_or_else(|| match page::find(&self.xref, usize::MAX) {
+            Some(Err(count)) => count,
+            Some(Ok(_)) => usize::MAX,
+            None => self.pages().len(),
+        })
     }
 
-    /// Return the page at the given index, without reading the others where possible.
+    /// Return the page at the given index, without reading the ones after it.
+    ///
+    /// Unlike in [`Self::pages`], repeated and unreadable pages are counted.
     pub fn page(&self, index: usize) -> Option<Page<'_>> {
-        match page::count(&self.xref) {
-            Some(_) => page::find(&self.xref, index),
+        match page::find(&self.xref, index) {
+            Some(page) => page.ok()?,
             None => self.pages().get(index).cloned(),
         }
     }

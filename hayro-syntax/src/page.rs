@@ -4,13 +4,14 @@ use crate::content::{TypedIter, UntypedIter};
 use crate::object::Array;
 use crate::object::Dict;
 use crate::object::Name;
+use crate::object::ObjectIdentifier;
 use crate::object::Rect;
 use crate::object::Stream;
 use crate::object::array::ArrayIter;
 use crate::object::dict::keys::*;
 use crate::object::{MaybeRef, Object};
 use crate::reader::ReaderContext;
-use crate::sync::{FxHashSet, OnceLock};
+use crate::sync::{FxHashMap, FxHashSet, OnceLock};
 use crate::transform::Transform;
 use crate::util::FloatExt;
 use crate::xref::XRef;
@@ -96,6 +97,7 @@ struct PageTreeFrame<'a> {
 
 impl<'a> PageTreeFrame<'a> {
     fn new(dict: &Dict<'a>, mut ctx: PagesContext<'a>) -> Option<Self> {
+        let kids = dict.get::<Array<'a>>(KIDS)?.raw_iter();
         ctx.media_box = dict.get::<Rect>(MEDIA_BOX).or(ctx.media_box);
         ctx.crop_box = dict.get::<Rect>(CROP_BOX).or(ctx.crop_box);
         ctx.rotate = dict.get::<i32>(ROTATE).or(ctx.rotate);
@@ -103,10 +105,7 @@ impl<'a> PageTreeFrame<'a> {
             ctx.resources = resources;
         }
 
-        Some(Self {
-            kids: dict.get::<Array<'a>>(KIDS)?.raw_iter(),
-            ctx,
-        })
+        Some(Self { kids, ctx })
     }
 }
 
@@ -166,62 +165,88 @@ fn resolve_pages<'a>(
     Some(())
 }
 
-/// The number of pages according to the root of the page tree.
+/// The number of pages the page tree claims to have, unless that is implausible.
 pub(crate) fn count(xref: &XRef) -> Option<usize> {
     xref.get::<Dict<'_>>(xref.trailer_data().pages_ref)?
         .get::<usize>(COUNT)
-        .filter(|&count| count > 0)
+        .filter(|count| (1..0xF_FFFF).contains(count))
 }
 
-/// Find a page by walking the page tree, skipping subtrees by their `Count`.
-pub(crate) fn find(xref: &XRef, mut index: usize) -> Option<Page<'_>> {
+struct PageTreeNode<'a> {
+    id: Option<ObjectIdentifier>,
+    frame: PageTreeFrame<'a>,
+    size: usize,
+}
+
+/// Find a page, or else the number of pages. `None` if there is no page tree.
+///
+/// `Count` and `Type` are often wrong, so this visits every page before it.
+pub(crate) fn find(xref: &XRef, mut index: usize) -> Option<Result<Option<Page<'_>>, usize>> {
     let reader_ctx = ReaderContext::new(xref, false);
-    let mut dict = xref.get::<Dict<'_>>(xref.trailer_data().pages_ref)?;
-    let mut ctx = PagesContext::new();
-    let mut visited = FxHashSet::default();
+    let root = xref.get::<Dict<'_>>(xref.trailer_data().pages_ref)?;
+    let mut stack = vec![PageTreeNode {
+        id: root.obj_id(),
+        frame: PageTreeFrame::new(&root, PagesContext::new())?,
+        size: 0,
+    }];
+    // The size of each node, or `None` while inside of it.
+    let mut sizes = FxHashMap::default();
+    sizes.extend(root.obj_id().map(|id| (id, None)));
 
-    'descend: loop {
-        if let Some(id) = dict.obj_id()
-            && !visited.insert(id)
+    while let Some(node) = stack.last_mut() {
+        let Some(kid) = node.frame.kids.next() else {
+            let PageTreeNode { id, size, .. } = stack.pop()?;
+            sizes.extend(id.map(|id| (id, Some(size))));
+
+            let Some(parent) = stack.last_mut() else {
+                return Some(Err(size));
+            };
+            parent.size = parent.size.saturating_add(size);
+
+            continue;
+        };
+
+        let (id, dict) = match kid {
+            MaybeRef::Ref(id) => {
+                let id = ObjectIdentifier::from(id);
+
+                match sizes.get(&id) {
+                    Some(None) => continue,
+                    Some(&Some(size)) if size <= index => {
+                        index -= size;
+                        node.size = node.size.saturating_add(size);
+
+                        continue;
+                    }
+                    _ => {}
+                }
+
+                (Some(id), xref.get_with::<Dict<'_>>(id, &reader_ctx))
+            }
+            MaybeRef::NotRef(object) => (None, object.into_dict()),
+        };
+
+        if let Some(dict) = &dict
+            && let Some(frame) = PageTreeFrame::new(dict, node.frame.ctx.clone())
         {
-            return None;
+            sizes.extend(id.map(|id| (id, None)));
+            stack.push(PageTreeNode { id, frame, size: 0 });
+
+            continue;
         }
 
-        let frame = PageTreeFrame::new(&dict, ctx)?;
-        ctx = frame.ctx;
-
-        for kid in frame.kids {
-            let kid = match kid {
-                MaybeRef::Ref(id) if visited.contains(&id.into()) => continue,
-                MaybeRef::Ref(id) => xref.get_with::<Dict<'_>>(id.into(), &reader_ctx),
-                MaybeRef::NotRef(object) => object.into_dict(),
-            };
-
-            let is_tree = |d: &Dict<'_>| d.get::<Name<'_>>(TYPE).as_deref() == Some(PAGES);
-            let size = match &kid {
-                Some(kid) if is_tree(kid) => kid.get::<usize>(COUNT).unwrap_or(0),
-                _ => 1,
-            };
-
-            if index >= size {
-                index -= size;
-
-                continue;
-            }
-
-            let kid = kid?;
-
-            if is_tree(&kid) {
-                dict = kid;
-
-                continue 'descend;
-            }
-
-            return Page::new(&kid, &ctx, &reader_ctx, false);
+        if index == 0 {
+            return Some(Ok(dict.and_then(|dict| {
+                Page::new(&dict, &node.frame.ctx, &reader_ctx, false)
+            })));
         }
 
-        return None;
+        index -= 1;
+        node.size = node.size.saturating_add(1);
+        sizes.extend(id.map(|id| (id, Some(1))));
     }
+
+    None
 }
 
 /// The rotation of the page.

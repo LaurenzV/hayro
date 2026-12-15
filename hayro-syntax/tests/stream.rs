@@ -103,6 +103,24 @@ fn one_page_reads_one_page() {
 }
 
 #[test]
+fn passing_a_page_does_not_read_its_resources() {
+    let pages = 10;
+    let mut objects = vec!["<</Type/Catalog/Pages 2 0 R>>".to_owned()];
+    let kids: String = (0..pages).map(|i| format!("{} 0 R ", 3 + i)).collect();
+    objects.push(format!("<</Type/Pages/Count {pages}/Kids[{kids}]>>"));
+    objects.extend((0..pages).map(|i| {
+        format!(
+            "<</Type/Page/MediaBox[0 0 9 9]/Resources {} 0 R>>",
+            3 + pages + i
+        )
+    }));
+    objects.extend((0..pages).map(|_| format!("<</X({})>>", "x".repeat(IMAGE))));
+    let (pdf, stats) = open(&file(&objects, &[]));
+    assert!(pdf.unwrap().page(9).is_some());
+    assert!(stats.read.load(Ordering::Relaxed) < 3 * IMAGE);
+}
+
+#[test]
 fn a_failed_read_does_not_read_the_rest() {
     let (pdf, stats) = open(&large(50));
     let pdf = pdf.unwrap();
@@ -112,6 +130,176 @@ fn a_failed_read_does_not_read_the_rest() {
     stats.fail.store(false, Ordering::Relaxed);
     assert!(pdf.page(30).is_some());
     assert!(stats.read.load(Ordering::Relaxed) - before < IMAGE);
+}
+
+/// A PDF with these objects, 1 up, and xref entries for further objects at places in them.
+fn file(objects: &[String], entries: &[&str]) -> Vec<u8> {
+    let mut out = "%PDF-1.4\n".to_owned();
+    let mut offsets = vec![];
+    for (i, object) in objects.iter().enumerate() {
+        offsets.push(out.len());
+        out += &format!("{} 0 obj\n{object}\nendobj\n", i + 1);
+    }
+    offsets.extend(entries.iter().map(|e| out.find(e).unwrap()));
+    let start = out.len();
+    out += &format!("xref\n0 {}\n0000000000 65535 f \n", offsets.len() + 1);
+    for offset in &offsets {
+        out += &format!("{offset:010} 00000 n \n");
+    }
+    out += &format!(
+        "trailer\n<</Size {}/Root 1 0 R>>\nstartxref\n{start}\n%%EOF\n",
+        offsets.len() + 1
+    );
+
+    out.into_bytes()
+}
+
+fn widths(pdf: &Pdf, pages: usize) -> Vec<Option<f32>> {
+    (0..pages)
+        .map(|i| pdf.page(i).map(|p| p.render_dimensions().0))
+        .collect()
+}
+
+#[test]
+fn pages_are_found_by_walking_the_tree() {
+    let page = |width: u32| format!("<</Type/Page/MediaBox[0 0 {width} 9]>>");
+    let catalog = "<</Type/Catalog/Pages 2 0 R>>".to_owned();
+    let all = [50.0, 60.0, 70.0, 80.0].map(Some);
+
+    for first in [
+        "/Type/Pages/Count 2",
+        "/Type/Pages/Count 1",
+        "/Type/Pages/Count 3",
+        "/Type/Pages",
+        "/Count 2",
+    ] {
+        for count in ["/Count 4", "/Count 0", "", "/Count 9999999999"] {
+            let pdf = open(&file(
+                &[
+                    catalog.clone(),
+                    format!("<</Type/Pages{count}/Kids[3 0 R 4 0 R]>>"),
+                    format!("<<{first}/Kids[5 0 R 6 0 R]>>"),
+                    "<</Type/Pages/Count 2/Kids[7 0 R 8 0 R]>>".to_owned(),
+                    page(50),
+                    page(60),
+                    page(70),
+                    page(80),
+                ],
+                &[],
+            ))
+            .0
+            .unwrap();
+            assert_eq!(widths(&pdf, 4), all, "{first} {count}");
+            assert!(pdf.page(4).is_none());
+            assert_eq!(pdf.page_count(), 4, "{first} {count}");
+        }
+    }
+
+    // Repeated pages count each time, and missing ones keep their number.
+    for count in [0, 5] {
+        let root =
+            format!("<</Type/Pages/Count {count}/Kids[3 0 R 3 0 R 9 0 R 4 0 R 2 0 R 3 0 R]>>");
+        let pdf = open(&file(&[catalog.clone(), root, page(50), page(60)], &[]))
+            .0
+            .unwrap();
+        let expected = [Some(50.0), Some(50.0), None, Some(60.0), Some(50.0), None];
+        assert_eq!(widths(&pdf, 6), expected);
+        assert_eq!(pdf.page_count(), 5);
+    }
+}
+
+#[test]
+fn a_page_tree_takes_linear_time() {
+    // Each node holds the next one twice, for 2^60 pages.
+    let mut objects = vec!["<</Type/Catalog/Pages 2 0 R>>".to_owned()];
+    objects.extend((3..63).map(|i| format!("<</Type/Pages/Kids[{i} 0 R {i} 0 R]>>")));
+    objects.push("<</Type/Page/MediaBox[0 0 50 9]>>".to_owned());
+    let pdf = open(&file(&objects, &[])).0.unwrap();
+    assert_eq!(pdf.page_count(), 1 << 60);
+    assert_eq!(pdf.page((1 << 60) - 1).unwrap().render_dimensions().0, 50.0);
+    assert!(pdf.page(1 << 60).is_none());
+
+    let objects = [
+        "<</Type/Catalog/Pages 2 0 R>>".to_owned(),
+        format!("<</Type/Pages/Kids[{}]>>", "3 0 R ".repeat(100_000)),
+        format!(
+            "<</Type/Page/MediaBox[0 0 50 9]/X[{}]>>",
+            "0 ".repeat(100_000)
+        ),
+    ];
+    let start = std::time::Instant::now();
+    let pdf = open(&file(&objects, &[])).0.unwrap();
+    assert_eq!(pdf.page(99_999).unwrap().render_dimensions().0, 50.0);
+    assert!(start.elapsed().as_secs() < 5);
+}
+
+#[test]
+fn an_object_cut_by_another_entry_is_read_whole() {
+    let content = "endstream 1 2 3";
+    let objects = [
+        "<</Type/Catalog/Pages 2 0 R>>".to_owned(),
+        "<</Type/Pages/Count 1/Kids[3 0 R]>>".to_owned(),
+        "<</Type/Page/MediaBox[0 0 50 9]/Rotate 4 0 R/Contents 5 0 R>>".to_owned(),
+        "270".to_owned(),
+        format!(
+            "<</Length {}>>\nstream\n{content}\nendstream",
+            content.len()
+        ),
+    ];
+
+    for entry in ["70\n", "0\nendobj\n5", "ream\nend", " 1 2 3", "3\nend"] {
+        let data = file(&objects, &[entry]);
+        let memory = Pdf::new(data.clone()).unwrap();
+        let (pdf, stats) = open(&data);
+        let pdf = pdf.unwrap();
+        for pdf in [&memory, &pdf] {
+            let page = pdf.page(0).unwrap();
+            assert_eq!(page.render_dimensions(), (9.0, 50.0), "{entry}");
+            let stream = page.page_stream().unwrap();
+            assert_eq!(stream.trim_ascii_end(), content.as_bytes(), "{entry}");
+        }
+        let read = stats.read.load(Ordering::Relaxed);
+        assert!(read <= 4 * data.len(), "{read}");
+    }
+}
+
+#[test]
+fn cut_objects_share_one_copy_of_the_file() {
+    let mut objects = vec![
+        "<</Type/Catalog/Pages 2 0 R>>".to_owned(),
+        "<</Type/Pages/Count 1/Kids[3 0 R]>>".to_owned(),
+        "<</Type/Page/MediaBox[0 0 50 9]>>".to_owned(),
+    ];
+    let filler = "x".repeat(200);
+    objects
+        .extend((0..500).map(|i| format!("<</Length 999>>\nstream\n{filler}cut{i:03}\nendstream")));
+    let cuts: Vec<_> = (0..500).map(|i| format!("cut{i:03}")).collect();
+    let cuts: Vec<_> = cuts.iter().map(String::as_str).collect();
+    let data = file(&objects, &cuts);
+    let (pdf, stats) = open(&data);
+    assert!(pdf.unwrap().objects().into_iter().count() >= 500);
+    let read = stats.read.load(Ordering::Relaxed);
+    assert!(read <= 4 * data.len(), "{read} of {}", data.len());
+}
+
+#[test]
+fn a_chain_of_lengths_does_not_overflow_the_stack() {
+    let mut objects = vec![
+        "<</Type/Catalog/Pages 2 0 R>>".to_owned(),
+        "<</Type/Pages/Count 1/Kids[3 0 R]>>".to_owned(),
+        "<</Type/Page/MediaBox[0 0 50 9]/Contents 4 0 R>>".to_owned(),
+    ];
+    objects.extend((5..20_005).map(|i| format!("<</Length {i} 0 R>>\nstream\n \nendstream")));
+    let data = file(&objects, &[]);
+    std::thread::Builder::new()
+        .stack_size(2 << 20)
+        .spawn(move || {
+            let pdf = open(&data).0.unwrap();
+            assert!(pdf.page(0).unwrap().page_stream().is_some());
+        })
+        .unwrap()
+        .join()
+        .unwrap();
 }
 
 fn pdfs(dir: &Path, out: &mut Vec<PathBuf>) {
