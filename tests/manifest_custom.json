@@ -140,6 +140,10 @@
     "file": "pdfs/custom/font_cid_ucs2_sequences.pdf"
   },
   {
+    "id": "font_cid_vertical_substitute",
+    "file": "pdfs/custom/font_cid_vertical_substitute.pdf"
+  },
+  {
     "id": "font_fallback_query",
     "file": "pdfs/custom/font_fallback_query.pdf"
   },
