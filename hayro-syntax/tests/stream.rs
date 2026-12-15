@@ -1,5 +1,6 @@
 //! Reading PDFs from a byte stream.
 
+use hayro_syntax::object::Array;
 use hayro_syntax::{ByteStream, Pdf, PdfData};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -322,6 +323,19 @@ fn a_node_with_the_kids_of_the_root_repeats_no_pages() {
     let pdf = open(&file(&objects, &[])).0.unwrap();
     assert_eq!(widths(&pdf, 2), [Some(50.0), None]);
     assert_eq!(pdf.pages().len(), 1);
+}
+
+#[test]
+fn pages_of_inline_nodes_can_refer_to_their_ancestors() {
+    let objects = [
+        "<</Type/Catalog/Pages 2 0 R>>".to_owned(),
+        "<</Type/Pages/Kids 3 0 R>>".to_owned(),
+        "[<</Type/Pages/Kids 4 0 R>>]".to_owned(),
+        "[<</Type/Page/Ancestor 3 0 R>>]".to_owned(),
+    ];
+    let pdf = open(&file(&objects, &[])).0.unwrap();
+    let page = pdf.page(0).unwrap();
+    assert!(page.raw().get::<Array<'_>>(b"Ancestor").is_some());
 }
 
 #[test]

@@ -266,7 +266,10 @@ pub(crate) fn find(xref: &XRef, mut index: usize) -> Option<Result<Option<Page<'
             && dict.contains_key(KIDS)
             && dict.get::<Null>(KIDS).is_none()
         {
-            let kids = dict.get::<Array<'_>>(KIDS);
+            // The context of `dict` would make the kids keep the identifiers of all their ancestors.
+            let kids = dict
+                .get_raw::<Array<'_>>(KIDS)
+                .and_then(|kids| kids.resolve(&reader_ctx));
             sizes.extend(id.map(|id| (id, kids.is_none().then_some(0))));
             stack.extend(kids.map(|kids| PageTreeNode {
                 id,
