@@ -4,6 +4,7 @@ use crate::content::{TypedIter, UntypedIter};
 use crate::object::Array;
 use crate::object::Dict;
 use crate::object::Name;
+use crate::object::ObjectIdentifier;
 use crate::object::Rect;
 use crate::object::Stream;
 use crate::object::array::ArrayIter;
@@ -117,10 +118,12 @@ fn resolve_pages<'a>(
     reader_ctx: &ReaderContext<'a>,
 ) -> Option<()> {
     let mut visited = FxHashSet::default();
+    let mut visited_kids = FxHashSet::<ObjectIdentifier>::default();
 
     if let Some(id) = pages_dict.obj_id() {
         visited.insert(id);
     }
+    visited_kids.extend(pages_dict.get_ref(KIDS).map(ObjectIdentifier::from));
 
     let mut stack = vec![PageTreeFrame::new(pages_dict, ctx)?];
 
@@ -150,7 +153,12 @@ fn resolve_pages<'a>(
 
         match dict.get::<Name<'_>>(TYPE).as_deref() {
             Some(PAGES) => {
-                if let Some(child) = PageTreeFrame::new(&dict, frame.ctx.clone()) {
+                // Different nodes can share the same kids.
+                if dict
+                    .get_ref(KIDS)
+                    .is_none_or(|kids| visited_kids.insert(kids.into()))
+                    && let Some(child) = PageTreeFrame::new(&dict, frame.ctx.clone())
+                {
                     stack.push(child);
                 }
             }
@@ -517,5 +525,65 @@ pub(crate) mod cached {
         pub(crate) fn get(&self) -> &Pages<'_> {
             &self.pages
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::pdf::Pdf;
+
+    fn page_count(objects: &str) -> usize {
+        let data = format!(
+            "%PDF-1.7
+1 0 obj <</Type/Catalog/Pages 2 0 R>> endobj
+{objects}
+trailer <</Root 1 0 R>>"
+        );
+
+        Pdf::new(data.into_bytes()).unwrap().pages().len()
+    }
+
+    #[test]
+    fn inline_page_tree_nodes_with_shared_kids() {
+        let count = page_count(
+            "2 0 obj <</Type/Pages/Kids[<</Type/Pages/Kids 3 0 R>> <</Type/Pages/Kids 3 0 R>>]>> endobj
+3 0 obj [<</Type/Page>>] endobj",
+        );
+
+        assert_eq!(count, 1);
+    }
+
+    #[test]
+    fn indirect_page_tree_nodes_with_shared_kids() {
+        let count = page_count(
+            "2 0 obj <</Type/Pages/Kids[3 0 R 4 0 R]>> endobj
+3 0 obj <</Type/Pages/Kids 5 0 R>> endobj
+4 0 obj <</Type/Pages/Kids 5 0 R>> endobj
+5 0 obj [<</Type/Page>>] endobj",
+        );
+
+        assert_eq!(count, 1);
+    }
+
+    #[test]
+    fn page_also_referenced_as_kids() {
+        let count = page_count(
+            "2 0 obj <</Type/Pages/Kids[3 0 R 4 0 R]>> endobj
+3 0 obj <</Type/Pages/Kids 4 0 R>> endobj
+4 0 obj <</Type/Page>> endobj",
+        );
+
+        assert_eq!(count, 1);
+    }
+
+    #[test]
+    fn page_tree_node_with_the_kids_of_the_root() {
+        let count = page_count(
+            "2 0 obj <</Type/Pages/Kids 3 0 R>> endobj
+3 0 obj [<</Type/Page>> 4 0 R] endobj
+4 0 obj <</Type/Pages/Kids 3 0 R>> endobj",
+        );
+
+        assert_eq!(count, 1);
     }
 }
