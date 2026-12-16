@@ -172,7 +172,7 @@ impl PdfVersion {
 
 #[cfg(test)]
 mod tests {
-    use crate::object::{ObjectIdentifier, Stream};
+    use crate::object::{Array, ObjectIdentifier, Stream};
     use crate::pdf::{Pdf, PdfVersion};
 
     #[test]
@@ -194,6 +194,41 @@ mod tests {
         let pdf = Pdf::new(data).unwrap();
 
         assert_eq!(pdf.version(), PdfVersion::Pdf17);
+    }
+
+    fn pages_pdf(objects: &str) -> Pdf {
+        let data = format!(
+            "%PDF-1.7
+1 0 obj <</Type/Catalog/Pages 2 0 R>> endobj
+{objects}
+trailer <</Root 1 0 R>>"
+        );
+
+        Pdf::new(data.into_bytes()).unwrap()
+    }
+
+    #[test]
+    fn inline_page_with_reference_to_ancestor() {
+        let pdf = pages_pdf(
+            "2 0 obj <</Type/Pages/Kids 3 0 R>> endobj
+3 0 obj [<</Type/Pages/Kids 4 0 R>>] endobj
+4 0 obj [<</Type/Page/Ancestor 3 0 R>>] endobj",
+        );
+        let pages = pdf.pages();
+
+        assert_eq!(pages.len(), 1);
+        assert!(pages[0].raw().get::<Array<'_>>(b"Ancestor").is_some());
+    }
+
+    #[test]
+    fn inline_page_tree_cycle() {
+        let pdf = pages_pdf(
+            "2 0 obj <</Type/Pages/Kids 3 0 R>> endobj
+3 0 obj [<</Type/Page>> <</Type/Pages/Kids 4 0 R>>] endobj
+4 0 obj [<</Type/Pages/Kids 3 0 R>> <</Type/Pages/Kids 4 0 R>>] endobj",
+        );
+
+        assert_eq!(pdf.pages().len(), 1);
     }
 
     #[test]
