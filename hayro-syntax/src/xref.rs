@@ -1080,6 +1080,7 @@ fn parse_metadata(info_dict: &Dict<'_>) -> Metadata {
 mod tests {
     use super::*;
     use alloc::format;
+    use alloc::string::String;
 
     fn object_stream(count: usize, header: &str, body: &str) -> ObjectStream {
         let first = header.len();
@@ -1115,6 +1116,63 @@ mod tests {
         assert!(objects.get::<Object<'_>>(1, &ctx).is_none());
         assert!(objects.get::<Object<'_>>(2, &ctx).is_none());
         assert_eq!(objects.get::<u32>(3, &ctx), Some(42));
+    }
+
+    fn xref_with_object_streams(streams: &[String]) -> XRef {
+        let mut data = String::from("1 0 obj <</Pages 1 0 R>> endobj\n");
+        let mut xref_map = FxHashMap::default();
+        xref_map.insert(ObjectIdentifier::new(1, 0), EntryType::Normal(0));
+
+        for (i, stream) in (0..).zip(streams) {
+            let id = STREAM_ID + i;
+            xref_map.insert(ObjectIdentifier::new(id, 0), EntryType::Normal(data.len()));
+            xref_map.insert(
+                ObjectIdentifier::new(MEMBER_ID + i, 0),
+                EntryType::ObjStream(id, 0),
+            );
+            data += &format!("{id} 0 obj {stream} endobj\n");
+        }
+
+        let root = XRefInput::RootRef(ObjectIdentifier::new(1, 0));
+        XRef::new(data.into_bytes().into(), xref_map, root, true, b"").unwrap()
+    }
+
+    const STREAM_ID: u32 = 100_000;
+    const MEMBER_ID: u32 = 200_000;
+
+    #[test]
+    fn object_stream_filter_in_object_stream() {
+        let xref = xref_with_object_streams(&[
+            "<</N 1/First 9/Length 23/Filter 200001 0 R>> stream
+323030303030203020 3432>
+endstream"
+                .into(),
+            "<</N 1/First 9/Length 24>> stream
+200001 0 /ASCIIHexDecode
+endstream"
+                .into(),
+        ]);
+
+        let id = ObjectIdentifier::new(MEMBER_ID, 0);
+        assert_eq!(xref.get::<u32>(id), Some(42));
+    }
+
+    #[test]
+    fn object_stream_chain() {
+        let streams = (0..10_000)
+            .map(|i| {
+                let id = MEMBER_ID + i;
+                let next = id + 1;
+                format!(
+                    "<</N 1/First 9/Length {next} 0 R/Filter/DCTDecode/DecodeParms {next} 0 R>> \
+                     stream\n{id} 0 42\nendstream"
+                )
+            })
+            .collect::<Vec<_>>();
+        let xref = xref_with_object_streams(&streams);
+
+        let id = ObjectIdentifier::new(MEMBER_ID, 0);
+        assert_eq!(xref.get::<u32>(id), None);
     }
 
     #[test]

@@ -139,6 +139,7 @@ struct ReaderContextData<'a> {
     in_object_stream: bool,
     obj_number: Option<ObjectIdentifier>,
     parent_chain: SmallVec<[ObjectIdentifier; 8]>,
+    object_stream_depth: u8,
 }
 
 #[derive(Clone, Debug)]
@@ -159,6 +160,7 @@ impl<'a> ReaderContext<'a> {
             obj_number: None,
             in_object_stream: false,
             parent_chain: smallvec![],
+            object_stream_depth: 0,
         })))
     }
 
@@ -242,6 +244,22 @@ impl<'a> ReaderContext<'a> {
     pub(crate) fn parent_chain_push(&mut self, id: ObjectIdentifier) {
         match &mut self.0 {
             ReaderContextInner::Shared(inner) => Arc::make_mut(inner).parent_chain.push(id),
+            ReaderContextInner::Dummy { .. } => {}
+        }
+    }
+
+    #[inline]
+    pub(crate) fn object_stream_depth(&self) -> u8 {
+        match &self.0 {
+            ReaderContextInner::Shared(inner) => inner.object_stream_depth,
+            ReaderContextInner::Dummy { .. } => 0,
+        }
+    }
+
+    #[inline]
+    pub(crate) fn set_object_stream_depth(&mut self, val: u8) {
+        match &mut self.0 {
+            ReaderContextInner::Shared(inner) => Arc::make_mut(inner).object_stream_depth = val,
             ReaderContextInner::Dummy { .. } => {}
         }
     }

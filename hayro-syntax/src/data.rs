@@ -51,6 +51,9 @@ impl From<Vec<u8>> for PdfData {
     }
 }
 
+// Object streams that refer to each other and fail to decode can take exponential time.
+const MAX_OBJECT_STREAM_DEPTH: u8 = 2;
+
 // Gives decoded object streams the same lifetime as the original data.
 pub(crate) struct Data {
     data: PdfData,
@@ -87,8 +90,16 @@ impl Data {
             return self.object_streams.get(idx);
         }
 
+        let depth = ctx.object_stream_depth();
+        if depth >= MAX_OBJECT_STREAM_DEPTH {
+            return None;
+        }
+
+        let mut ctx = ctx.clone();
+        ctx.set_object_stream_depth(depth + 1);
+
         // Decoding may resolve other objects, so do it without holding the cache lock.
-        let stream = ctx.xref().get_with::<Stream<'_>>(id, ctx)?;
+        let stream = ctx.xref().get_with::<Stream<'_>>(id, &ctx)?;
         let object_stream = ObjectStream::new(&stream)?;
 
         let mut locked = self.map.get();
