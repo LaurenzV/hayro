@@ -43,7 +43,7 @@ ab_glyph_rasterizer = { version = "0.1.10", default-features = false, features =
 bitflags = { version = "2.10" }
 bytemuck = { version = "1" }
 image = { version = "0.25", default-features = false }
-kurbo = { version = "0.13.0" }
+kurbo = { version = "0.13.2" }
 resvg = { version = "0.47.0" }
 flate2 = { version = "1" }
 miniz_oxide = { version = "0.8", default-features = false, features = ["with-alloc"] }
