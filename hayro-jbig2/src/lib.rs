@@ -338,6 +338,27 @@ impl<'a> Page<'a> {
 
     /// Decode the page.
     pub fn decode(&self) -> Result<PageBitmap> {
+        self.decode_with_page_size(self.size)
+    }
+
+    /// Decode the page into a bitmap of size `(width, height)`, clipping or
+    /// padding decoded regions with the page default pixel when the target
+    /// dimensions differ from the JBIG2 `PageInformation` segment.
+    pub fn decode_with_size(&self, width: u32, height: u32) -> Result<PageBitmap> {
+        if width == 0 || height == 0 {
+            bail!(FormatError::EmptyPage);
+        }
+
+        bitmap::check_size(width, height)?;
+
+        self.decode_with_page_size(PageSize {
+            width,
+            height,
+            default_pixel: self.size.default_pixel,
+        })
+    }
+
+    fn decode_with_page_size(&self, size: PageSize) -> Result<PageBitmap> {
         let segments = match &self.segments {
             PageSegments::Owned(segments) => segments,
             PageSegments::Borrowed(segments) => *segments,
@@ -348,7 +369,7 @@ impl<'a> Page<'a> {
             None => None,
         };
 
-        let bitmap = decode_segments(segments, globals, self.size, &self.settings)?;
+        let bitmap = decode_segments(segments, globals, size, &self.settings)?;
 
         Ok(PageBitmap {
             bitmap,
