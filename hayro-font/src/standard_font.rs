@@ -1,6 +1,7 @@
 use crate::GlyphId;
 use crate::ProgramLoader;
 use crate::generated::{glyph_names, metrics, standard, symbol, zapf_dings};
+use crate::outline::OutlineSource;
 use crate::program::FontProgram;
 use crate::true_type::{Width, read_encoding, read_widths};
 use crate::{
@@ -14,7 +15,7 @@ use hayro_syntax::object::dict::keys::{BASE_FONT, FONT_DESC, FONT_WEIGHT, ITALIC
 use rustc_hash::FxHashMap;
 
 /// The 14 standard fonts of PDF.
-#[derive(Copy, Clone, Debug, Hash)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub enum StandardFont {
     /// Helvetica.
     Helvetica,
@@ -170,7 +171,7 @@ impl StandardFont {
 #[derive(Debug)]
 pub(crate) struct StandardKind {
     base_font: StandardFont,
-    pub(crate) program: Option<FontProgram>,
+    program: Option<FontProgram>,
     encoding: Encoding,
     widths: Vec<Width>,
     missing_width: f32,
@@ -217,6 +218,13 @@ impl StandardKind {
         kind.code_to_glyph = Box::new(std::array::from_fn(|code| kind.lookup_glyph(code as u8)));
 
         Some(kind)
+    }
+
+    pub(crate) fn source(&self) -> OutlineSource {
+        self.program.clone().map_or(
+            OutlineSource::Standard(self.base_font),
+            OutlineSource::Program,
+        )
     }
 
     fn code_to_ps_name(&self, code: u8) -> Option<&str> {

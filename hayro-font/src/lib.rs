@@ -31,7 +31,7 @@ use hayro_syntax::object::dict::keys::SUBTYPE;
 use hayro_syntax::object::dict::keys::*;
 use hayro_syntax::object::{Dict, Stream};
 use kurbo::{BezPath, Vec2};
-use outline::OutlineFont;
+use outline::{OutlineFont, OutlineSource};
 use program::FontProgram;
 use rustc_hash::FxHashMap;
 use skrifa::ScalerFont;
@@ -312,7 +312,7 @@ pub enum FontGlyph<'a> {
 #[derive(Clone, Debug)]
 pub struct OutlineGlyph {
     id: GlyphId,
-    program: Option<FontProgram>,
+    source: OutlineSource,
     hidden: bool,
     font: OutlineFont,
     char_code: CharCode,
@@ -321,33 +321,27 @@ pub struct OutlineGlyph {
 impl OutlineGlyph {
     /// Return the outline of the glyph, assuming an upem value of 1000.
     pub fn outline(&self) -> BezPath {
-        if self.hidden {
-            BezPath::new()
-        } else if let Some(program) = &self.program {
-            program.outline(self.id)
-        } else {
-            BezPath::new()
+        match &self.source {
+            OutlineSource::Program(program) if !self.hidden => program.outline(self.id),
+            _ => BezPath::new(),
         }
     }
 
     /// Return the outline of the glyph hinted at `ppem`, or `None` if its font can't be hinted.
     pub fn hinted_outline(&self, ppem: f32, cache: &HintingCache) -> Option<BezPath> {
-        if self.hidden {
-            return Some(BezPath::new());
+        match &self.source {
+            OutlineSource::Program(program) if !self.hidden => {
+                program.hinted_outline(self.id, ppem, cache)
+            }
+            _ => Some(BezPath::new()),
         }
-
-        let Some(program) = &self.program else {
-            return Some(BezPath::new());
-        };
-
-        program.hinted_outline(self.id, ppem, cache)
     }
 
     /// Return the identifier of the glyph.
     pub fn identifier(&self) -> GlyphIdentifier {
         GlyphIdentifier {
-            glyph: (!self.hidden && self.program.is_some()).then_some(self.id),
-            program: self.program.clone(),
+            source: self.source.clone(),
+            glyph: (!self.hidden).then_some(self.id),
         }
     }
 
@@ -379,7 +373,7 @@ impl OutlineGlyph {
     fn new(font: OutlineFont, id: GlyphId, char_code: CharCode) -> Self {
         Self {
             id,
-            program: font.program(),
+            source: font.source(),
             hidden: id == GlyphId::NOTDEF && font.hides_notdef(),
             font,
             char_code,
@@ -390,7 +384,7 @@ impl OutlineGlyph {
 /// An identifier for the outline of a glyph and the font program it belongs to.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct GlyphIdentifier {
-    program: Option<FontProgram>,
+    source: OutlineSource,
     glyph: Option<GlyphId>,
 }
 
@@ -402,7 +396,10 @@ impl GlyphIdentifier {
 
     /// Return a key that identifies the font program of the glyph.
     pub fn font_key(&self) -> u128 {
-        self.program.as_ref().map_or(0, FontProgram::content_hash)
+        match &self.source {
+            OutlineSource::Program(program) => program.content_hash(),
+            OutlineSource::Standard(font) => hash128(font),
+        }
     }
 }
 
@@ -884,7 +881,6 @@ trailer << /Root 1 0 R >>\n%%EOF";
         assert!(glyph_a.outline().is_empty());
         assert!(glyph_a.hinted_outline(12.0, &hinting).unwrap().is_empty());
         assert!(glyph_a.font_data().is_none());
-        assert_eq!(glyph_a.identifier().font_key(), 0);
 
         let f2_dict = fonts.get::<Dict<'_>>(b"F2").unwrap();
         let symbol = cache.font(&f2_dict, &no_program, &no_cmap).unwrap();
@@ -894,6 +890,10 @@ trailer << /Root 1 0 R >>\n%%EOF";
         };
         assert_eq!(alpha.as_unicode(), Some(BfString::Char('\u{03B1}')));
         assert_eq!(alpha.advance_width(), Some(631.0));
+        assert_ne!(
+            glyph_a.identifier().font_key(),
+            alpha.identifier().font_key()
+        );
 
         let direct = cache
             .standard_font(StandardFont::Courier, &no_program)
