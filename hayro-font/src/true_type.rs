@@ -344,7 +344,7 @@ impl EmbeddedKind {
             Some(Width::Missing) => self.missing_width,
             _ => self
                 .base_font
-                .advance_width(self.map_code(code))
+                .sfnt_advance_width(self.map_code(code))
                 .unwrap_or(0.0),
         }
     }

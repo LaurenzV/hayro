@@ -251,7 +251,7 @@ impl StandardKind {
     }
 
     pub(crate) fn glyph_stretch(&self, glyph: GlyphId, code: u8) -> f64 {
-        let Some(actual_width) = self.program.advance_width(glyph).or_else(|| {
+        let Some(actual_width) = self.program.sfnt_advance_width(glyph).or_else(|| {
             self.code_to_ps_name(code)
                 .and_then(|name| self.base_font.get_width(name))
         }) else {
@@ -282,7 +282,11 @@ impl StandardKind {
             Some(Width::Missing) => Some(self.missing_width),
             None => self
                 .code_to_ps_name(code)
-                .and_then(|c| self.base_font.get_width(c)),
+                .and_then(|c| self.base_font.get_width(c))
+                .or_else(|| {
+                    let glyph = self.map_code(code);
+                    (glyph != GlyphId::NOTDEF).then(|| self.program.advance_width(glyph))
+                }),
         }
     }
 
