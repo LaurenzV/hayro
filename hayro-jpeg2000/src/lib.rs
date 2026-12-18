@@ -55,10 +55,11 @@ but the difference gap should not be too large.
 # Safety
 By default, the crate has the `simd` feature enabled, which uses the
 [`fearless_simd`](https://github.com/linebender/fearless_simd) crate to accelerate
-important parts of the pipeline. If you want to eliminate any usage of unsafe
-in this crate as well as its dependencies, you can simply disable this
-feature, at the cost of worse decoding performance. Unsafe code is forbidden
-via a crate-level attribute.
+important parts of the pipeline. Alternatively, the `jxl-simd` feature selects
+[`jxl_simd`](https://github.com/libjxl/jxl-rs) as the SIMD backend. If you want
+to eliminate any usage of unsafe in this crate as well as its dependencies, you
+can disable both SIMD features, at the cost of worse decoding performance. Unsafe
+code is forbidden via a crate-level attribute.
 
 The crate is `no_std` compatible but requires an allocator to be available.
 */
@@ -88,7 +89,7 @@ mod sync;
 use cancel::{CHUNK, Cancel};
 pub use cancel::{CancelCheck, CancelHandle};
 
-use crate::math::{Level, SIMD_WIDTH, Simd, dispatch, f32x8};
+use crate::math::{F32Vec, Level, MAX_SIMD_WIDTH, Simd, dispatch};
 pub use error::{
     Cancelled, ColorError, DecodeError, DecodingError, FormatError, MarkerError, Result, TileError,
     ValidationError,
@@ -452,74 +453,7 @@ fn interleave_and_convert(
 }
 
 fn interleave_to_u8<const N: usize>(planes: [&[f32]; N], scale: f32, out: &mut [u8]) {
-    dispatch!(Level::new(), simd => interleave_to_u8_impl(simd, planes, scale, out));
-}
-
-#[inline(always)]
-fn interleave_to_u8_impl<S: Simd, const N: usize>(
-    simd: S,
-    planes: [&[f32]; N],
-    scale: f32,
-    out: &mut [u8],
-) {
-    let pixels = planes
-        .iter()
-        .map(|plane| plane.len())
-        .fold(out.len() / N, usize::min);
-    let blocks = pixels / 16 * 16;
-    let (out, tail) = out[..pixels * N].split_at_mut(blocks * N);
-    let plane = |c: usize| planes[c][..blocks].as_chunks::<16>().0;
-
-    match N {
-        1 => {
-            for (out, c0) in out.as_chunks_mut::<16>().0.iter_mut().zip(plane(0)) {
-                math::round_and_interleave(simd, [c0], scale, out);
-            }
-        }
-        2 => {
-            for ((out, c0), c1) in out
-                .as_chunks_mut::<32>()
-                .0
-                .iter_mut()
-                .zip(plane(0))
-                .zip(plane(1))
-            {
-                math::round_and_interleave(simd, [c0, c1], scale, out);
-            }
-        }
-        3 => {
-            for (((out, c0), c1), c2) in out
-                .as_chunks_mut::<48>()
-                .0
-                .iter_mut()
-                .zip(plane(0))
-                .zip(plane(1))
-                .zip(plane(2))
-            {
-                math::round_and_interleave(simd, [c0, c1, c2], scale, out);
-            }
-        }
-        4 => {
-            for ((((out, c0), c1), c2), c3) in out
-                .as_chunks_mut::<64>()
-                .0
-                .iter_mut()
-                .zip(plane(0))
-                .zip(plane(1))
-                .zip(plane(2))
-                .zip(plane(3))
-            {
-                math::round_and_interleave(simd, [c0, c1, c2, c3], scale, out);
-            }
-        }
-        _ => unreachable!(),
-    }
-
-    for (i, pixel) in tail.as_chunks_mut::<N>().0.iter_mut().enumerate() {
-        for (value, plane) in pixel.iter_mut().zip(planes) {
-            *value = math::round_to_u8(plane[blocks + i] * scale);
-        }
-    }
+    dispatch!(Level::new(), simd => math::interleave_to_u8(simd, planes, scale, out));
 }
 
 fn convert_color_space(image: &mut DecodedImage<'_>, bit_depth: u8) -> Result<()> {
@@ -643,7 +577,7 @@ fn resolve_palette_indices(
                     .ok_or(ColorError::PaletteResolutionFailed)?;
 
                 let mut mapped =
-                    Vec::with_capacity(component.container.truncated().len() + SIMD_WIDTH);
+                    Vec::with_capacity(component.container.truncated().len() + MAX_SIMD_WIDTH);
 
                 for (i, &sample) in component.container.truncated().iter().enumerate() {
                     if i % CHUNK == 0 {
@@ -728,30 +662,30 @@ fn cielab_to_rgb<S: Simd>(
     let b_offset = (min_b + 128.0) * scale_ab_final;
     let b_scale = (max_b - min_b) / divisor_b * scale_ab_final;
 
-    let l_offset_v = f32x8::splat(simd, l_offset);
-    let l_scale_v = f32x8::splat(simd, l_scale);
-    let a_offset_v = f32x8::splat(simd, a_offset);
-    let a_scale_v = f32x8::splat(simd, a_scale);
-    let b_offset_v = f32x8::splat(simd, b_offset);
-    let b_scale_v = f32x8::splat(simd, b_scale);
+    let l_offset_v = F32Vec::splat(simd, l_offset);
+    let l_scale_v = F32Vec::splat(simd, l_scale);
+    let a_offset_v = F32Vec::splat(simd, a_offset);
+    let a_scale_v = F32Vec::splat(simd, a_scale);
+    let b_offset_v = F32Vec::splat(simd, b_offset);
+    let b_scale_v = F32Vec::splat(simd, b_scale);
+
+    let lanes = S::LANES;
 
     // Only normalizes the Lab values; the color conversion happens through the Lab ICC profile.
     for (i, ((l_chunk, a_chunk), b_chunk)) in l
         .container
-        .as_chunks_mut::<SIMD_WIDTH>()
-        .0
-        .iter_mut()
-        .zip(a.container.as_chunks_mut::<SIMD_WIDTH>().0)
-        .zip(b.container.as_chunks_mut::<SIMD_WIDTH>().0)
+        .chunks_exact_mut(lanes)
+        .zip(a.container.chunks_exact_mut(lanes))
+        .zip(b.container.chunks_exact_mut(lanes))
         .enumerate()
     {
-        if i % (CHUNK / SIMD_WIDTH) == 0 {
+        if i % (CHUNK / lanes) == 0 {
             cancel.check()?;
         }
 
-        let l_v = f32x8::from_slice(simd, l_chunk);
-        let a_v = f32x8::from_slice(simd, a_chunk);
-        let b_v = f32x8::from_slice(simd, b_chunk);
+        let l_v = F32Vec::from_slice(simd, l_chunk);
+        let a_v = F32Vec::from_slice(simd, a_chunk);
+        let b_v = F32Vec::from_slice(simd, b_chunk);
 
         l_v.mul_add(l_scale_v, l_offset_v).store(l_chunk);
         a_v.mul_add(a_scale_v, a_offset_v).store(a_chunk);
@@ -770,17 +704,18 @@ fn ycck_to_cmyk<S: Simd>(
 ) -> Result<()> {
     sycc_to_rgb(simd, components, bit_depth, cancel)?;
 
+    let lanes = S::LANES;
     let max_value = ((1_u32 << bit_depth) - 1) as f32;
-    let max_v = f32x8::splat(simd, max_value);
+    let max_v = F32Vec::splat(simd, max_value);
 
     for component in components.iter_mut().take(3) {
         cancel.check()?;
 
-        let (chunks, remainder) = component.container.as_chunks_mut::<SIMD_WIDTH>();
-        for chunk in chunks {
-            (max_v - f32x8::from_slice(simd, chunk)).store(chunk);
+        let mut chunks = component.container.chunks_exact_mut(lanes);
+        for chunk in &mut chunks {
+            (max_v - F32Vec::from_slice(simd, chunk)).store(chunk);
         }
-        for value in remainder {
+        for value in chunks.into_remainder() {
             *value = max_value - *value;
         }
     }
@@ -788,6 +723,7 @@ fn ycck_to_cmyk<S: Simd>(
     Ok(())
 }
 
+#[inline(always)]
 fn sycc_to_rgb<S: Simd>(
     simd: S,
     components: &mut [ComponentData],
@@ -805,30 +741,30 @@ fn sycc_to_rgb<S: Simd>(
         unreachable!();
     };
 
-    let offset_v = f32x8::splat(simd, offset);
-    let max_v = f32x8::splat(simd, max_value);
-    let zero_v = f32x8::splat(simd, 0.0);
-    let cr_to_r = f32x8::splat(simd, 1.402);
-    let cb_to_g = f32x8::splat(simd, -0.344136);
-    let cr_to_g = f32x8::splat(simd, -0.714136);
-    let cb_to_b = f32x8::splat(simd, 1.772);
+    let offset_v = F32Vec::splat(simd, offset);
+    let max_v = F32Vec::splat(simd, max_value);
+    let zero_v = F32Vec::splat(simd, 0.0);
+    let cr_to_r = F32Vec::splat(simd, 1.402);
+    let cb_to_g = F32Vec::splat(simd, -0.344136);
+    let cr_to_g = F32Vec::splat(simd, -0.714136);
+    let cb_to_b = F32Vec::splat(simd, 1.772);
+
+    let lanes = S::LANES;
 
     for (i, ((y_chunk, cb_chunk), cr_chunk)) in y
         .container
-        .as_chunks_mut::<SIMD_WIDTH>()
-        .0
-        .iter_mut()
-        .zip(cb.container.as_chunks_mut::<SIMD_WIDTH>().0)
-        .zip(cr.container.as_chunks_mut::<SIMD_WIDTH>().0)
+        .chunks_exact_mut(lanes)
+        .zip(cb.container.chunks_exact_mut(lanes))
+        .zip(cr.container.chunks_exact_mut(lanes))
         .enumerate()
     {
-        if i % (CHUNK / SIMD_WIDTH) == 0 {
+        if i % (CHUNK / lanes) == 0 {
             cancel.check()?;
         }
 
-        let y_v = f32x8::from_slice(simd, y_chunk);
-        let cb_v = f32x8::from_slice(simd, cb_chunk) - offset_v;
-        let cr_v = f32x8::from_slice(simd, cr_chunk) - offset_v;
+        let y_v = F32Vec::from_slice(simd, y_chunk);
+        let cb_v = F32Vec::from_slice(simd, cb_chunk) - offset_v;
+        let cr_v = F32Vec::from_slice(simd, cr_chunk) - offset_v;
 
         let r = cr_v.mul_add(cr_to_r, y_v);
         let g = cr_v.mul_add(cr_to_g, cb_v.mul_add(cb_to_g, y_v));
