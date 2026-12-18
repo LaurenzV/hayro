@@ -15,8 +15,18 @@ concurrency:
 
 jobs:
   test:
-    name: Run tests
-    runs-on: macos-latest
+    name: Run tests (${{ matrix.name }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: macOS
+            os: macos-latest
+            packages: --workspace --exclude hayro-demo --exclude hayro-bench --exclude hayro-fuzz
+          - name: Linux
+            os: ubuntu-latest
+            packages: -p hayro-jpeg2000 -p hayro-jbig2 -p hayro-ccitt -p hayro-syntax -p hayro-font -p hayro-postscript -p hayro-cmap
     env:
       CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS: true
       CARGO_PROFILE_RELEASE_OVERFLOW_CHECKS: true
@@ -29,16 +39,29 @@ jobs:
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - uses: actions/cache/restore@v4
+        if: runner.os == 'macOS'
         with:
           path: tests/downloads
           key: test-downloads-${{ hashFiles('tests/manifest_*.json') }}
           restore-keys: test-downloads-
       - name: Build
-        run: cargo test --release --locked --workspace --exclude hayro-demo --exclude hayro-bench --exclude hayro-fuzz --no-run
+        run: cargo test --release --locked ${{ matrix.packages }} --no-run
       - name: Test
-        run: cargo test --release --locked --workspace --exclude hayro-demo --exclude hayro-bench --exclude hayro-fuzz --no-fail-fast
+        run: cargo test --release --locked ${{ matrix.packages }} --no-fail-fast
+      - name: Test hayro-jpeg2000 without SIMD
+        run: cargo test --release --locked --no-fail-fast -p hayro-jpeg2000 --no-default-features --features std,image
+      - name: Test hayro-jpeg2000 with jxl-simd
+        run: cargo test --release --locked --no-fail-fast -p hayro-jpeg2000 --no-default-features --features std,image,jxl-simd
       - uses: actions/cache/save@v4
-        if: github.ref == 'refs/heads/main'
+        if: runner.os == 'macOS' && github.ref == 'refs/heads/main'
         with:
           path: tests/downloads
           key: test-downloads-${{ hashFiles('tests/manifest_*.json') }}
+
+  tests-passed:
+    name: Run tests
+    needs: test
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - run: test "${{ needs.test.result }}" = success
