@@ -111,6 +111,8 @@ pub(crate) const CODESTREAM_MAGIC: &[u8] = b"\xFF\x4F\xFF\x51";
 pub struct DecodeSettings {
     /// Whether to resolve palette indices to colors instead of returning them as grayscale.
     pub resolve_palette_indices: bool,
+    /// Whether to apply color-space transforms from JP2 `colr` boxes instead of returning raw samples.
+    pub resolve_color_space: bool,
     /// Whether to reject malformed input instead of decoding it leniently.
     pub strict: bool,
     /// A hint for the target resolution that the image should be decoded at.
@@ -123,6 +125,7 @@ impl Default for DecodeSettings {
     fn default() -> Self {
         Self {
             resolve_palette_indices: true,
+            resolve_color_space: true,
             strict: false,
             target_resolution: None,
             cancel: None,
@@ -231,9 +234,11 @@ impl<'a> Image<'a> {
             *decoded_image.decoded_components = components.into_iter().map(|c| c.0).collect();
         }
 
-        // Assumes all components share the same bit depth.
-        let bit_depth = decoded_image.decoded_components[0].bit_depth;
-        convert_color_space(&mut decoded_image, bit_depth)?;
+        if settings.resolve_color_space {
+            // Assumes all components share the same bit depth.
+            let bit_depth = decoded_image.decoded_components[0].bit_depth;
+            convert_color_space(&mut decoded_image, bit_depth)?;
+        }
 
         Ok(decoded_image)
     }
@@ -259,7 +264,11 @@ pub(crate) fn resolve_alpha_and_color_space(
         has_alpha = last.channel_type == ChannelType::Opacity;
     }
 
-    let mut color_space = get_color_space(boxes, num_components)?;
+    let mut color_space = if settings.resolve_color_space {
+        get_color_space(boxes, num_components)?
+    } else {
+        raw_color_space(num_components.saturating_sub(usize::from(has_alpha)))?
+    };
 
     if !settings.resolve_palette_indices && boxes.palette.is_some() {
         has_alpha = false;
@@ -532,18 +541,22 @@ fn get_color_space(boxes: &ImageBoxes, num_components: usize) -> Result<ColorSpa
                 ColorSpace::RGB
             }
         }
-        jp2::colr::ColorSpace::Unknown => match num_components {
-            1 => ColorSpace::Gray,
-            3 => ColorSpace::RGB,
-            4 => ColorSpace::CMYK,
-            _ => ColorSpace::Unknown {
-                num_channels: u8::try_from(num_components)
-                    .map_err(|_| ValidationError::TooManyChannels)?,
-            },
-        },
+        jp2::colr::ColorSpace::Unknown => raw_color_space(num_components)?,
     };
 
     Ok(cs)
+}
+
+fn raw_color_space(num_components: usize) -> Result<ColorSpace> {
+    Ok(match num_components {
+        1 => ColorSpace::Gray,
+        3 => ColorSpace::RGB,
+        4 => ColorSpace::CMYK,
+        _ => ColorSpace::Unknown {
+            num_channels: u8::try_from(num_components)
+                .map_err(|_| ValidationError::TooManyChannels)?,
+        },
+    })
 }
 
 fn resolve_palette_indices(
