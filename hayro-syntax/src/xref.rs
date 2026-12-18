@@ -499,6 +499,14 @@ impl XRef {
         self.get_with(id, &ctx)
     }
 
+    #[cfg(feature = "images")]
+    pub(crate) fn data(&self) -> Option<&Data> {
+        match &self.0 {
+            Inner::Some(r) => Some(&r.data),
+            Inner::Dummy => None,
+        }
+    }
+
     #[allow(private_bounds)]
     pub(crate) fn get_with<'a, T>(
         &'a self,
