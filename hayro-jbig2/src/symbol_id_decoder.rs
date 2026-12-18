@@ -2,6 +2,8 @@ use alloc::vec;
 use alloc::vec::Vec;
 
 use crate::arithmetic_decoder::{ArithmeticDecoder, ArithmeticDecoderContext};
+use crate::error::Result;
+use crate::memory::MemoryBudget;
 
 pub(crate) struct SymbolIdDecoder {
     contexts: Vec<ArithmeticDecoderContext>,
@@ -9,13 +11,14 @@ pub(crate) struct SymbolIdDecoder {
 }
 
 impl SymbolIdDecoder {
-    pub(crate) fn new(code_len: u32) -> Self {
+    pub(crate) fn new(code_len: u32, budget: &mut MemoryBudget) -> Result<Self> {
         let num_contexts = 1_usize << code_len;
 
-        Self {
+        budget.charge(num_contexts * size_of::<ArithmeticDecoderContext>())?;
+        Ok(Self {
             contexts: vec![ArithmeticDecoderContext::default(); num_contexts],
             code_len,
-        }
+        })
     }
 
     #[inline(always)]

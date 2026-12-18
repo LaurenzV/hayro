@@ -1,7 +1,7 @@
 use alloc::vec::Vec;
 
 use crate::DecodeState;
-use crate::arithmetic_decoder::{ArithmeticDecoder, ArithmeticDecoderContext};
+use crate::arithmetic_decoder::ArithmeticDecoder;
 use crate::bitmap::{Bitmap, MAX_DIMENSION};
 use crate::cancel::{Cancel, row_mask};
 use crate::decode::generic::{ContextGatherer, decode_bitmap_mmr};
@@ -100,11 +100,7 @@ fn decode_arithmetic(
     let mut decoder = ArithmeticDecoder::new(data);
     let cancel = ctx.cancel;
     let check_mask = row_mask(width);
-    ctx.contexts.clear();
-    ctx.contexts.resize(
-        1 << template.context_bits(),
-        ArithmeticDecoderContext::default(),
-    );
+    ctx.reset_contexts(template.context_bits())?;
 
     macro_rules! gs_decode_loop {
         ($gather:expr) => {

@@ -62,19 +62,26 @@ fn check_with_memory_limit(stream: &str, reference: &str, memory_limit: usize) {
 
 fn check_memory_limit_exceeded(stream: &str, memory_limit: usize) {
     let data = read_stream(stream);
-    let settings = hayro_jbig2::DecodeSettings {
-        memory_limit: Some(memory_limit),
-        ..Default::default()
+    let decode = |limit, strict| {
+        let settings = hayro_jbig2::DecodeSettings {
+            memory_limit: limit,
+            strict,
+            ..Default::default()
+        };
+        let file = hayro_jbig2::File::new(&data, &settings)
+            .unwrap_or_else(|e| panic!("{stream}: parsing failed: {e}"));
+        file.page(0)
+            .unwrap_or_else(|| panic!("{stream}: no pages"))
+            .decode()
     };
-    let file = hayro_jbig2::File::new(&data, &settings)
-        .unwrap_or_else(|e| panic!("{stream}: parsing failed: {e}"));
-    let page = file.page(0).unwrap_or_else(|| panic!("{stream}: no pages"));
-
-    assert_eq!(
-        page.decode().err(),
-        Some(hayro_jbig2::DecodeError::MemoryLimitExceeded),
-        "{stream}: memory limit not exceeded"
-    );
+    decode(None, true).unwrap_or_else(|e| panic!("{stream}: decoding failed: {e}"));
+    for strict in [true, false] {
+        assert_eq!(
+            decode(Some(memory_limit), strict).err(),
+            Some(hayro_jbig2::DecodeError::MemoryLimitExceeded),
+            "{stream}: memory limit not exceeded (strict = {strict})"
+        );
+    }
 }
 
 fn check_lenient(stream: &str, reference: &str) {

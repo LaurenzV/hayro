@@ -24,22 +24,6 @@ use core::ops::ControlFlow;
 use crate::arithmetic_decoder::ArithmeticDecoderContext;
 use crate::memory::MemoryBudget;
 
-pub(crate) struct DecodeState<'a> {
-    pub(crate) contexts: Vec<ArithmeticDecoderContext>,
-    pub(crate) budget: MemoryBudget,
-    pub(crate) cancel: Cancel<'a>,
-}
-
-impl<'a> DecodeState<'a> {
-    fn new(memory_limit: Option<usize>, cancel: Cancel<'a>) -> Self {
-        Self {
-            contexts: Vec::new(),
-            budget: MemoryBudget::new(memory_limit),
-            cancel,
-        }
-    }
-}
-
 #[cfg(feature = "image")]
 pub mod integration;
 
@@ -237,6 +221,7 @@ impl<'a> File<'a> {
 
 /// Decoded global segments shared by embedded pages.
 pub struct Globals {
+    retained_bytes: usize,
     dictionaries: Dictionaries,
 }
 
@@ -249,6 +234,11 @@ impl Globals {
         segments.sort_by_key(|seg| seg.header.segment_number);
 
         Self::from_segments(&segments, settings)
+    }
+
+    /// The memory budget retained by decoded global dictionaries in bytes.
+    pub fn retained_bytes(&self) -> usize {
+        self.retained_bytes
     }
 
     fn from_segments(segments: &[Segment<'_>], settings: &DecodeSettings) -> Result<Self> {
@@ -270,7 +260,10 @@ impl Globals {
             )?;
         }
 
-        Ok(Self { dictionaries })
+        Ok(Self {
+            dictionaries,
+            retained_bytes: state.budget.retained_bytes(),
+        })
     }
 }
 
@@ -446,6 +439,48 @@ impl PageBitmap {
     }
 }
 
+pub(crate) struct DecodeState<'a> {
+    pub(crate) contexts: Vec<ArithmeticDecoderContext>,
+    pub(crate) budget: MemoryBudget,
+    pub(crate) cancel: Cancel<'a>,
+}
+
+impl<'a> DecodeState<'a> {
+    pub(crate) fn reset_contexts(&mut self, bits: usize) -> Result<()> {
+        let count = 1_usize << bits;
+        let extra = count.saturating_sub(self.contexts.capacity());
+        self.budget
+            .charge(extra * size_of::<ArithmeticDecoderContext>())?;
+        self.contexts.clear();
+        self.contexts.reserve_exact(count);
+        self.contexts
+            .resize(count, ArithmeticDecoderContext::default());
+        Ok(())
+    }
+
+    fn end_segment(&mut self) {
+        self.budget
+            .end_segment(self.contexts.capacity() * size_of::<ArithmeticDecoderContext>());
+    }
+
+    fn push_retained<T>(&mut self, vec: &mut Vec<T>, item: T) -> Result<()> {
+        self.end_segment();
+        let capacity = vec.capacity();
+        self.budget.push(vec, item)?;
+        self.budget
+            .retain((vec.capacity() - capacity) * size_of::<T>());
+        Ok(())
+    }
+
+    fn new(memory_limit: Option<usize>, cancel: Cancel<'a>) -> Self {
+        Self {
+            contexts: Vec::new(),
+            budget: MemoryBudget::new(memory_limit),
+            cancel,
+        }
+    }
+}
+
 static U8_PIXELS: [[u8; 8]; 256] = {
     let mut table = [[0xFF; 8]; 256];
     let mut byte = 0;
@@ -542,7 +577,7 @@ fn decode_segments(
             &mut state,
             strict,
         );
-        state.budget.end_segment();
+        state.end_segment();
 
         match result {
             Ok(ControlFlow::Continue(())) => {}
@@ -598,7 +633,7 @@ fn decode_segment(
         SegmentType::IntermediateGenericRegion => {
             let header = generic::parse(&mut reader, false, strict)?;
             let region = generic::decode(&header, state)?;
-            page_state.store_region(seg.header.segment_number, region.bitmap, &mut state.budget);
+            page_state.store_region(seg.header.segment_number, region.bitmap, state)?;
         }
         SegmentType::PatternDictionary
         | SegmentType::SymbolDictionary
@@ -616,9 +651,10 @@ fn decode_segment(
                 &seg.header.referred_to_segments,
                 globals,
                 strict,
+                &mut state.budget,
             )?;
 
-            let header = text::parse(&mut reader, symbols.len() as u32, strict)?;
+            let header = text::parse(&mut reader, symbols.len() as u32, strict, &mut state.budget)?;
 
             if page_state.can_decode_directly(
                 page_bitmap,
@@ -651,11 +687,13 @@ fn decode_segment(
                 &seg.header.referred_to_segments,
                 globals,
                 strict,
+                &mut state.budget,
             )?;
 
-            let header = text::parse(&mut reader, symbols.len() as u32, strict)?;
+            let header = text::parse(&mut reader, symbols.len() as u32, strict, &mut state.budget)?;
             let region = text::decode(&header, &symbols, &referred_tables, standard_tables, state)?;
-            page_state.store_region(seg.header.segment_number, region.bitmap, &mut state.budget);
+            drop((header, symbols, referred_tables));
+            page_state.store_region(seg.header.segment_number, region.bitmap, state)?;
         }
         SegmentType::ImmediateHalftoneRegion | SegmentType::ImmediateLosslessHalftoneRegion => {
             let pattern_dict = seg
@@ -695,7 +733,7 @@ fn decode_segment(
 
             let header = halftone::parse(&mut reader, strict)?;
             let region = halftone::decode(&header, pattern_dict, state)?;
-            page_state.store_region(seg.header.segment_number, region.bitmap, &mut state.budget);
+            page_state.store_region(seg.header.segment_number, region.bitmap, state)?;
         }
         SegmentType::IntermediateGenericRefinementRegion => {
             let referred_segment =
@@ -705,24 +743,25 @@ fn decode_segment(
                 bail!(SegmentError::InvalidReference);
             }
 
-            let header = generic_refinement::parse(&mut reader, strict)?;
-
-            let page_area;
-            let reference = match referred_segment {
-                Some(referred_segment) => referred_segment,
-                None => {
-                    page_area = page_bitmap_area(
-                        page_bitmap,
-                        &header.region_info,
-                        &mut state.budget,
-                        state.cancel,
-                    )?;
-                    &page_area
-                }
+            let region = {
+                let header = generic_refinement::parse(&mut reader, strict)?;
+                let page_area;
+                let reference = match referred_segment {
+                    Some(referred_segment) => referred_segment,
+                    None => {
+                        page_area = page_bitmap_area(
+                            page_bitmap,
+                            &header.region_info,
+                            &mut state.budget,
+                            state.cancel,
+                        )?;
+                        &page_area
+                    }
+                };
+                generic_refinement::decode(&header, reference, state)?
             };
-            let region = generic_refinement::decode(&header, reference, state)?;
 
-            page_state.store_region(seg.header.segment_number, region.bitmap, &mut state.budget);
+            page_state.store_region(seg.header.segment_number, region.bitmap, state)?;
         }
         SegmentType::ImmediateGenericRefinementRegion
         | SegmentType::ImmediateLosslessGenericRefinementRegion => {
@@ -787,13 +826,17 @@ fn decode_dictionary_segment(
             state
                 .budget
                 .retain(dictionary.patterns.iter().map(Bitmap::memory_size).sum());
-            dictionaries.store_pattern_dictionary(seg.header.segment_number, dictionary);
+            state.push_retained(
+                &mut dictionaries.pattern_dictionaries,
+                (seg.header.segment_number, dictionary),
+            )?;
         }
         SegmentType::SymbolDictionary => {
             let (input_symbols, referred_tables) = dictionaries.get_symbols_and_tables(
                 &seg.header.referred_to_segments,
                 globals,
                 strict,
+                &mut state.budget,
             )?;
 
             let retained_contexts = seg
@@ -814,11 +857,19 @@ fn decode_dictionary_segment(
                 &mut state.budget,
                 state.cancel,
             )?;
-            dictionaries.store_symbol_dictionary(seg.header.segment_number, dictionary);
+            drop((header, input_symbols, referred_tables));
+            state.push_retained(
+                &mut dictionaries.symbol_dictionaries,
+                (seg.header.segment_number, dictionary),
+            )?;
         }
         SegmentType::Tables => {
-            let table = HuffmanTable::read_custom(&mut reader, strict)?;
-            dictionaries.store_huffman_table(seg.header.segment_number, table);
+            let table = HuffmanTable::read_custom(&mut reader, strict, &mut state.budget)?;
+            state.budget.retain(table.memory_size());
+            state.push_retained(
+                &mut dictionaries.huffman_tables,
+                (seg.header.segment_number, table),
+            )?;
         }
         SegmentType::Extension if strict => {
             let extension_type = reader.read_u32().ok_or(ParseError::UnexpectedEof)?;
@@ -882,9 +933,16 @@ impl PageState {
         }
     }
 
-    fn store_region(&mut self, segment_number: u32, region: Bitmap, budget: &mut MemoryBudget) {
-        budget.retain(region.memory_size());
-        self.referred_segments.push((segment_number, region));
+    fn store_region(
+        &mut self,
+        segment_number: u32,
+        region: Bitmap,
+        state: &mut DecodeState<'_>,
+    ) -> Result<()> {
+        state
+            .budget
+            .retain(region.memory_size() - size_of::<Bitmap>());
+        state.push_retained(&mut self.referred_segments, (segment_number, region))
     }
 
     fn get_referred_segment(&self, segment_number: u32) -> Option<&Bitmap> {
@@ -918,18 +976,6 @@ pub(crate) struct Dictionaries {
 }
 
 impl Dictionaries {
-    fn store_pattern_dictionary(&mut self, segment_number: u32, dictionary: PatternDictionary) {
-        self.pattern_dictionaries.push((segment_number, dictionary));
-    }
-
-    fn store_symbol_dictionary(&mut self, segment_number: u32, dictionary: SymbolDictionary) {
-        self.symbol_dictionaries.push((segment_number, dictionary));
-    }
-
-    fn store_huffman_table(&mut self, segment_number: u32, table: HuffmanTable) {
-        self.huffman_tables.push((segment_number, table));
-    }
-
     fn get_pattern_dictionary<'a>(
         &'a self,
         segment_number: u32,
@@ -962,21 +1008,33 @@ impl Dictionaries {
         referred_segments: &[u32],
         globals: Option<&'a Globals>,
         strict: bool,
+        budget: &mut MemoryBudget,
     ) -> Result<(Vec<&'a Arc<Bitmap>>, Vec<HuffmanTable>)> {
-        let mut symbols = Vec::new();
-        let mut tables = Vec::new();
-
+        let mut total_symbols = 0;
+        let mut total_tables = 0;
         for &num in referred_segments {
             if let Some(dictionary) = self.get_symbol_dictionary(num, globals) {
-                if symbols.len() + dictionary.exported_symbols.len() > MAX_SYMBOLS as usize {
+                total_symbols += dictionary.exported_symbols.len();
+                if total_symbols > MAX_SYMBOLS as usize {
                     bail!(OverflowError::SymbolCount);
                 }
-
-                symbols.extend(dictionary.exported_symbols.iter());
-            } else if let Some(table) = self.get_huffman_table(num, globals) {
-                tables.push(table.clone());
+            } else if self.get_huffman_table(num, globals).is_some() {
+                total_tables += 1;
             } else if strict {
                 bail!(SegmentError::InvalidReference);
+            }
+        }
+
+        budget.charge(
+            total_symbols * size_of::<&Arc<Bitmap>>() + total_tables * size_of::<HuffmanTable>(),
+        )?;
+        let mut symbols = Vec::with_capacity(total_symbols);
+        let mut tables = Vec::with_capacity(total_tables);
+        for &num in referred_segments {
+            if let Some(dictionary) = self.get_symbol_dictionary(num, globals) {
+                symbols.extend(&dictionary.exported_symbols);
+            } else if let Some(table) = self.get_huffman_table(num, globals) {
+                tables.push(table.clone());
             }
         }
 
