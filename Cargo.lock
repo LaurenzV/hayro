@@ -679,6 +679,7 @@ version = "0.6.0"
 dependencies = [
  "fearless_simd",
  "image",
+ "jxl_simd",
  "moxcms",
  "png",
 ]
@@ -869,6 +870,12 @@ dependencies = [
  "once_cell",
  "wasm-bindgen",
 ]
+
+[[package]]
+name = "jxl_simd"
+version = "0.8.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a645451b4d34b4017caf24110a14eb737e275b5d3d121bc754e67727ee65af0e"
 
 [[package]]
 name = "kurbo"

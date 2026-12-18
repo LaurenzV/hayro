@@ -1,24 +1,336 @@
 use alloc::vec;
 use alloc::vec::Vec;
 
-pub(crate) const SIMD_WIDTH: usize = 8;
+pub(crate) const MAX_SIMD_WIDTH: usize = 16;
 
-#[cfg(feature = "simd")]
+#[cfg(feature = "jxl-simd")]
 mod inner {
-    use super::SIMD_WIDTH;
+    use core::ops::{Add, AddAssign, DivAssign, Mul, MulAssign, Sub, SubAssign};
+    use jxl_simd::{F32SimdVec, I32SimdVec, ScalarDescriptor, SimdDescriptor, U8SimdVec};
+
+    pub(crate) trait Simd: SimdDescriptor {
+        const LANES: usize = <Self::F32Vec as F32SimdVec>::LEN;
+        const U8_LANES: usize = <Self::U8Vec as U8SimdVec>::LEN;
+    }
+
+    impl<S: SimdDescriptor> Simd for S {}
+
+    #[derive(Copy, Clone)]
+    pub(crate) enum Level {
+        #[cfg(target_arch = "x86_64")]
+        Avx512(jxl_simd::Avx512Descriptor),
+        #[cfg(target_arch = "x86_64")]
+        Avx(jxl_simd::AvxDescriptor),
+        #[cfg(target_arch = "x86_64")]
+        Sse42(jxl_simd::Sse42Descriptor),
+        #[cfg(target_arch = "aarch64")]
+        Neon(jxl_simd::NeonDescriptor),
+        #[cfg(target_arch = "wasm32")]
+        Simd128(jxl_simd::Simd128Descriptor),
+        Scalar(ScalarDescriptor),
+    }
+
+    impl Level {
+        #[inline(always)]
+        pub(crate) fn new() -> Self {
+            #[cfg(target_arch = "x86_64")]
+            {
+                if let Some(d) = jxl_simd::Avx512Descriptor::new() {
+                    return Self::Avx512(d);
+                }
+                if let Some(d) = jxl_simd::AvxDescriptor::new() {
+                    return Self::Avx(d);
+                }
+                if let Some(d) = jxl_simd::Sse42Descriptor::new() {
+                    return Self::Sse42(d);
+                }
+            }
+
+            #[cfg(target_arch = "aarch64")]
+            {
+                if let Some(d) = jxl_simd::NeonDescriptor::new() {
+                    return Self::Neon(d);
+                }
+            }
+
+            #[cfg(target_arch = "wasm32")]
+            {
+                if let Some(d) = jxl_simd::Simd128Descriptor::new() {
+                    return Self::Simd128(d);
+                }
+            }
+
+            Self::Scalar(ScalarDescriptor::new().unwrap())
+        }
+    }
+
+    macro_rules! jxl_dispatch {
+        ($level:expr, $simd:ident => $body:expr) => {{
+            use ::jxl_simd::SimdDescriptor as _;
+            match $level {
+                #[cfg(target_arch = "x86_64")]
+                $crate::math::Level::Avx512(d) => d.call(
+                    #[inline(always)]
+                    |$simd| $body,
+                ),
+                #[cfg(target_arch = "x86_64")]
+                $crate::math::Level::Avx(d) => d.call(
+                    #[inline(always)]
+                    |$simd| $body,
+                ),
+                #[cfg(target_arch = "x86_64")]
+                $crate::math::Level::Sse42(d) => d.call(
+                    #[inline(always)]
+                    |$simd| $body,
+                ),
+                #[cfg(target_arch = "aarch64")]
+                $crate::math::Level::Neon(d) => d.call(
+                    #[inline(always)]
+                    |$simd| $body,
+                ),
+                #[cfg(target_arch = "wasm32")]
+                $crate::math::Level::Simd128(d) => d.call(
+                    #[inline(always)]
+                    |$simd| $body,
+                ),
+                $crate::math::Level::Scalar(d) => d.call(
+                    #[inline(always)]
+                    |$simd| $body,
+                ),
+            }
+        }};
+    }
+
+    pub(crate) use jxl_dispatch as dispatch;
+
+    #[derive(Copy, Clone)]
+    pub(crate) struct F32Vec<S: Simd> {
+        inner: S::F32Vec,
+        simd: S,
+    }
+
+    impl<S: Simd> F32Vec<S> {
+        #[inline(always)]
+        pub(crate) fn from_slice(simd: S, slice: &[f32]) -> Self {
+            Self {
+                inner: S::F32Vec::load(simd, slice),
+                simd,
+            }
+        }
+
+        #[inline(always)]
+        pub(crate) fn splat(simd: S, value: f32) -> Self {
+            Self {
+                inner: S::F32Vec::splat(simd, value),
+                simd,
+            }
+        }
+
+        #[inline(always)]
+        pub(crate) fn mul_add(self, mul: Self, addend: Self) -> Self {
+            Self {
+                inner: self.inner.mul_add(mul.inner, addend.inner),
+                simd: self.simd,
+            }
+        }
+
+        #[inline(always)]
+        pub(crate) fn floor(self) -> Self {
+            Self {
+                inner: self.inner.floor(),
+                simd: self.simd,
+            }
+        }
+
+        #[inline(always)]
+        pub(crate) fn store(self, slice: &mut [f32]) {
+            self.inner.store(slice);
+        }
+
+        #[inline(always)]
+        pub(crate) fn store_interleaved_2(self, other: Self, slice: &mut [f32]) {
+            S::F32Vec::store_interleaved_2(self.inner, other.inner, slice);
+        }
+
+        #[inline(always)]
+        pub(crate) fn min(self, other: Self) -> Self {
+            Self {
+                inner: self.inner.min(other.inner),
+                simd: self.simd,
+            }
+        }
+
+        #[inline(always)]
+        pub(crate) fn max(self, other: Self) -> Self {
+            Self {
+                inner: self.inner.max(other.inner),
+                simd: self.simd,
+            }
+        }
+    }
+
+    impl<S: Simd> Add for F32Vec<S> {
+        type Output = Self;
+        #[inline(always)]
+        fn add(self, rhs: Self) -> Self {
+            Self {
+                inner: self.inner + rhs.inner,
+                simd: self.simd,
+            }
+        }
+    }
+
+    impl<S: Simd> Sub for F32Vec<S> {
+        type Output = Self;
+        #[inline(always)]
+        fn sub(self, rhs: Self) -> Self {
+            Self {
+                inner: self.inner - rhs.inner,
+                simd: self.simd,
+            }
+        }
+    }
+
+    impl<S: Simd> Mul for F32Vec<S> {
+        type Output = Self;
+        #[inline(always)]
+        fn mul(self, rhs: Self) -> Self {
+            Self {
+                inner: self.inner * rhs.inner,
+                simd: self.simd,
+            }
+        }
+    }
+
+    impl<S: Simd> Add<f32> for F32Vec<S> {
+        type Output = Self;
+        #[inline(always)]
+        fn add(self, rhs: f32) -> Self {
+            Self {
+                inner: self.inner + S::F32Vec::splat(self.simd, rhs),
+                simd: self.simd,
+            }
+        }
+    }
+
+    impl<S: Simd> Mul<f32> for F32Vec<S> {
+        type Output = Self;
+        #[inline(always)]
+        fn mul(self, rhs: f32) -> Self {
+            Self {
+                inner: self.inner * S::F32Vec::splat(self.simd, rhs),
+                simd: self.simd,
+            }
+        }
+    }
+
+    impl<S: Simd> AddAssign for F32Vec<S> {
+        #[inline(always)]
+        fn add_assign(&mut self, rhs: Self) {
+            self.inner += rhs.inner;
+        }
+    }
+
+    impl<S: Simd> SubAssign for F32Vec<S> {
+        #[inline(always)]
+        fn sub_assign(&mut self, rhs: Self) {
+            self.inner -= rhs.inner;
+        }
+    }
+
+    impl<S: Simd> MulAssign<f32> for F32Vec<S> {
+        #[inline(always)]
+        fn mul_assign(&mut self, rhs: f32) {
+            self.inner *= S::F32Vec::splat(self.simd, rhs);
+        }
+    }
+
+    impl<S: Simd> DivAssign<f32> for F32Vec<S> {
+        #[inline(always)]
+        fn div_assign(&mut self, rhs: f32) {
+            self.inner /= S::F32Vec::splat(self.simd, rhs);
+        }
+    }
+
+    #[inline(always)]
+    pub(super) fn round_and_interleave<S: Simd, const N: usize>(
+        simd: S,
+        channels: [&[f32]; N],
+        scale: f32,
+        out: &mut [u8],
+    ) {
+        match N {
+            1 => convert_to_u8_slice(simd, channels[0], scale, out),
+            2 => S::U8Vec::store_interleaved_2(
+                to_u8(simd, channels[0], scale),
+                to_u8(simd, channels[1], scale),
+                out,
+            ),
+            3 => S::U8Vec::store_interleaved_3(
+                to_u8(simd, channels[0], scale),
+                to_u8(simd, channels[1], scale),
+                to_u8(simd, channels[2], scale),
+                out,
+            ),
+            4 => S::U8Vec::store_interleaved_4(
+                to_u8(simd, channels[0], scale),
+                to_u8(simd, channels[1], scale),
+                to_u8(simd, channels[2], scale),
+                to_u8(simd, channels[3], scale),
+                out,
+            ),
+            _ => unreachable!(),
+        }
+    }
+
+    #[inline(always)]
+    fn convert_to_u8_slice<S: Simd>(simd: S, values: &[f32], scale: f32, out: &mut [u8]) {
+        let scale = S::F32Vec::splat(simd, scale);
+        let half = S::F32Vec::splat(simd, 0.5);
+        let zero = S::F32Vec::zero(simd);
+        let max = S::F32Vec::splat(simd, 255.0);
+        let mut i = 0;
+        while i < S::U8_LANES {
+            // Separate multiply and add plus truncating conversion to match scalar `(x * scale + 0.5) as u8`.
+            let v = (S::F32Vec::load(simd, &values[i..]) * scale + half)
+                .max(zero)
+                .min(max);
+            v.as_i32().store_u8(&mut out[i..]);
+            i += S::LANES;
+        }
+    }
+
+    #[inline(always)]
+    fn to_u8<S: Simd>(simd: S, values: &[f32], scale: f32) -> S::U8Vec {
+        let mut buf = [0_u8; 64];
+        convert_to_u8_slice(simd, values, scale, &mut buf);
+        S::U8Vec::load(simd, &buf)
+    }
+}
+
+#[cfg(all(feature = "simd", not(feature = "jxl-simd")))]
+mod inner {
     use core::ops::{Add, AddAssign, DivAssign, Mul, MulAssign, Sub, SubAssign};
     use fearless_simd::{SimdBase, SimdFloat};
 
-    pub(crate) use fearless_simd::{Level, Simd, dispatch};
+    pub(crate) use fearless_simd::{Level, dispatch};
+
+    const LANES: usize = 8;
+
+    pub(crate) trait Simd: fearless_simd::Simd {
+        const LANES: usize = LANES;
+        const U8_LANES: usize = 16;
+    }
+
+    impl<S: fearless_simd::Simd> Simd for S {}
 
     #[derive(Copy, Clone)]
-    #[allow(non_camel_case_types)]
     #[repr(C, align(32))]
-    pub(crate) struct f32x8<S: Simd> {
+    pub(crate) struct F32Vec<S: Simd> {
         inner: fearless_simd::f32x8<S>,
     }
 
-    impl<S: Simd> f32x8<S> {
+    impl<S: Simd> F32Vec<S> {
         #[inline(always)]
         pub(crate) fn from_slice(simd: S, slice: &[f32]) -> Self {
             Self {
@@ -49,21 +361,18 @@ mod inner {
 
         #[inline(always)]
         pub(crate) fn store(self, slice: &mut [f32]) {
-            self.inner.store_slice(&mut slice[..SIMD_WIDTH]);
+            self.inner.store_slice(&mut slice[..LANES]);
         }
 
         #[inline(always)]
-        pub(crate) fn zip_low(self, other: Self) -> Self {
-            Self {
-                inner: self.inner.zip_low(other.inner),
-            }
-        }
-
-        #[inline(always)]
-        pub(crate) fn zip_high(self, other: Self) -> Self {
-            Self {
-                inner: self.inner.zip_high(other.inner),
-            }
+        pub(crate) fn store_interleaved_2(self, other: Self, slice: &mut [f32]) {
+            let (low, high) = slice.split_at_mut(LANES);
+            self.inner
+                .zip_low(other.inner)
+                .store_slice(&mut low[..LANES]);
+            self.inner
+                .zip_high(other.inner)
+                .store_slice(&mut high[..LANES]);
         }
 
         #[inline(always)]
@@ -81,7 +390,7 @@ mod inner {
         }
     }
 
-    impl<S: Simd> Add for f32x8<S> {
+    impl<S: Simd> Add for F32Vec<S> {
         type Output = Self;
         #[inline(always)]
         fn add(self, rhs: Self) -> Self {
@@ -91,7 +400,7 @@ mod inner {
         }
     }
 
-    impl<S: Simd> Sub for f32x8<S> {
+    impl<S: Simd> Sub for F32Vec<S> {
         type Output = Self;
         #[inline(always)]
         fn sub(self, rhs: Self) -> Self {
@@ -101,7 +410,7 @@ mod inner {
         }
     }
 
-    impl<S: Simd> Mul for f32x8<S> {
+    impl<S: Simd> Mul for F32Vec<S> {
         type Output = Self;
         #[inline(always)]
         fn mul(self, rhs: Self) -> Self {
@@ -111,7 +420,7 @@ mod inner {
         }
     }
 
-    impl<S: Simd> Add<f32> for f32x8<S> {
+    impl<S: Simd> Add<f32> for F32Vec<S> {
         type Output = Self;
         #[inline(always)]
         fn add(self, rhs: f32) -> Self {
@@ -121,7 +430,7 @@ mod inner {
         }
     }
 
-    impl<S: Simd> Mul<f32> for f32x8<S> {
+    impl<S: Simd> Mul<f32> for F32Vec<S> {
         type Output = Self;
         #[inline(always)]
         fn mul(self, rhs: f32) -> Self {
@@ -131,28 +440,28 @@ mod inner {
         }
     }
 
-    impl<S: Simd> AddAssign for f32x8<S> {
+    impl<S: Simd> AddAssign for F32Vec<S> {
         #[inline(always)]
         fn add_assign(&mut self, rhs: Self) {
             self.inner = self.inner + rhs.inner;
         }
     }
 
-    impl<S: Simd> SubAssign for f32x8<S> {
+    impl<S: Simd> SubAssign for F32Vec<S> {
         #[inline(always)]
         fn sub_assign(&mut self, rhs: Self) {
             self.inner = self.inner - rhs.inner;
         }
     }
 
-    impl<S: Simd> MulAssign<f32> for f32x8<S> {
+    impl<S: Simd> MulAssign<f32> for F32Vec<S> {
         #[inline(always)]
         fn mul_assign(&mut self, rhs: f32) {
             self.inner = self.inner * rhs;
         }
     }
 
-    impl<S: Simd> DivAssign<f32> for f32x8<S> {
+    impl<S: Simd> DivAssign<f32> for F32Vec<S> {
         #[inline(always)]
         fn div_assign(&mut self, rhs: f32) {
             self.inner = self.inner / rhs;
@@ -160,9 +469,9 @@ mod inner {
     }
 
     #[inline(always)]
-    pub(crate) fn round_and_interleave<S: Simd, const N: usize>(
+    pub(super) fn round_and_interleave<S: Simd, const N: usize>(
         simd: S,
-        channels: [&[f32; 16]; N],
+        channels: [&[f32]; N],
         scale: f32,
         out: &mut [u8],
     ) {
@@ -205,7 +514,7 @@ mod inner {
     }
 
     #[inline(always)]
-    fn to_u8<S: Simd>(simd: S, values: &[f32; 16], scale: f32) -> fearless_simd::u8x16<S> {
+    fn to_u8<S: Simd>(simd: S, values: &[f32], scale: f32) -> fearless_simd::u8x16<S> {
         let scale = fearless_simd::f32x8::splat(simd, scale);
         let half = fearless_simd::f32x8::splat(simd, 0.5);
         let convert = |i: usize| {
@@ -248,13 +557,17 @@ mod inner {
     }
 }
 
-#[cfg(not(feature = "simd"))]
+#[cfg(not(any(feature = "simd", feature = "jxl-simd")))]
 mod inner {
-    use super::SIMD_WIDTH;
     use core::marker::PhantomData;
     use core::ops::{Add, AddAssign, DivAssign, Mul, MulAssign, Sub, SubAssign};
 
-    pub(crate) trait Simd: Copy + Clone {}
+    const LANES: usize = 8;
+
+    pub(crate) trait Simd: Copy + Clone {
+        const LANES: usize = LANES;
+        const U8_LANES: usize = 16;
+    }
 
     #[derive(Copy, Clone)]
     pub(crate) struct ScalarSimd;
@@ -269,18 +582,17 @@ mod inner {
     }
 
     #[derive(Copy, Clone)]
-    #[allow(non_camel_case_types)]
     #[repr(C, align(32))]
-    pub(crate) struct f32x8<S: Simd> {
-        val: [f32; SIMD_WIDTH],
+    pub(crate) struct F32Vec<S: Simd> {
+        val: [f32; LANES],
         _marker: PhantomData<S>,
     }
 
-    impl<S: Simd> f32x8<S> {
+    impl<S: Simd> F32Vec<S> {
         #[inline(always)]
         pub(crate) fn from_slice(_simd: S, slice: &[f32]) -> Self {
-            let mut val = [0.0_f32; SIMD_WIDTH];
-            val.copy_from_slice(&slice[..SIMD_WIDTH]);
+            let mut val = [0.0_f32; LANES];
+            val.copy_from_slice(&slice[..LANES]);
             Self {
                 val,
                 _marker: PhantomData,
@@ -290,7 +602,7 @@ mod inner {
         #[inline(always)]
         pub(crate) fn splat(_simd: S, value: f32) -> Self {
             Self {
-                val: [value; SIMD_WIDTH],
+                val: [value; LANES],
                 _marker: PhantomData,
             }
         }
@@ -316,41 +628,32 @@ mod inner {
 
         #[inline(always)]
         pub(crate) fn store(self, slice: &mut [f32]) {
-            slice[..SIMD_WIDTH].copy_from_slice(&self.val);
+            slice[..LANES].copy_from_slice(&self.val);
         }
 
         #[inline(always)]
-        pub(crate) fn zip_low(self, other: Self) -> Self {
-            Self {
-                val: [
-                    self.val[0],
-                    other.val[0],
-                    self.val[1],
-                    other.val[1],
-                    self.val[2],
-                    other.val[2],
-                    self.val[3],
-                    other.val[3],
-                ],
-                _marker: PhantomData,
-            }
-        }
-
-        #[inline(always)]
-        pub(crate) fn zip_high(self, other: Self) -> Self {
-            Self {
-                val: [
-                    self.val[4],
-                    other.val[4],
-                    self.val[5],
-                    other.val[5],
-                    self.val[6],
-                    other.val[6],
-                    self.val[7],
-                    other.val[7],
-                ],
-                _marker: PhantomData,
-            }
+        pub(crate) fn store_interleaved_2(self, other: Self, slice: &mut [f32]) {
+            let (low, high) = slice.split_at_mut(LANES);
+            low[..LANES].copy_from_slice(&[
+                self.val[0],
+                other.val[0],
+                self.val[1],
+                other.val[1],
+                self.val[2],
+                other.val[2],
+                self.val[3],
+                other.val[3],
+            ]);
+            high[..LANES].copy_from_slice(&[
+                self.val[4],
+                other.val[4],
+                self.val[5],
+                other.val[5],
+                self.val[6],
+                other.val[6],
+                self.val[7],
+                other.val[7],
+            ]);
         }
 
         #[inline(always)]
@@ -372,7 +675,7 @@ mod inner {
         }
     }
 
-    impl<S: Simd> Add for f32x8<S> {
+    impl<S: Simd> Add for F32Vec<S> {
         type Output = Self;
         #[inline(always)]
         fn add(self, rhs: Self) -> Self {
@@ -384,7 +687,7 @@ mod inner {
         }
     }
 
-    impl<S: Simd> Sub for f32x8<S> {
+    impl<S: Simd> Sub for F32Vec<S> {
         type Output = Self;
         #[inline(always)]
         fn sub(self, rhs: Self) -> Self {
@@ -396,7 +699,7 @@ mod inner {
         }
     }
 
-    impl<S: Simd> Mul for f32x8<S> {
+    impl<S: Simd> Mul for F32Vec<S> {
         type Output = Self;
         #[inline(always)]
         fn mul(self, rhs: Self) -> Self {
@@ -408,7 +711,7 @@ mod inner {
         }
     }
 
-    impl<S: Simd> Add<f32> for f32x8<S> {
+    impl<S: Simd> Add<f32> for F32Vec<S> {
         type Output = Self;
         #[inline(always)]
         fn add(self, rhs: f32) -> Self {
@@ -420,7 +723,7 @@ mod inner {
         }
     }
 
-    impl<S: Simd> Mul<f32> for f32x8<S> {
+    impl<S: Simd> Mul<f32> for F32Vec<S> {
         type Output = Self;
         #[inline(always)]
         fn mul(self, rhs: f32) -> Self {
@@ -432,46 +735,46 @@ mod inner {
         }
     }
 
-    impl<S: Simd> AddAssign for f32x8<S> {
+    impl<S: Simd> AddAssign for F32Vec<S> {
         #[inline(always)]
         fn add_assign(&mut self, rhs: Self) {
-            for i in 0..SIMD_WIDTH {
+            for i in 0..LANES {
                 self.val[i] += rhs.val[i];
             }
         }
     }
 
-    impl<S: Simd> SubAssign for f32x8<S> {
+    impl<S: Simd> SubAssign for F32Vec<S> {
         #[inline(always)]
         fn sub_assign(&mut self, rhs: Self) {
-            for i in 0..SIMD_WIDTH {
+            for i in 0..LANES {
                 self.val[i] -= rhs.val[i];
             }
         }
     }
 
-    impl<S: Simd> MulAssign<f32> for f32x8<S> {
+    impl<S: Simd> MulAssign<f32> for F32Vec<S> {
         #[inline(always)]
         fn mul_assign(&mut self, rhs: f32) {
-            for i in 0..SIMD_WIDTH {
+            for i in 0..LANES {
                 self.val[i] *= rhs;
             }
         }
     }
 
-    impl<S: Simd> DivAssign<f32> for f32x8<S> {
+    impl<S: Simd> DivAssign<f32> for F32Vec<S> {
         #[inline(always)]
         fn div_assign(&mut self, rhs: f32) {
-            for i in 0..SIMD_WIDTH {
+            for i in 0..LANES {
                 self.val[i] /= rhs;
             }
         }
     }
 
     #[inline(always)]
-    pub(crate) fn round_and_interleave<S: Simd, const N: usize>(
+    pub(super) fn round_and_interleave<S: Simd, const N: usize>(
         _simd: S,
-        channels: [&[f32; 16]; N],
+        channels: [&[f32]; N],
         scale: f32,
         out: &mut [u8],
     ) {
@@ -493,6 +796,70 @@ mod inner {
     }
 
     pub(crate) use simd_dispatch as dispatch;
+}
+
+#[inline(always)]
+pub(crate) fn interleave_to_u8<S: Simd, const N: usize>(
+    simd: S,
+    planes: [&[f32]; N],
+    scale: f32,
+    out: &mut [u8],
+) {
+    let pixels = planes
+        .iter()
+        .map(|plane| plane.len())
+        .fold(out.len() / N, usize::min);
+    let block = S::U8_LANES;
+    let blocks = pixels - pixels % block;
+    let (out_blocks, tail) = out[..pixels * N].split_at_mut(blocks * N);
+
+    match N {
+        1 => {
+            for (out_chunk, c0) in out_blocks
+                .chunks_exact_mut(block)
+                .zip(planes[0][..blocks].chunks_exact(block))
+            {
+                round_and_interleave(simd, [c0], scale, out_chunk);
+            }
+        }
+        2 => {
+            for ((out_chunk, c0), c1) in out_blocks
+                .chunks_exact_mut(block * 2)
+                .zip(planes[0][..blocks].chunks_exact(block))
+                .zip(planes[1][..blocks].chunks_exact(block))
+            {
+                round_and_interleave(simd, [c0, c1], scale, out_chunk);
+            }
+        }
+        3 => {
+            for (((out_chunk, c0), c1), c2) in out_blocks
+                .chunks_exact_mut(block * 3)
+                .zip(planes[0][..blocks].chunks_exact(block))
+                .zip(planes[1][..blocks].chunks_exact(block))
+                .zip(planes[2][..blocks].chunks_exact(block))
+            {
+                round_and_interleave(simd, [c0, c1, c2], scale, out_chunk);
+            }
+        }
+        4 => {
+            for ((((out_chunk, c0), c1), c2), c3) in out_blocks
+                .chunks_exact_mut(block * 4)
+                .zip(planes[0][..blocks].chunks_exact(block))
+                .zip(planes[1][..blocks].chunks_exact(block))
+                .zip(planes[2][..blocks].chunks_exact(block))
+                .zip(planes[3][..blocks].chunks_exact(block))
+            {
+                round_and_interleave(simd, [c0, c1, c2, c3], scale, out_chunk);
+            }
+        }
+        _ => unreachable!(),
+    }
+
+    for (i, pixel) in tail.as_chunks_mut::<N>().0.iter_mut().enumerate() {
+        for (value, plane) in pixel.iter_mut().zip(planes) {
+            *value = round_to_u8(plane[blocks + i] * scale);
+        }
+    }
 }
 
 #[inline(always)]
@@ -554,7 +921,7 @@ pub(crate) fn pow2i(exp: i32) -> f32 {
 }
 
 #[inline(always)]
-#[cfg_attr(feature = "simd", allow(dead_code))]
+#[cfg_attr(any(feature = "simd", feature = "jxl-simd"), allow(dead_code))]
 pub(crate) fn min_f32(a: f32, b: f32) -> f32 {
     #[cfg(feature = "std")]
     {
@@ -567,7 +934,7 @@ pub(crate) fn min_f32(a: f32, b: f32) -> f32 {
 }
 
 #[inline(always)]
-#[cfg_attr(feature = "simd", allow(dead_code))]
+#[cfg_attr(any(feature = "simd", feature = "jxl-simd"), allow(dead_code))]
 pub(crate) fn max_f32(a: f32, b: f32) -> f32 {
     #[cfg(feature = "std")]
     {
@@ -627,5 +994,175 @@ impl<const N: usize> core::ops::DerefMut for SimdBuffer<N> {
     #[inline]
     fn deref_mut(&mut self) -> &mut Self::Target {
         &mut self.data
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn verify_f32_ops<S: Simd>(simd: S) {
+        let len = S::LANES;
+        let a: Vec<f32> = (0..len).map(|i| i as f32 * 1.25 - 3.7).collect();
+        let b: Vec<f32> = (0..len).map(|i| (i as f32 + 1.0) * 0.5).collect();
+        let c: Vec<f32> = (0..len).map(|i| -(i as f32) * 0.75 + 2.0).collect();
+
+        let va = F32Vec::from_slice(simd, &a);
+        let vb = F32Vec::from_slice(simd, &b);
+        let vc = F32Vec::from_slice(simd, &c);
+
+        let mut out = vec![0.0; len];
+
+        (va + vb).store(&mut out);
+        for i in 0..len {
+            assert_eq!(out[i], a[i] + b[i]);
+        }
+
+        (va - vb).store(&mut out);
+        for i in 0..len {
+            assert_eq!(out[i], a[i] - b[i]);
+        }
+
+        (va * vb).store(&mut out);
+        for i in 0..len {
+            assert_eq!(out[i], a[i] * b[i]);
+        }
+
+        ((va + 2.0) * 0.25).floor().store(&mut out);
+        for i in 0..len {
+            assert_eq!(out[i], floor_f32((a[i] + 2.0) * 0.25));
+        }
+
+        va.mul_add(vb, vc).store(&mut out);
+        for i in 0..len {
+            assert!((out[i] - (a[i] * b[i] + c[i])).abs() < 1e-5);
+        }
+
+        va.max(vc).min(vb).store(&mut out);
+        for i in 0..len {
+            let expected = min_f32(max_f32(a[i], c[i]), b[i]);
+            assert_eq!(out[i], expected);
+        }
+
+        let mut acc = va;
+        acc += vb;
+        acc -= vc;
+        acc *= 2.0;
+        acc /= 4.0;
+        acc.store(&mut out);
+        for i in 0..len {
+            assert_eq!(out[i], ((a[i] + b[i] - c[i]) * 2.0) / 4.0);
+        }
+
+        let mut interleaved = vec![0.0; 2 * len];
+        va.store_interleaved_2(vb, &mut interleaved);
+        for i in 0..len {
+            assert_eq!(interleaved[2 * i], a[i]);
+            assert_eq!(interleaved[2 * i + 1], b[i]);
+        }
+    }
+
+    fn verify_interleave<S: Simd, const N: usize>(simd: S) {
+        let special = [
+            -100.0_f32,
+            -0.6,
+            -0.5,
+            -0.1,
+            -0.0,
+            0.0,
+            0.4999,
+            0.5,
+            1.5,
+            2.5,
+            127.5,
+            254.4999,
+            254.5,
+            255.0,
+            255.5,
+            300.0,
+            f32::INFINITY,
+            f32::NEG_INFINITY,
+            f32::NAN,
+        ];
+
+        for scale in [1.0_f32, 255.0 / 1023.0, 255.0 / 4095.0] {
+            for len in [0, 1, 7, 15, 16, 17, 31, 32, 33, 63, 64, 65, 100] {
+                let planes_owned: [Vec<f32>; N] = core::array::from_fn(|c| {
+                    (0..len)
+                        .map(|i| {
+                            if i < special.len() {
+                                special[(i + c * 3) % special.len()]
+                            } else {
+                                ((i * 7 + c * 31) % 300) as f32 - 20.0 + (i % 5) as f32 * 0.25
+                            }
+                        })
+                        .collect()
+                });
+                let planes: [&[f32]; N] = core::array::from_fn(|c| planes_owned[c].as_slice());
+
+                let mut actual = vec![0xAA_u8; len * N];
+                interleave_to_u8(simd, planes, scale, &mut actual);
+
+                let mut expected = vec![0_u8; len * N];
+                for i in 0..len {
+                    for c in 0..N {
+                        expected[i * N + c] = round_to_u8(planes[c][i] * scale);
+                    }
+                }
+
+                assert_eq!(
+                    actual, expected,
+                    "mismatch for N={N}, len={len}, scale={scale}"
+                );
+            }
+        }
+    }
+
+    fn verify_all<S: Simd>(simd: S) {
+        verify_f32_ops(simd);
+        verify_interleave::<S, 1>(simd);
+        verify_interleave::<S, 2>(simd);
+        verify_interleave::<S, 3>(simd);
+        verify_interleave::<S, 4>(simd);
+    }
+
+    #[test]
+    fn active_level_matches_scalar() {
+        dispatch!(Level::new(), simd => verify_all(simd));
+    }
+
+    #[cfg(feature = "jxl-simd")]
+    #[test]
+    fn all_jxl_descriptors_match_scalar() {
+        use jxl_simd::SimdDescriptor;
+
+        jxl_simd::ScalarDescriptor::new().unwrap().call(verify_all);
+
+        #[cfg(target_arch = "x86_64")]
+        {
+            if let Some(d) = jxl_simd::Sse42Descriptor::new() {
+                d.call(verify_all);
+            }
+            if let Some(d) = jxl_simd::AvxDescriptor::new() {
+                d.call(verify_all);
+            }
+            if let Some(d) = jxl_simd::Avx512Descriptor::new() {
+                d.call(verify_all);
+            }
+        }
+
+        #[cfg(target_arch = "aarch64")]
+        {
+            if let Some(d) = jxl_simd::NeonDescriptor::new() {
+                d.call(verify_all);
+            }
+        }
+
+        #[cfg(target_arch = "wasm32")]
+        {
+            if let Some(d) = jxl_simd::Simd128Descriptor::new() {
+                d.call(verify_all);
+            }
+        }
     }
 }
