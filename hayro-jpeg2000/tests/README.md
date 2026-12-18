@@ -244,6 +244,7 @@ The tests replace a suite of files from SerenityOS, OpenJPEG and hayro itself. E
 | `colr_ycck` | Custom |
 | `colr_sycc_signed_chroma` | T.801 M.11.7.2 |
 | `colr_ycck_signed_chroma` | T.801 M.11.7.2 |
+| `colr_sycc_mixed_precision` | T.800 I.5.3.3 |
 
 ### `palette`
 

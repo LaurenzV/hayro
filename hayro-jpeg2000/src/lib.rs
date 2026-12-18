@@ -469,7 +469,7 @@ fn convert_color_space(image: &mut DecodedImage<'_>, bit_depth: u8) -> Result<()
             EnumeratedColorspace::Sycc => {
                 make_unsigned(image.decoded_components);
                 dispatch!(Level::new(), simd => {
-                    sycc_to_rgb(simd, image.decoded_components, bit_depth, cancel)
+                    sycc_to_rgb(simd, image.decoded_components, cancel)
                 })?;
             }
             EnumeratedColorspace::CieLab(cielab) => {
@@ -481,7 +481,7 @@ fn convert_color_space(image: &mut DecodedImage<'_>, bit_depth: u8) -> Result<()
             EnumeratedColorspace::Ycck => {
                 make_unsigned(image.decoded_components);
                 dispatch!(Level::new(), simd => {
-                    ycck_to_cmyk(simd, image.decoded_components, bit_depth, cancel)
+                    ycck_to_cmyk(simd, image.decoded_components, cancel)
                 })?;
             }
             _ => {}
@@ -699,13 +699,13 @@ fn cielab_to_rgb<S: Simd>(
 fn ycck_to_cmyk<S: Simd>(
     simd: S,
     components: &mut [ComponentData],
-    bit_depth: u8,
     cancel: Cancel<'_>,
 ) -> Result<()> {
-    sycc_to_rgb(simd, components, bit_depth, cancel)?;
+    sycc_to_rgb(simd, components, cancel)?;
 
     let lanes = S::LANES;
-    let max_value = ((1_u32 << bit_depth) - 1) as f32;
+    let luma_depth = components[0].bit_depth;
+    let max_value = ((1_u32 << luma_depth) - 1) as f32;
     let max_v = F32Vec::splat(simd, max_value);
 
     for component in components.iter_mut().take(3) {
@@ -727,12 +727,8 @@ fn ycck_to_cmyk<S: Simd>(
 fn sycc_to_rgb<S: Simd>(
     simd: S,
     components: &mut [ComponentData],
-    bit_depth: u8,
     cancel: Cancel<'_>,
 ) -> Result<()> {
-    let offset = (1_u32 << (bit_depth as u32 - 1)) as f32;
-    let max_value = ((1_u32 << bit_depth as u32) - 1) as f32;
-
     let (head, _) = components
         .split_at_mut_checked(3)
         .ok_or(ColorError::SyccConversionFailed)?;
@@ -741,7 +737,17 @@ fn sycc_to_rgb<S: Simd>(
         unreachable!();
     };
 
-    let offset_v = F32Vec::splat(simd, offset);
+    let luma_depth = y.bit_depth;
+    let max_value = ((1_u32 << luma_depth) - 1) as f32;
+    let cb_offset = (1_u32 << (cb.bit_depth - 1)) as f32;
+    let cr_offset = (1_u32 << (cr.bit_depth - 1)) as f32;
+    let cb_scale = max_value / ((1_u32 << cb.bit_depth) - 1) as f32;
+    let cr_scale = max_value / ((1_u32 << cr.bit_depth) - 1) as f32;
+
+    let cb_offset_v = F32Vec::splat(simd, cb_offset);
+    let cr_offset_v = F32Vec::splat(simd, cr_offset);
+    let cb_scale_v = F32Vec::splat(simd, cb_scale);
+    let cr_scale_v = F32Vec::splat(simd, cr_scale);
     let max_v = F32Vec::splat(simd, max_value);
     let zero_v = F32Vec::splat(simd, 0.0);
     let cr_to_r = F32Vec::splat(simd, 1.402);
@@ -763,8 +769,8 @@ fn sycc_to_rgb<S: Simd>(
         }
 
         let y_v = F32Vec::from_slice(simd, y_chunk);
-        let cb_v = F32Vec::from_slice(simd, cb_chunk) - offset_v;
-        let cr_v = F32Vec::from_slice(simd, cr_chunk) - offset_v;
+        let cb_v = (F32Vec::from_slice(simd, cb_chunk) - cb_offset_v) * cb_scale_v;
+        let cr_v = (F32Vec::from_slice(simd, cr_chunk) - cr_offset_v) * cr_scale_v;
 
         let r = cr_v.mul_add(cr_to_r, y_v);
         let g = cr_v.mul_add(cr_to_g, cb_v.mul_add(cb_to_g, y_v));
@@ -774,6 +780,9 @@ fn sycc_to_rgb<S: Simd>(
         g.min(max_v).max(zero_v).store(cb_chunk);
         b.min(max_v).max(zero_v).store(cr_chunk);
     }
+
+    cb.bit_depth = luma_depth;
+    cr.bit_depth = luma_depth;
 
     Ok(())
 }
