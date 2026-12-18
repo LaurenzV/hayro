@@ -22,7 +22,12 @@ impl Canvas {
     }
 
     pub(crate) fn is_visible(&self, points: &[Point]) -> bool {
-        bounds(points).overlaps(self.bounds())
+        self.covers_rect(bounds(points))
+    }
+
+    pub(crate) fn covers_rect(&self, area: Rect) -> bool {
+        area.overlaps(self.bounds())
+            && pixel_index(area.y0, self.height) < pixel_index(area.y1, self.height)
     }
 
     pub(crate) fn fill_triangle<const N: usize>(
@@ -39,6 +44,17 @@ impl Canvas {
             return;
         }
 
+        let mut sorted = points;
+        sorted.sort_by(|a, b| a.y.total_cmp(&b.y).then(a.x.total_cmp(&b.x)));
+        let [top, middle, bottom] = sorted;
+
+        let first_row = pixel_index(top.y, self.height);
+        let end_row = pixel_index(bottom.y, self.height);
+
+        if first_row >= end_row {
+            return;
+        }
+
         let mut dx = [0.0; N];
         let mut dy = [0.0; N];
 
@@ -48,13 +64,6 @@ impl Canvas {
             dx[c] = ((d1 * e2.y - d2 * e1.y) / det) as f32;
             dy[c] = ((d2 * e1.x - d1 * e2.x) / det) as f32;
         }
-
-        let mut sorted = points;
-        sorted.sort_by(|a, b| a.y.total_cmp(&b.y).then(a.x.total_cmp(&b.x)));
-        let [top, middle, bottom] = sorted;
-
-        let first_row = pixel_index(top.y, self.height);
-        let end_row = pixel_index(bottom.y, self.height);
 
         for y in first_row..end_row {
             let center_y = y as f64 + 0.5;
@@ -111,4 +120,33 @@ pub(crate) fn bounds(points: &[Point]) -> Rect {
         .fold(Rect::from_points(points[0], points[0]), |bounds, point| {
             bounds.union_pt(*point)
         })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn visible_rows_are_clipped_to_pixel_centers() {
+        let canvas = Canvas::new(1, 1, [0.; 4]);
+        let visible = |a, b| canvas.covers_rect(Rect::new(0., a, 1., b));
+        assert!(!visible(-0.75, 0.25));
+        assert!(!visible(0., 0.5));
+        assert!(visible(0.5, 1.));
+        assert!(!visible(0.75, 1.75));
+    }
+
+    #[test]
+    fn shared_patch_edge_is_not_culled_at_pixel_center() {
+        let points = [
+            Point::new(-0.275_396_347_045_898_44, -0.894_090_960_019_853_6),
+            Point::new(0.46875, 0.5_f64.next_up()),
+            Point::new(0.5, 0.5_f64.next_up()),
+        ];
+        let mut canvas = Canvas::new(1, 1, [0.; 4]);
+        if canvas.is_visible(&points) {
+            canvas.fill_triangle(points, [[1.; 4]; 3], &|v| *v);
+        }
+        assert_eq!(canvas.pixels, [[1.; 4]]);
+    }
 }
