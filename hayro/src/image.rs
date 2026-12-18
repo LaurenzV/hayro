@@ -167,7 +167,7 @@ impl Renderer<'_> {
             let alpha_data = if !needs_resize {
                 alpha.data
             } else {
-                let resized_alpha = resize_image_data(
+                let Some(resized_alpha) = resize_image_data(
                     &self.global.scaler,
                     alpha.data,
                     img_width,
@@ -175,7 +175,9 @@ impl Renderer<'_> {
                     new_width,
                     new_height,
                     ImagePixelFormat::Luma,
-                );
+                ) else {
+                    return;
+                };
                 additional_transform = Affine::scale_non_uniform(
                     img_width as f64 / new_width as f64,
                     img_height as f64 / new_height as f64,
@@ -198,7 +200,7 @@ impl Renderer<'_> {
             let luma_data = if !needs_resize {
                 luma.data
             } else {
-                let resized = resize_image_data(
+                let Some(resized) = resize_image_data(
                     &self.global.scaler,
                     luma.data,
                     img_width,
@@ -206,7 +208,9 @@ impl Renderer<'_> {
                     new_width,
                     new_height,
                     ImagePixelFormat::Luma,
-                );
+                ) else {
+                    return;
+                };
                 additional_transform = Affine::scale_non_uniform(
                     img_width as f64 / new_width as f64,
                     img_height as f64 / new_height as f64,
@@ -234,7 +238,7 @@ impl Renderer<'_> {
                     .flat_map(|(g, a)| [*g, *g, *g, *a])
                     .collect::<Vec<_>>()
             } else {
-                let resized = downscale_with_alpha::<1>(
+                let Some(resized) = downscale_with_alpha::<1>(
                     self.global.level,
                     &self.global.scaler,
                     luma.data,
@@ -243,7 +247,9 @@ impl Renderer<'_> {
                     img_height,
                     new_width,
                     new_height,
-                );
+                ) else {
+                    return;
+                };
                 additional_transform = Affine::scale_non_uniform(
                     img_width as f64 / new_width as f64,
                     img_height as f64 / new_height as f64,
@@ -260,7 +266,7 @@ impl Renderer<'_> {
 
             let resized = if let Some(alpha) = alpha_data {
                 needs_premultiplication = false;
-                downscale_with_alpha::<3>(
+                let Some(resized) = downscale_with_alpha::<3>(
                     self.global.level,
                     &self.global.scaler,
                     rgb.data,
@@ -269,9 +275,12 @@ impl Renderer<'_> {
                     img_height,
                     new_width,
                     new_height,
-                )
+                ) else {
+                    return;
+                };
+                resized
             } else {
-                let resized = resize_image_data(
+                let Some(resized) = resize_image_data(
                     &self.global.scaler,
                     rgb.data,
                     img_width,
@@ -279,7 +288,9 @@ impl Renderer<'_> {
                     new_width,
                     new_height,
                     ImagePixelFormat::Rgb,
-                );
+                ) else {
+                    return;
+                };
                 resized
                     .as_chunks::<3>()
                     .0
@@ -334,7 +345,7 @@ impl Renderer<'_> {
                 premultiply_rgba(self.global.level, &mut rgba_data);
 
                 needs_premultiplication = false;
-                let resized = resize_image_data(
+                let Some(resized) = resize_image_data(
                     &self.global.scaler,
                     rgba_data,
                     img_width,
@@ -342,7 +353,9 @@ impl Renderer<'_> {
                     new_width,
                     new_height,
                     ImagePixelFormat::PremultipliedRgba,
-                );
+                ) else {
+                    return;
+                };
                 additional_transform = Affine::scale_non_uniform(
                     img_width as f64 / new_width as f64,
                     img_height as f64 / new_height as f64,
@@ -577,7 +590,7 @@ fn resize_image_data(
     new_width: u32,
     new_height: u32,
     pixel_format: ImagePixelFormat,
-) -> Vec<u8> {
+) -> Option<Vec<u8>> {
     match pixel_format {
         ImagePixelFormat::Luma => resize_image_data_impl::<1>(
             scaler,
@@ -621,18 +634,18 @@ fn resize_image_data_impl<const N: usize>(
     new_width: u32,
     new_height: u32,
     plan: impl FnOnce(&Scaler, ImageSize, ImageSize) -> Result<Arc<Resampling<u8, N>>, PicScaleError>,
-) -> Vec<u8> {
+) -> Option<Vec<u8>> {
     let source_size = ImageSize::new(src_width as usize, src_height as usize);
     let target_size = ImageSize::new(new_width as usize, new_height as usize);
     let src =
-        ImageStore::<u8, N>::from_slice(&data, src_width as usize, src_height as usize).unwrap();
+        ImageStore::<u8, N>::from_slice(&data, src_width as usize, src_height as usize).ok()?;
     let mut out = vec![0; new_width as usize * new_height as usize * N];
     let mut dst =
         ImageStoreMut::<u8, N>::from_slice(&mut out, new_width as usize, new_height as usize)
-            .unwrap();
-    let plan = plan(scaler, source_size, target_size).unwrap();
-    plan.resample(&src, &mut dst).unwrap();
-    out
+            .ok()?;
+    let plan = plan(scaler, source_size, target_size).ok()?;
+    plan.resample(&src, &mut dst).ok()?;
+    Some(out)
 }
 
 fn downscale_with_alpha<const N: usize>(
@@ -644,7 +657,7 @@ fn downscale_with_alpha<const N: usize>(
     src_height: u32,
     new_width: u32,
     new_height: u32,
-) -> Vec<u8> {
+) -> Option<Vec<u8>> {
     premultiply_with_alpha::<N>(level, &mut color, &alpha);
 
     let color_format = if N == 1 {
@@ -660,7 +673,7 @@ fn downscale_with_alpha<const N: usize>(
         new_width,
         new_height,
         color_format,
-    );
+    )?;
     let alpha = resize_image_data(
         scaler,
         alpha,
@@ -669,19 +682,21 @@ fn downscale_with_alpha<const N: usize>(
         new_width,
         new_height,
         ImagePixelFormat::Luma,
-    );
+    )?;
 
-    color
-        .as_chunks::<N>()
-        .0
-        .iter()
-        .zip(alpha)
-        .flat_map(|(pixel, a)| match pixel.as_slice() {
-            [g] => [*g, *g, *g, a],
-            [r, g, b] => [*r, *g, *b, a],
-            _ => unreachable!(),
-        })
-        .collect()
+    Some(
+        color
+            .as_chunks::<N>()
+            .0
+            .iter()
+            .zip(alpha)
+            .flat_map(|(pixel, a)| match pixel.as_slice() {
+                [g] => [*g, *g, *g, a],
+                [r, g, b] => [*r, *g, *b, a],
+                _ => unreachable!(),
+            })
+            .collect(),
+    )
 }
 
 fn premultiply_with_alpha<const N: usize>(level: Level, color: &mut [u8], alpha: &[u8]) {
@@ -809,4 +824,24 @@ impl<S: Simd> Div255Ext for u16x16<S> {
 #[inline(always)]
 const fn div_255(value: u16) -> u16 {
     (value + 255) >> 8
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{RESAMPLING_FUNCTION, resize_image_data_impl};
+    use pic_scale::{PicScaleError, Scaler};
+
+    #[test]
+    fn resize_returns_none_when_planning_fails() {
+        let scaler = Scaler::new(RESAMPLING_FUNCTION);
+        let resized = resize_image_data_impl::<1>(&scaler, vec![0; 4], 4, 1, 2, 1, |_, _, _| {
+            Err(PicScaleError::OutOfMemory(usize::MAX))
+        });
+        assert!(resized.is_none());
+
+        let resized = resize_image_data_impl::<1>(&scaler, vec![0; 4], 4, 1, 2, 1, |s, a, b| {
+            s.plan_planar_resampling(a, b)
+        });
+        assert_eq!(resized.map(|data| data.len()), Some(2));
+    }
 }
