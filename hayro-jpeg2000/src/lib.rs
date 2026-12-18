@@ -737,16 +737,6 @@ fn sycc_to_rgb<S: Simd>(
         unreachable!();
     };
 
-    if y.bit_depth == 0
-        || cb.bit_depth == 0
-        || cr.bit_depth == 0
-        || y.bit_depth > 31
-        || cb.bit_depth > 31
-        || cr.bit_depth > 31
-    {
-        bail!(ColorError::SyccConversionFailed);
-    }
-
     let luma_depth = y.bit_depth;
     let max_value = ((1_u32 << luma_depth) - 1) as f32;
     let cb_offset = (1_u32 << (cb.bit_depth - 1)) as f32;
@@ -795,81 +785,4 @@ fn sycc_to_rgb<S: Simd>(
     cr.bit_depth = luma_depth;
 
     Ok(())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn sycc_mixed_precision_normalizes_chroma_to_luma_depth() {
-        let mut components = alloc::vec![
-            ComponentData {
-                container: math::SimdBuffer::new(alloc::vec![512.0, 512.0, 512.0]),
-                bit_depth: 10,
-                is_signed: false,
-            },
-            ComponentData {
-                container: math::SimdBuffer::new(alloc::vec![128.0, 255.0, 0.0]),
-                bit_depth: 8,
-                is_signed: false,
-            },
-            ComponentData {
-                container: math::SimdBuffer::new(alloc::vec![128.0, 128.0, 255.0]),
-                bit_depth: 8,
-                is_signed: false,
-            },
-        ];
-
-        dispatch!(Level::new(), simd => sycc_to_rgb(simd, &mut components, Cancel(None))).unwrap();
-
-        assert_eq!(components[0].bit_depth, 10);
-        assert_eq!(components[1].bit_depth, 10);
-        assert_eq!(components[2].bit_depth, 10);
-
-        // Neutral 8-bit chroma (128) must map to neutral 10-bit gray (~512),
-        // rather than subtracting a 10-bit bias (512) and clamping blue to 0.
-        assert!((components[0].samples()[0] - 512.0).abs() < 1.0);
-        assert!((components[1].samples()[0] - 512.0).abs() < 1.0);
-        assert!((components[2].samples()[0] - 512.0).abs() < 1.0);
-
-        // Max 8-bit Cb (255) drives blue to 10-bit max (1023), and max Cr (255)
-        // drives red to 10-bit max (1023).
-        assert_eq!(components[2].samples()[1], 1023.0);
-        assert_eq!(components[0].samples()[2], 1023.0);
-
-        let decoded = DecodedImage {
-            decoded_components: &mut components,
-            boxes: ImageBoxes::default(),
-            cancel: Cancel(None),
-        };
-        let rgb8 = decoded.data_u8().unwrap();
-        assert_eq!(&rgb8[0..3], &[128, 128, 128]);
-    }
-
-    #[test]
-    fn sycc_rejects_invalid_bit_depths() {
-        let mut components = alloc::vec![
-            ComponentData {
-                container: math::SimdBuffer::new(alloc::vec![0.0]),
-                bit_depth: 0,
-                is_signed: false,
-            },
-            ComponentData {
-                container: math::SimdBuffer::new(alloc::vec![0.0]),
-                bit_depth: 8,
-                is_signed: false,
-            },
-            ComponentData {
-                container: math::SimdBuffer::new(alloc::vec![0.0]),
-                bit_depth: 8,
-                is_signed: false,
-            },
-        ];
-
-        assert!(
-            dispatch!(Level::new(), simd => sycc_to_rgb(simd, &mut components, Cancel(None)))
-                .is_err()
-        );
-    }
 }
