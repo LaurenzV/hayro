@@ -1,6 +1,7 @@
 use crate::FontLoader;
 use crate::GlyphId;
 use crate::generated::{glyph_names, mac_os_roman, mac_roman, standard};
+use crate::outline::OutlineSource;
 use crate::program::{CmapPlatform, CmapSubtable, FontProgram, ProgramKind};
 use crate::standard_font::{StandardFont, StandardKind, select_standard_font};
 use crate::{
@@ -65,10 +66,10 @@ impl TrueTypeFont {
         }
     }
 
-    pub(crate) fn program(&self) -> FontProgram {
+    pub(crate) fn source(&self) -> OutlineSource {
         match &self.kind {
-            Kind::Embedded(e) => e.base_font.clone(),
-            Kind::Standard(s) => s.program.clone(),
+            Kind::Embedded(e) => OutlineSource::Program(e.base_font.clone()),
+            Kind::Standard(s) => s.source(),
         }
     }
 

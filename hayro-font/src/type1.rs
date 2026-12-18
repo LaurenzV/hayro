@@ -1,4 +1,5 @@
 use crate::GlyphId;
+use crate::outline::OutlineSource;
 use crate::program::FontProgram;
 use crate::standard_font::{StandardFont, StandardKind, select_standard_font};
 use crate::true_type::{Width, read_encoding, read_widths};
@@ -68,10 +69,10 @@ impl Type1Font {
         }
     }
 
-    pub(crate) fn program(&self) -> FontProgram {
+    pub(crate) fn source(&self) -> OutlineSource {
         match &self.0 {
-            Kind::Standard(s) => s.program.clone(),
-            Kind::Embedded(e) => e.program.clone(),
+            Kind::Standard(s) => s.source(),
+            Kind::Embedded(e) => OutlineSource::Program(e.program.clone()),
         }
     }
 

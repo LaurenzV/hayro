@@ -1,6 +1,7 @@
 use crate::CharCode;
 use crate::cid::Type0Font;
 use crate::program::FontProgram;
+use crate::standard_font::StandardFont;
 use crate::true_type::TrueTypeFont;
 use crate::type1::Type1Font;
 use hayro_cmap::BfString;
@@ -25,6 +26,12 @@ pub struct OutlineFontData {
     pub is_monospace: bool,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum OutlineSource {
+    Program(FontProgram),
+    Standard(StandardFont),
+}
+
 #[derive(Debug, Clone)]
 pub(crate) enum OutlineFont {
     Type1(Rc<Type1Font>),
@@ -33,11 +40,11 @@ pub(crate) enum OutlineFont {
 }
 
 impl OutlineFont {
-    pub(crate) fn program(&self) -> FontProgram {
+    pub(crate) fn source(&self) -> OutlineSource {
         match self {
-            Self::Type1(t) => t.program(),
-            Self::TrueType(t) => t.program(),
-            Self::Type0(t) => t.program(),
+            Self::Type1(t) => t.source(),
+            Self::TrueType(t) => t.source(),
+            Self::Type0(t) => OutlineSource::Program(t.program()),
         }
     }
 
@@ -67,7 +74,10 @@ impl OutlineFont {
     }
 
     pub(crate) fn font_data(&self) -> Option<OutlineFontData> {
-        let cache_key = self.program().content_hash();
+        let OutlineSource::Program(program) = self.source() else {
+            return None;
+        };
+        let cache_key = program.content_hash();
 
         match self {
             Self::Type1(_) => None,

@@ -1,6 +1,7 @@
 use crate::GlyphId;
 use crate::ProgramLoader;
 use crate::generated::{glyph_names, metrics, standard, symbol, zapf_dings};
+use crate::outline::OutlineSource;
 use crate::program::FontProgram;
 use crate::true_type::{Width, read_encoding, read_widths};
 use crate::{
@@ -14,7 +15,7 @@ use hayro_syntax::object::dict::keys::{BASE_FONT, FONT_DESC, FONT_WEIGHT, ITALIC
 use rustc_hash::FxHashMap;
 
 /// The 14 standard fonts of PDF.
-#[derive(Copy, Clone, Debug, Hash)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub enum StandardFont {
     /// Helvetica.
     Helvetica,
@@ -170,7 +171,7 @@ impl StandardFont {
 #[derive(Debug)]
 pub(crate) struct StandardKind {
     base_font: StandardFont,
-    pub(crate) program: FontProgram,
+    program: Option<FontProgram>,
     encoding: Encoding,
     widths: Vec<Width>,
     missing_width: f32,
@@ -202,7 +203,7 @@ impl StandardKind {
             encoding = Encoding::BuiltIn;
         }
 
-        let program = loader.resolve(&FontQuery::Standard(base_font))?;
+        let program = loader.resolve(&FontQuery::Standard(base_font));
 
         let mut kind = Self {
             base_font,
@@ -217,6 +218,13 @@ impl StandardKind {
         kind.code_to_glyph = Box::new(std::array::from_fn(|code| kind.lookup_glyph(code as u8)));
 
         Some(kind)
+    }
+
+    pub(crate) fn source(&self) -> OutlineSource {
+        self.program.clone().map_or(
+            OutlineSource::Standard(self.base_font),
+            OutlineSource::Program,
+        )
     }
 
     fn code_to_ps_name(&self, code: u8) -> Option<&str> {
@@ -236,25 +244,34 @@ impl StandardKind {
     }
 
     fn lookup_glyph(&self, code: u8) -> GlyphId {
+        let Some(program) = &self.program else {
+            return GlyphId::NOTDEF;
+        };
+
         self.code_to_ps_name(code)
             .and_then(|c| {
-                self.program
+                program
                     .glyph_by_name(c)
                     .or_else(|| {
                         glyph_names::get(c)
                             .and_then(|c| c.chars().next())
-                            .and_then(|c| self.program.cmap_glyph(c))
+                            .and_then(|c| program.cmap_glyph(c))
                     })
-                    .or_else(|| self.program.glyph_by_name(normalized_glyph_name(c)))
+                    .or_else(|| program.glyph_by_name(normalized_glyph_name(c)))
             })
             .unwrap_or(GlyphId::NOTDEF)
     }
 
     pub(crate) fn glyph_stretch(&self, glyph: GlyphId, code: u8) -> f64 {
-        let Some(actual_width) = self.program.advance_width(glyph).or_else(|| {
-            self.code_to_ps_name(code)
-                .and_then(|name| self.base_font.get_width(name))
-        }) else {
+        let Some(actual_width) = self
+            .program
+            .as_ref()
+            .and_then(|p| p.advance_width(glyph))
+            .or_else(|| {
+                self.code_to_ps_name(code)
+                    .and_then(|name| self.base_font.get_width(name))
+            })
+        else {
             return 1.0;
         };
 
