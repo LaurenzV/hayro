@@ -143,7 +143,6 @@ trailer << /Root 1 0 R >>\n%%EOF";
 
         assert_eq!(device.text, "Hi");
         assert_eq!(device.x_positions.len(), 2);
-        // Helvetica 'H' width is 722 upem -> 7.22 user units at 10pt starting at x = 10.
         assert!((device.x_positions[0] - 10.0).abs() < 1e-3);
         assert!((device.x_positions[1] - 17.22).abs() < 1e-2);
     }

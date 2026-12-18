@@ -214,10 +214,7 @@ impl StandardKind {
             fallback,
             encoding,
         };
-        if kind.program.is_some() {
-            kind.code_to_glyph =
-                Box::new(std::array::from_fn(|code| kind.lookup_glyph(code as u8)));
-        }
+        kind.code_to_glyph = Box::new(std::array::from_fn(|code| kind.lookup_glyph(code as u8)));
 
         Some(kind)
     }
@@ -258,14 +255,15 @@ impl StandardKind {
     }
 
     pub(crate) fn glyph_stretch(&self, glyph: GlyphId, code: u8) -> f64 {
-        let Some(program) = &self.program else {
-            return 1.0;
-        };
-
-        let Some(actual_width) = program.advance_width(glyph).or_else(|| {
-            self.code_to_ps_name(code)
-                .and_then(|name| self.base_font.get_width(name))
-        }) else {
+        let Some(actual_width) = self
+            .program
+            .as_ref()
+            .and_then(|p| p.advance_width(glyph))
+            .or_else(|| {
+                self.code_to_ps_name(code)
+                    .and_then(|name| self.base_font.get_width(name))
+            })
+        else {
             return 1.0;
         };
 
