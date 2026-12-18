@@ -37,6 +37,7 @@ impl Renderer<'_> {
             kurbo::Dashes::new()
         };
 
+        // TODO: Degenerate subpaths shouldn't be painted with square caps (ISO 32000-2 8.5.3.2).
         let stroke = kurbo::Stroke {
             width: line_width as f64,
             join,
