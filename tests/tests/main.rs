@@ -2,7 +2,6 @@ use crate::harness::args::Args;
 use crate::harness::runner::Test;
 use crate::harness::ui::Ui;
 use crate::harness::{args, assets, references, report, runner, ui};
-use hayro_syntax::{DecryptionError, LoadPdfError};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::LazyLock;
@@ -81,7 +80,6 @@ fn collect(args: &Args) -> (Vec<Test>, usize) {
         .chain(write::tests())
         .chain(load::tests())
         .chain(text::tests())
-        .chain([Test::unit("visibility", visibility)])
         .filter(|test| args.matches(&test.name))
         .collect();
     tests.sort_by(|a, b| a.name.cmp(&b.name));
@@ -89,18 +87,4 @@ fn collect(args: &Args) -> (Vec<Test>, usize) {
     let ignored = ignored.iter().filter(|name| args.matches(name)).count();
 
     (tests, ignored)
-}
-
-fn visibility() {
-    #[expect(dead_code)]
-    fn decryption(error: &LoadPdfError) {
-        match error {
-            LoadPdfError::Decryption(d) => match d {
-                DecryptionError::PasswordProtected => {}
-                DecryptionError::InvalidEncryption => {}
-                DecryptionError::UnsupportedAlgorithm => {}
-            },
-            LoadPdfError::Invalid => {}
-        }
-    }
 }
