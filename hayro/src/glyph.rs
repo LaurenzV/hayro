@@ -80,9 +80,9 @@ impl Renderer<'_> {
                 self.fill_path(outline.as_ref(), props, FillRule::NonZero);
             }
             Glyph::Type3(glyph) => {
-                self.in_type3_glyph = true;
+                let was_in_type3_glyph = std::mem::replace(&mut self.in_type3_glyph, true);
                 glyph.interpret(self, props.transform, transform, &props.paint);
-                self.in_type3_glyph = false;
+                self.in_type3_glyph = was_in_type3_glyph;
             }
         }
     }
@@ -105,7 +105,9 @@ impl Renderer<'_> {
                 );
             }
             Glyph::Type3(glyph) => {
+                let was_in_type3_glyph = std::mem::replace(&mut self.in_type3_glyph, true);
                 glyph.interpret(self, props.transform, transform, &props.paint);
+                self.in_type3_glyph = was_in_type3_glyph;
             }
         }
     }
