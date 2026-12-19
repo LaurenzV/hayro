@@ -383,17 +383,9 @@ pub fn interpret<'a>(
                 context.text_state_mut().font = font;
             }
             TypedInstruction::ShowText(s) => {
-                if context.text_state().font.is_none() {
-                    context.text_state_mut().font = context.fallback_font();
-                }
-
                 text::show_text_string(context, device, resources, s.0);
             }
             TypedInstruction::ShowTexts(s) => {
-                if context.text_state().font.is_none() {
-                    context.text_state_mut().font = context.fallback_font();
-                }
-
                 text::begin_glyph_run(context);
                 for obj in s.0.iter::<Object<'_>>() {
                     match obj {

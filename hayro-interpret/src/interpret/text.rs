@@ -20,6 +20,10 @@ pub(crate) fn show_text_string<'a>(
 }
 
 pub(crate) fn begin_glyph_run(ctx: &mut Context<'_>) {
+    if ctx.text_state().font.is_none() {
+        ctx.text_state_mut().font = ctx.fallback_font();
+    }
+
     ctx.glyph_scratch.clear();
 }
 

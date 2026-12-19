@@ -1580,5 +1580,9 @@
     "id": "pattern_tiling_uncolored_text",
     "file": "pdfs/custom/pattern_tiling_uncolored_text.pdf",
     "svg": true
+  },
+  {
+    "id": "text_no_explicit_font_quote_operators",
+    "file": "pdfs/custom/text_no_explicit_font_quote_operators.pdf"
   }
 ]
