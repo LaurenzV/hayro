@@ -1,4 +1,4 @@
-use crate::clip::CachedClipPath;
+use crate::clip::{CachedClipPath, ClipShape};
 use crate::{Id, hash128};
 use crate::{SvgRenderer, convert_transform};
 use hayro_interpret::encode::EncodedShadingType;
@@ -249,10 +249,9 @@ impl<'a> SvgRenderer<'a> {
                                 transform: inverse_transform,
                                 bbox,
                                 clip_path: s.shading.clip_path.clone().map(|path| {
-                                    self.clip_paths.insert(CachedClipPath::Path {
-                                        path,
-                                        fill_rule: FillRule::NonZero,
+                                    self.clip_paths.insert(CachedClipPath {
                                         parent: None,
+                                        shape: ClipShape::Path(path, FillRule::NonZero),
                                     })
                                 }),
                                 paint: shading_paint,
