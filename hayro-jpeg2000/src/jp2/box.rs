@@ -1,31 +1,13 @@
-#![allow(
-    dead_code,
-    reason = "JP2 box constants exist for completeness but not all are referenced yet"
-)]
-
-use alloc::string::{String, ToString};
-
 use crate::reader::BitReader;
 
 pub(crate) const JP2_SIGNATURE: u32 = 0x6A502020;
 pub(crate) const FILE_TYPE: u32 = 0x66747970;
 pub(crate) const JP2_HEADER: u32 = 0x6A703268;
-const IMAGE_HEADER: u32 = 0x69686472;
-const BITS_PER_COMPONENT: u32 = 0x62706363;
 pub(crate) const COLOUR_SPECIFICATION: u32 = 0x636F6C72;
 pub(crate) const PALETTE: u32 = 0x70636C72;
 pub(crate) const COMPONENT_MAPPING: u32 = 0x636D6170;
 pub(crate) const CHANNEL_DEFINITION: u32 = 0x63646566;
-const RESOLUTION: u32 = 0x72657320;
-const CAPTURE_RESOLUTION: u32 = 0x72657363;
-const DISPLAY_RESOLUTION: u32 = 0x72657364;
 pub(crate) const CONTIGUOUS_CODESTREAM: u32 = 0x6A703263;
-const INTELLECTUAL_PROPERTY: u32 = 0x6A703269;
-const XML: u32 = 0x786D6C20;
-const UUID: u32 = 0x75756964;
-const UUID_INFO: u32 = 0x75696E66;
-const UUID_LIST: u32 = 0x756C7374;
-const URL: u32 = 0x75726C20;
 
 pub(crate) struct Jp2Box<'a> {
     pub(crate) data: &'a [u8],
@@ -73,14 +55,4 @@ fn read_data<'a>(reader: &mut BitReader<'a>, length: usize, strict: bool) -> Opt
     reader.jump_to_end();
 
     Some(data)
-}
-
-fn tag_to_string(tag: u32) -> String {
-    let bytes = [
-        ((tag >> 24) & 0xFF) as u8,
-        ((tag >> 16) & 0xFF) as u8,
-        ((tag >> 8) & 0xFF) as u8,
-        (tag & 0xFF) as u8,
-    ];
-    String::from_utf8_lossy(&bytes).to_string()
 }

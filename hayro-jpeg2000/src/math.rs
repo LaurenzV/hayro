@@ -5,7 +5,7 @@ pub(crate) const MAX_SIMD_WIDTH: usize = 16;
 
 #[cfg(feature = "jxl-simd")]
 mod inner {
-    use core::ops::{Add, AddAssign, DivAssign, Mul, MulAssign, Sub, SubAssign};
+    use core::ops::{Add, Mul, Sub};
     use jxl_simd::{F32SimdVec, I32SimdVec, ScalarDescriptor, SimdDescriptor, U8SimdVec};
 
     pub(crate) trait Simd: SimdDescriptor {
@@ -224,34 +224,6 @@ mod inner {
         }
     }
 
-    impl<S: Simd> AddAssign for F32Vec<S> {
-        #[inline(always)]
-        fn add_assign(&mut self, rhs: Self) {
-            self.inner += rhs.inner;
-        }
-    }
-
-    impl<S: Simd> SubAssign for F32Vec<S> {
-        #[inline(always)]
-        fn sub_assign(&mut self, rhs: Self) {
-            self.inner -= rhs.inner;
-        }
-    }
-
-    impl<S: Simd> MulAssign<f32> for F32Vec<S> {
-        #[inline(always)]
-        fn mul_assign(&mut self, rhs: f32) {
-            self.inner *= S::F32Vec::splat(self.simd, rhs);
-        }
-    }
-
-    impl<S: Simd> DivAssign<f32> for F32Vec<S> {
-        #[inline(always)]
-        fn div_assign(&mut self, rhs: f32) {
-            self.inner /= S::F32Vec::splat(self.simd, rhs);
-        }
-    }
-
     #[inline(always)]
     pub(super) fn round_and_interleave<S: Simd, const N: usize>(
         simd: S,
@@ -310,7 +282,7 @@ mod inner {
 
 #[cfg(all(feature = "simd", not(feature = "jxl-simd")))]
 mod inner {
-    use core::ops::{Add, AddAssign, DivAssign, Mul, MulAssign, Sub, SubAssign};
+    use core::ops::{Add, Mul, Sub};
     use fearless_simd::{SimdBase, SimdFloat};
 
     pub(crate) use fearless_simd::{Level, dispatch};
@@ -440,34 +412,6 @@ mod inner {
         }
     }
 
-    impl<S: Simd> AddAssign for F32Vec<S> {
-        #[inline(always)]
-        fn add_assign(&mut self, rhs: Self) {
-            self.inner = self.inner + rhs.inner;
-        }
-    }
-
-    impl<S: Simd> SubAssign for F32Vec<S> {
-        #[inline(always)]
-        fn sub_assign(&mut self, rhs: Self) {
-            self.inner = self.inner - rhs.inner;
-        }
-    }
-
-    impl<S: Simd> MulAssign<f32> for F32Vec<S> {
-        #[inline(always)]
-        fn mul_assign(&mut self, rhs: f32) {
-            self.inner = self.inner * rhs;
-        }
-    }
-
-    impl<S: Simd> DivAssign<f32> for F32Vec<S> {
-        #[inline(always)]
-        fn div_assign(&mut self, rhs: f32) {
-            self.inner = self.inner / rhs;
-        }
-    }
-
     const THREE_WAY: [[[u8; 16]; 3]; 3] = three_way_indices();
 
     #[inline(always)]
@@ -564,7 +508,7 @@ mod inner {
 #[cfg(not(any(feature = "simd", feature = "jxl-simd")))]
 mod inner {
     use core::marker::PhantomData;
-    use core::ops::{Add, AddAssign, DivAssign, Mul, MulAssign, Sub, SubAssign};
+    use core::ops::{Add, Mul, Sub};
 
     const LANES: usize = 8;
 
@@ -735,42 +679,6 @@ mod inner {
             Self {
                 val: result,
                 _marker: PhantomData,
-            }
-        }
-    }
-
-    impl<S: Simd> AddAssign for F32Vec<S> {
-        #[inline(always)]
-        fn add_assign(&mut self, rhs: Self) {
-            for i in 0..LANES {
-                self.val[i] += rhs.val[i];
-            }
-        }
-    }
-
-    impl<S: Simd> SubAssign for F32Vec<S> {
-        #[inline(always)]
-        fn sub_assign(&mut self, rhs: Self) {
-            for i in 0..LANES {
-                self.val[i] -= rhs.val[i];
-            }
-        }
-    }
-
-    impl<S: Simd> MulAssign<f32> for F32Vec<S> {
-        #[inline(always)]
-        fn mul_assign(&mut self, rhs: f32) {
-            for i in 0..LANES {
-                self.val[i] *= rhs;
-            }
-        }
-    }
-
-    impl<S: Simd> DivAssign<f32> for F32Vec<S> {
-        #[inline(always)]
-        fn div_assign(&mut self, rhs: f32) {
-            for i in 0..LANES {
-                self.val[i] /= rhs;
             }
         }
     }
@@ -1044,16 +952,6 @@ mod tests {
         for i in 0..len {
             let expected = min_f32(max_f32(a[i], c[i]), b[i]);
             assert_eq!(out[i], expected);
-        }
-
-        let mut acc = va;
-        acc += vb;
-        acc -= vc;
-        acc *= 2.0;
-        acc /= 4.0;
-        acc.store(&mut out);
-        for i in 0..len {
-            assert_eq!(out[i], ((a[i] + b[i] - c[i]) * 2.0) / 4.0);
         }
 
         let mut interleaved = vec![0.0; 2 * len];
