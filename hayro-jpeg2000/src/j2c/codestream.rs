@@ -4,7 +4,7 @@ use alloc::vec::Vec;
 use super::DecodeSettings;
 use super::bitplane::BITPLANE_BIT_SIZE;
 use super::build::SubBandType;
-use crate::error::{MarkerError, Result, ValidationError, bail, err};
+use crate::error::{MarkerError, Result, ValidationError, bail};
 use crate::reader::BitReader;
 
 pub(crate) fn read_header<'a>(
@@ -256,14 +256,14 @@ pub(crate) enum ProgressionOrder {
 }
 
 impl ProgressionOrder {
-    fn from_u8(value: u8) -> Result<Self> {
+    fn from_u8(value: u8) -> Option<Self> {
         match value {
-            0 => Ok(Self::LayerResolutionComponentPosition),
-            1 => Ok(Self::ResolutionLayerComponentPosition),
-            2 => Ok(Self::ResolutionPositionComponentLayer),
-            3 => Ok(Self::PositionComponentResolutionLayer),
-            4 => Ok(Self::ComponentPositionResolutionLayer),
-            _ => err!(ValidationError::InvalidProgressionOrder),
+            0 => Some(Self::LayerResolutionComponentPosition),
+            1 => Some(Self::ResolutionLayerComponentPosition),
+            2 => Some(Self::ResolutionPositionComponentLayer),
+            3 => Some(Self::PositionComponentResolutionLayer),
+            4 => Some(Self::ComponentPositionResolutionLayer),
+            _ => None,
         }
     }
 }
@@ -285,11 +285,11 @@ pub(crate) enum WaveletTransform {
 }
 
 impl WaveletTransform {
-    fn from_u8(value: u8) -> Result<Self> {
+    fn from_u8(value: u8) -> Option<Self> {
         match value {
-            0 => Ok(Self::Irreversible97),
-            1 => Ok(Self::Reversible53),
-            _ => err!(ValidationError::InvalidTransformation),
+            0 => Some(Self::Irreversible97),
+            1 => Some(Self::Reversible53),
+            _ => None,
         }
     }
 }
@@ -346,12 +346,12 @@ pub(crate) enum QuantizationStyle {
 }
 
 impl QuantizationStyle {
-    fn from_u8(value: u8) -> Result<Self> {
-        match value & 0x1F {
-            0 => Ok(Self::NoQuantization),
-            1 => Ok(Self::ScalarDerived),
-            2 => Ok(Self::ScalarExpounded),
-            _ => err!(ValidationError::InvalidQuantizationStyle),
+    fn from_u8(value: u8) -> Option<Self> {
+        match value {
+            0 => Some(Self::NoQuantization),
+            1 => Some(Self::ScalarDerived),
+            2 => Some(Self::ScalarExpounded),
+            _ => None,
         }
     }
 }
@@ -482,7 +482,7 @@ pub(crate) fn cod_marker(reader: &mut BitReader<'_>) -> Option<CodingStyleDefaul
     let _ = reader.read_u16()?;
 
     let coding_style_flags = CodingStyleFlags::from_u8(reader.read_byte()?);
-    let progression_order = ProgressionOrder::from_u8(reader.read_byte()?).ok()?;
+    let progression_order = ProgressionOrder::from_u8(reader.read_byte()?)?;
 
     let num_layers = reader.read_u16()?;
 
@@ -532,7 +532,7 @@ pub(crate) fn qcd_marker(reader: &mut BitReader<'_>) -> Option<QuantizationInfo>
     let length = reader.read_u16()?;
 
     let sqcd_val = reader.read_byte()?;
-    let quantization_style = QuantizationStyle::from_u8(sqcd_val & 0x1F).ok()?;
+    let quantization_style = QuantizationStyle::from_u8(sqcd_val & 0x1F)?;
     let guard_bits = (sqcd_val >> 5) & 0x07;
 
     let remaining_bytes = length.checked_sub(3)? as usize;
@@ -553,7 +553,7 @@ pub(crate) fn qcc_marker(reader: &mut BitReader<'_>, csiz: u16) -> Option<(u16, 
     };
 
     let sqcc_val = reader.read_byte()?;
-    let quantization_style = QuantizationStyle::from_u8(sqcc_val & 0x1F).ok()?;
+    let quantization_style = QuantizationStyle::from_u8(sqcc_val & 0x1F)?;
     let guard_bits = (sqcc_val >> 5) & 0x07;
 
     let component_index_size = if csiz < 257 { 1 } else { 2 };
@@ -608,7 +608,7 @@ pub(crate) fn poc_marker(reader: &mut BitReader<'_>, csiz: u16) -> Option<Vec<Pr
                     0 => 256,
                     index => index,
                 },
-                progression_order: ProgressionOrder::from_u8(reader.read_byte()?).ok()?,
+                progression_order: ProgressionOrder::from_u8(reader.read_byte()?)?,
             })
         })
         .collect()
@@ -819,7 +819,7 @@ fn coding_style_parameters(
     }
 
     let code_block_style = CodeBlockStyle::from_u8(reader.read_byte()?);
-    let transformation = WaveletTransform::from_u8(reader.read_byte()?).ok()?;
+    let transformation = WaveletTransform::from_u8(reader.read_byte()?)?;
 
     let mut precinct_exponents = Vec::new();
     if coding_style.has_precincts() {
