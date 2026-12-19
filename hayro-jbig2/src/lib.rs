@@ -908,7 +908,7 @@ fn decode_region_segment(
                 immediate,
                 true,
                 &header.region_info,
-                header.flags.default_pixel,
+                header.default_pixel,
                 state,
                 |bitmap, state| text::decode(&header, &symbols, &referred_tables, bitmap, state),
             )
