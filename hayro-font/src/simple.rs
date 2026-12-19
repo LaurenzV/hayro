@@ -4,13 +4,6 @@ use hayro_syntax::object::dict::keys::*;
 use hayro_syntax::object::{Array, Dict, Name, Object};
 use rustc_hash::FxHashMap;
 
-pub(crate) fn non_nul_to_unicode(to_unicode: Option<&CMap>, code: u32) -> Option<BfString> {
-    to_unicode?
-        .lookup_bf_string(code)
-        // Some PDFs wrongly map codes to U+0000 in `ToUnicode`.
-        .filter(|c| *c != BfString::Char('\0'))
-}
-
 #[derive(Debug)]
 pub(crate) struct SimpleEncoding {
     base: Encoding,
@@ -78,6 +71,59 @@ impl SimpleEncoding {
     }
 }
 
+#[derive(Debug)]
+pub(crate) struct Widths {
+    values: Option<Box<[Option<f32>; 256]>>,
+    missing: f32,
+}
+
+impl Widths {
+    pub(crate) fn new(dict: &Dict<'_>, descriptor: &Dict<'_>) -> Option<Self> {
+        let missing = descriptor.get::<f32>(MISSING_WIDTH).unwrap_or(0.0);
+
+        let (Some(first), Some(last), Some(array)) = (
+            dict.get::<usize>(FIRST_CHAR),
+            dict.get::<usize>(LAST_CHAR),
+            dict.get::<Array<'_>>(WIDTHS),
+        ) else {
+            return Some(Self {
+                values: None,
+                missing,
+            });
+        };
+
+        let count = last.checked_sub(first)?.checked_add(1)?;
+        let mut values = Box::new([None; 256]);
+
+        for (slot, width) in values
+            .iter_mut()
+            .skip(first)
+            .zip(array.iter::<f32>().take(count))
+        {
+            *slot = Some(width);
+        }
+
+        Some(Self {
+            values: Some(values),
+            missing,
+        })
+    }
+
+    pub(crate) fn get(&self, code: u8) -> Option<f32> {
+        let values = self.values.as_ref()?;
+
+        Some(values[usize::from(code)].unwrap_or(self.missing))
+    }
+
+    pub(crate) fn explicit(&self, code: u8) -> Option<f32> {
+        self.values.as_ref()?[usize::from(code)]
+    }
+
+    pub(crate) fn missing(&self) -> f32 {
+        self.missing
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Encoding {
     Standard,
@@ -109,5 +155,49 @@ impl Encoding {
             Some(STANDARD_ENCODING) => Self::Standard,
             _ => Self::BuiltIn,
         }
+    }
+}
+
+pub(crate) fn non_nul_to_unicode(to_unicode: Option<&CMap>, code: u32) -> Option<BfString> {
+    to_unicode?
+        .lookup_bf_string(code)
+        // Some PDFs wrongly map codes to U+0000 in `ToUnicode`.
+        .filter(|c| *c != BfString::Char('\0'))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Widths;
+    use hayro_syntax::Pdf;
+    use hayro_syntax::object::Dict;
+
+    fn widths(font: &str) -> Widths {
+        let pdf_bytes = format!(
+            "%PDF-1.4\n\
+1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n\
+2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj\n\
+3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 1 1] /Font << {font} >> >> endobj\n\
+trailer << /Root 1 0 R >>\n%%EOF"
+        );
+        let pdf = Pdf::new(pdf_bytes.into_bytes()).unwrap();
+        let dict = pdf.pages()[0].raw().get::<Dict<'_>>(b"Font").unwrap();
+
+        Widths::new(&dict, &dict).unwrap()
+    }
+
+    #[test]
+    fn widths_are_indexed_by_code() {
+        let widths = widths("/FirstChar 254 /LastChar 256 /Widths [100 200 300]");
+
+        assert_eq!(widths.explicit(253), None);
+        assert_eq!(widths.explicit(254), Some(100.0));
+        assert_eq!(widths.explicit(255), Some(200.0));
+    }
+
+    #[test]
+    fn widths_with_huge_first_char() {
+        let widths = widths("/FirstChar 4000000000 /LastChar 4000000000 /Widths [100]");
+
+        assert!((0..=255).all(|code| widths.explicit(code).is_none()));
     }
 }

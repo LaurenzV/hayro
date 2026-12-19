@@ -3,8 +3,7 @@ use crate::ProgramLoader;
 use crate::generated::{glyph_names, metrics, standard, symbol, zapf_dings};
 use crate::outline::OutlineSource;
 use crate::program::FontProgram;
-use crate::simple::SimpleEncoding;
-use crate::true_type::{Width, read_widths};
+use crate::simple::{SimpleEncoding, Widths};
 use crate::{
     FallbackFontQuery, FontQuery, glyph_name_to_unicode, normalized_glyph_name, stretch_factor,
     strip_subset_prefix,
@@ -168,8 +167,7 @@ pub(crate) struct StandardKind {
     base_font: StandardFont,
     program: Option<FontProgram>,
     encoding: SimpleEncoding,
-    widths: Vec<Width>,
-    missing_width: f32,
+    widths: Widths,
     fallback: bool,
     code_to_glyph: Box<[GlyphId; 256]>,
 }
@@ -201,7 +199,7 @@ impl StandardKind {
         loader: &ProgramLoader<'_>,
     ) -> Option<Self> {
         let descriptor = dict.get::<Dict<'_>>(FONT_DESC).unwrap_or_default();
-        let (widths, missing_width) = read_widths(dict, &descriptor)?;
+        let widths = Widths::new(dict, &descriptor)?;
 
         let mut encoding = SimpleEncoding::new(dict);
 
@@ -216,7 +214,6 @@ impl StandardKind {
             base_font,
             program,
             widths,
-            missing_width,
             code_to_glyph: Box::new([GlyphId::NOTDEF; 256]),
             fallback,
             encoding,
@@ -249,10 +246,7 @@ impl StandardKind {
             .or_else(standard_width);
         // Viewers ignore `Widths` for recognised standard fonts, so only substitutes use it.
         let expected = if self.fallback {
-            match self.widths.get(code as usize) {
-                Some(Width::Value(w)) => Some(*w),
-                _ => None,
-            }
+            self.widths.explicit(code)
         } else {
             standard_width()
         };
@@ -264,13 +258,10 @@ impl StandardKind {
     }
 
     pub(crate) fn glyph_width(&self, code: u8) -> Option<f32> {
-        match self.widths.get(code as usize).copied() {
-            Some(Width::Value(w)) => Some(w),
-            Some(Width::Missing) => Some(self.missing_width),
-            None => self
-                .code_to_ps_name(code)
-                .and_then(|c| self.base_font.get_width(c)),
-        }
+        self.widths.get(code).or_else(|| {
+            self.code_to_ps_name(code)
+                .and_then(|c| self.base_font.get_width(c))
+        })
     }
 
     pub(crate) fn char_code_to_unicode(&self, code: u8) -> Option<BfString> {

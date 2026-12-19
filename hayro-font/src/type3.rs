@@ -1,6 +1,5 @@
 use crate::GlyphId;
-use crate::simple::{SimpleEncoding, non_nul_to_unicode};
-use crate::true_type::{Width, read_widths};
+use crate::simple::{SimpleEncoding, Widths, non_nul_to_unicode};
 use crate::util::{CacheKey, hash128};
 use crate::{CMapResolverFn, UNITS_PER_EM, glyph_name_to_unicode, read_to_unicode};
 use hayro_cmap::{BfString, CMap};
@@ -67,8 +66,7 @@ impl<'a> Type3Glyph<'a> {
 /// A Type 3 font.
 #[derive(Debug)]
 pub struct Type3Font<'a> {
-    widths: Vec<Width>,
-    missing_width: f32,
+    widths: Widths,
     encoding: SimpleEncoding,
     dict: Dict<'a>,
     char_procs: Vec<(String, Stream<'a>)>,
@@ -89,7 +87,7 @@ impl<'a> Type3Font<'a> {
 
     pub(crate) fn new(dict: &Dict<'a>, cmap_resolver: &CMapResolverFn) -> Option<Self> {
         let encoding = SimpleEncoding::new(dict);
-        let (widths, missing_width) = read_widths(dict, dict)?;
+        let widths = Widths::new(dict, dict)?;
 
         let matrix = Affine::new(
             dict.get::<[f64; 6]>(FONT_MATRIX)
@@ -117,7 +115,6 @@ impl<'a> Type3Font<'a> {
             encoding,
             char_procs,
             widths,
-            missing_width,
             matrix,
             dict: dict.clone(),
             to_unicode,
@@ -125,10 +122,10 @@ impl<'a> Type3Font<'a> {
     }
 
     pub(crate) fn glyph_width(&self, code: u32) -> f32 {
-        let w = match self.widths.get(code as usize).copied() {
-            Some(Width::Value(w)) => w,
-            _ => self.missing_width,
-        };
+        let w = u8::try_from(code)
+            .ok()
+            .and_then(|code| self.widths.explicit(code))
+            .unwrap_or(self.widths.missing());
         (w * self.matrix.as_coeffs()[0] as f32) * UNITS_PER_EM
     }
 
