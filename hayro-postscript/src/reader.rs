@@ -86,17 +86,6 @@ impl<'a> Reader<'a> {
     }
 
     #[inline]
-    pub(crate) fn skip_eol(&mut self) {
-        while let Some(b) = self.peek_byte() {
-            if is_eol(b) {
-                self.forward();
-            } else {
-                return;
-            }
-        }
-    }
-
-    #[inline]
     fn peek_tag(&self, tag: &[u8]) -> Option<()> {
         let mut cloned = self.clone();
 

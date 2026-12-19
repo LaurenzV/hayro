@@ -221,6 +221,16 @@ mod tests {
         assert_eq!(decode_literal(b"(a\r\nb)").unwrap(), b"a\nb");
     }
 
+    #[test]
+    fn literal_consecutive_eols() {
+        assert_eq!(decode_literal(b"(a\n\nb)").unwrap(), b"a\n\nb");
+        assert_eq!(decode_literal(b"(a\r\n\r\nb)").unwrap(), b"a\n\nb");
+        assert_eq!(decode_literal(b"(a\r\rb)").unwrap(), b"a\n\nb");
+        assert_eq!(decode_literal(b"(a\n\rb)").unwrap(), b"a\n\nb");
+        assert_eq!(decode_literal(b"(a\\\n\nb)").unwrap(), b"a\nb");
+        assert_eq!(decode_literal(b"(a\\\r\n\r\nb)").unwrap(), b"a\nb");
+    }
+
     fn decode_hex(input: &[u8]) -> Result<Vec<u8>> {
         let mut r = Reader::new(input);
         let data = parse_hex(&mut r).ok_or(Error::SyntaxError)?;
