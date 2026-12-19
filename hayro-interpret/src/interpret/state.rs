@@ -7,6 +7,7 @@ use crate::function::{Function, TransferFunction};
 use crate::interpret::text::TextRenderingMode;
 use crate::pattern::Pattern;
 use crate::types::BlendMode;
+use crate::util::hash128;
 use crate::x_object::soft_mask::SoftMask;
 use hayro_syntax::content::ops::{LineCap, LineJoin};
 use hayro_syntax::object::dict::keys::{FONT, SMASK, TR, TR2};
@@ -44,6 +45,14 @@ impl ActiveTransferFunction {
         }
 
         AlphaColor::new(rgba)
+    }
+
+    pub(crate) fn cache_key(&self) -> u128 {
+        let channels = match self {
+            Self::Single(f) => [f.samples(); 3],
+            Self::Four([r, g, b, _]) => [r.samples(), g.samples(), b.samples()],
+        };
+        hash128(&channels)
     }
 
     pub(crate) fn apply_to(&self, values: &mut [u8]) {
