@@ -25,19 +25,9 @@ use crate::arithmetic_decoder::ArithmeticDecoderContext;
 use crate::memory::MemoryBudget;
 
 pub(crate) struct DecodeState<'a> {
-    pub(crate) contexts: Vec<ArithmeticDecoderContext>,
-    pub(crate) budget: MemoryBudget,
+    pub(crate) contexts: &'a mut Vec<ArithmeticDecoderContext>,
+    pub(crate) budget: &'a mut MemoryBudget,
     pub(crate) cancel: Cancel<'a>,
-}
-
-impl<'a> DecodeState<'a> {
-    fn new(memory_limit: Option<usize>, cancel: Cancel<'a>) -> Self {
-        Self {
-            contexts: Vec::new(),
-            budget: MemoryBudget::new(memory_limit),
-            cancel,
-        }
-    }
 }
 
 #[cfg(feature = "image")]
@@ -304,7 +294,13 @@ impl Globals {
         let mut dictionaries = Dictionaries::default();
         let standard_tables = StandardHuffmanTables::default();
         let cancel = Cancel(settings.cancel.as_ref());
-        let mut state = DecodeState::new(settings.memory_limit, cancel);
+        let mut contexts = Vec::new();
+        let mut budget = MemoryBudget::new(settings.memory_limit);
+        let mut state = DecodeState {
+            contexts: &mut contexts,
+            budget: &mut budget,
+            cancel,
+        };
 
         for seg in segments {
             cancel.check()?;
@@ -630,14 +626,20 @@ fn decode_segments(
 ) -> Result<Bitmap> {
     let strict = settings.strict;
     let cancel = Cancel(settings.cancel.as_ref());
-    let mut state = DecodeState::new(settings.memory_limit, cancel);
+    let mut contexts = Vec::new();
+    let mut budget = MemoryBudget::new(settings.memory_limit);
+    let mut state = DecodeState {
+        contexts: &mut contexts,
+        budget: &mut budget,
+        cancel,
+    };
     let mut page_bitmap = Bitmap::new_with(
         size.width,
         size.height,
         0,
         0,
         size.default_pixel,
-        &mut state.budget,
+        state.budget,
     )?;
     state.budget.retain(page_bitmap.memory_size());
     let mut page_state = PageState::new(size.default_pixel);
@@ -710,7 +712,7 @@ fn decode_segment(
         SegmentType::IntermediateGenericRegion => {
             let header = generic::parse(&mut reader, false, strict)?;
             let region = generic::decode(&header, state)?;
-            page_state.store_region(seg.header.segment_number, region.bitmap, &mut state.budget);
+            page_state.store_region(seg.header.segment_number, region.bitmap, state.budget);
         }
         SegmentType::PatternDictionary
         | SegmentType::SymbolDictionary
@@ -767,7 +769,7 @@ fn decode_segment(
 
             let header = text::parse(&mut reader, symbols.len() as u32, strict)?;
             let region = text::decode(&header, &symbols, &referred_tables, standard_tables, state)?;
-            page_state.store_region(seg.header.segment_number, region.bitmap, &mut state.budget);
+            page_state.store_region(seg.header.segment_number, region.bitmap, state.budget);
         }
         SegmentType::ImmediateHalftoneRegion | SegmentType::ImmediateLosslessHalftoneRegion => {
             let pattern_dict = seg
@@ -807,7 +809,7 @@ fn decode_segment(
 
             let header = halftone::parse(&mut reader, strict)?;
             let region = halftone::decode(&header, pattern_dict, state)?;
-            page_state.store_region(seg.header.segment_number, region.bitmap, &mut state.budget);
+            page_state.store_region(seg.header.segment_number, region.bitmap, state.budget);
         }
         SegmentType::IntermediateGenericRefinementRegion => {
             let referred_segment =
@@ -826,7 +828,7 @@ fn decode_segment(
                     page_area = page_bitmap_area(
                         page_bitmap,
                         &header.region_info,
-                        &mut state.budget,
+                        state.budget,
                         state.cancel,
                     )?;
                     &page_area
@@ -834,7 +836,7 @@ fn decode_segment(
             };
             let region = generic_refinement::decode(&header, reference, state)?;
 
-            page_state.store_region(seg.header.segment_number, region.bitmap, &mut state.budget);
+            page_state.store_region(seg.header.segment_number, region.bitmap, state.budget);
         }
         SegmentType::ImmediateGenericRefinementRegion
         | SegmentType::ImmediateLosslessGenericRefinementRegion => {
@@ -855,7 +857,7 @@ fn decode_segment(
                         page_area = page_bitmap_area(
                             page_bitmap,
                             &header.region_info,
-                            &mut state.budget,
+                            state.budget,
                             state.cancel,
                         )?;
                         &page_area
@@ -923,7 +925,7 @@ fn decode_dictionary_segment(
                 &referred_tables,
                 standard_tables,
                 retained_contexts,
-                &mut state.budget,
+                state.budget,
                 state.cancel,
             )?;
             dictionaries.store_symbol_dictionary(seg.header.segment_number, dictionary);

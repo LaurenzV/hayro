@@ -28,7 +28,7 @@ pub(crate) fn decode_gray_scale_image(
     ctx: &mut DecodeState<'_>,
 ) -> Result<GrayScaleImage> {
     if params.use_mmr {
-        decode_mmr(data, params, &mut ctx.budget, ctx.cancel)
+        decode_mmr(data, params, ctx.budget, ctx.cancel)
     } else {
         decode_arithmetic(data, params, ctx)
     }

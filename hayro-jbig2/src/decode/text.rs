@@ -33,7 +33,7 @@ pub(crate) fn decode(
         header.region_info.x_location,
         header.region_info.y_location,
         header.flags.default_pixel,
-        &mut scratch.budget,
+        scratch.budget,
     )?;
 
     decode_into(
@@ -72,14 +72,14 @@ pub(crate) fn decode_into(
             header,
             referred_tables,
             standard_tables,
-            &mut scratch.contexts,
+            scratch.contexts,
         )?;
         decode_with(
             ctx,
             SymbolBitmaps::new(symbols, &[]),
             header,
             bitmap,
-            &mut scratch.budget,
+            scratch.budget,
             scratch.cancel,
         )?;
     } else {
@@ -89,13 +89,13 @@ pub(crate) fn decode_into(
         let symbol_code_length = 32 - num_symbols.saturating_sub(1).leading_zeros();
         let mut contexts = TextRegionContexts::new(symbol_code_length);
 
-        let ctx = DecodeContext::new_arithmetic(&mut decoder, &mut contexts, &mut scratch.contexts);
+        let ctx = DecodeContext::new_arithmetic(&mut decoder, &mut contexts, scratch.contexts);
         decode_with(
             ctx,
             SymbolBitmaps::new(symbols, &[]),
             header,
             bitmap,
-            &mut scratch.budget,
+            scratch.budget,
             scratch.cancel,
         )?;
     }
