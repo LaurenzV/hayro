@@ -1,7 +1,7 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use hayro_jbig2::{CancelHandle, Cancelled, DecodeError, DecodeSettings, File};
+use hayro_jbig2::{CancelHandle, Cancelled, DecodeError, DecodeOptions, DecodeSettings, File};
 
 use crate::read_stream;
 
@@ -32,4 +32,25 @@ fn data_u8() {
 
     assert_eq!(bitmap.data_u8(), Err(Cancelled));
     assert_eq!(bitmap.store_u8_into(&mut buf), Err(Cancelled));
+}
+
+#[test]
+fn progressive_stays_cancelled() {
+    let data = read_stream("page_striped");
+    let cancelled = Arc::new(AtomicBool::new(false));
+    let flag = cancelled.clone();
+    let settings =
+        DecodeSettings::new().with_cancel(CancelHandle::new(move || flag.load(Ordering::Relaxed)));
+    let file = File::new(&data, &settings).unwrap();
+    let mut decoder = file
+        .page(0)
+        .unwrap()
+        .decode_progressive(&DecodeOptions::new())
+        .unwrap();
+
+    assert_eq!(decoder.step(), Ok(true));
+    cancelled.store(true, Ordering::Relaxed);
+    assert_eq!(decoder.step(), Err(DecodeError::Cancelled));
+    cancelled.store(false, Ordering::Relaxed);
+    assert_eq!(decoder.step(), Err(DecodeError::Cancelled));
 }
