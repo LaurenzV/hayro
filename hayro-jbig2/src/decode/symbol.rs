@@ -10,8 +10,8 @@ use crate::decode::text::{
     TextRegionFlags, TextRegionHeader, TextRegionHuffmanFlags, decode_with,
 };
 use crate::decode::{
-    AdaptiveTemplatePixel, CombinationOperator, RefinementTemplate, RegionSegmentInfo, Template,
-    parse_refinement_at_pixels,
+    AdaptiveTemplatePixel, CombinationOperator, RefinementConfig, RefinementTemplate,
+    RegionSegmentInfo, Template, ceil_log2,
 };
 use crate::decode::{generic, generic_refinement};
 use crate::error::{
@@ -161,7 +161,7 @@ pub(crate) fn decode(
     let retained_contexts = if ctx.header.flags.bitmap_context_retained {
         Some(RetainedContexts {
             template: ctx.header.flags.template,
-            refinement_template: ctx.header.flags.refinement_template,
+            refinement_template: ctx.header.refinement.template,
             generic_region: ctx.a_ctx.generic_region_contexts,
             refinement_region: ctx.a_ctx.refinement_region_contexts,
         })
@@ -193,7 +193,7 @@ pub(crate) struct RetainedContexts {
 pub(crate) struct SymbolDictionaryHeader<'a> {
     pub(crate) flags: SymbolDictionaryFlags,
     pub(crate) adaptive_template_pixels: [AdaptiveTemplatePixel; 4],
-    pub(crate) refinement_at_pixels: Vec<AdaptiveTemplatePixel>,
+    pub(crate) refinement: RefinementConfig,
     pub(crate) num_exported_symbols: u32,
     pub(crate) num_new_symbols: u32,
     pub(crate) data: &'a [u8],
@@ -211,7 +211,6 @@ pub(crate) struct SymbolDictionaryFlags {
     pub(crate) bitmap_context_used: bool,
     pub(crate) bitmap_context_retained: bool,
     pub(crate) template: Template,
-    pub(crate) refinement_template: RefinementTemplate,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -280,7 +279,6 @@ pub(crate) fn parse<'a>(
         bitmap_context_used,
         bitmap_context_retained,
         template,
-        refinement_template,
     };
 
     let at_pixels = if !use_huffman {
@@ -289,11 +287,13 @@ pub(crate) fn parse<'a>(
         [AdaptiveTemplatePixel::default(); 4]
     };
 
-    let refinement_at_pixels = if use_refagg && refinement_template == RefinementTemplate::Template0
-    {
-        parse_refinement_at_pixels(reader)?
+    let refinement = if use_refagg {
+        RefinementConfig::parse(reader, refinement_template)?
     } else {
-        Vec::new()
+        RefinementConfig {
+            template: refinement_template,
+            at_pixels: [AdaptiveTemplatePixel::default(); 2],
+        }
     };
     let num_exported_symbols = reader.read_u32().ok_or(ParseError::UnexpectedEof)?;
     let num_new_symbols = reader.read_u32().ok_or(ParseError::UnexpectedEof)?;
@@ -307,7 +307,7 @@ pub(crate) fn parse<'a>(
     Ok(SymbolDictionaryHeader {
         flags,
         adaptive_template_pixels: at_pixels,
-        refinement_at_pixels,
+        refinement,
         num_exported_symbols,
         num_new_symbols,
         data,
@@ -344,7 +344,7 @@ fn decode_refinement_bitmap(
     symbol_width: u32,
 ) -> Result<Bitmap> {
     let use_huffman = ctx.header.flags.use_huffman;
-    let mut symbol_code_length = 32 - (ctx.total_symbols() - 1).leading_zeros();
+    let mut symbol_code_length = ceil_log2(ctx.total_symbols());
 
     let (symbol_id, refinement_x_offset, refinement_y_offset) = if use_huffman {
         symbol_code_length = symbol_code_length.max(1);
@@ -410,8 +410,7 @@ fn decode_refinement_bitmap(
             reference_region,
             refinement_x_offset,
             refinement_y_offset,
-            ctx.header.flags.refinement_template,
-            &ctx.header.refinement_at_pixels,
+            &ctx.header.refinement,
             false,
             ctx.cancel,
         )?;
@@ -423,8 +422,7 @@ fn decode_refinement_bitmap(
             reference_region,
             refinement_x_offset,
             refinement_y_offset,
-            ctx.header.flags.refinement_template,
-            &ctx.header.refinement_at_pixels,
+            &ctx.header.refinement,
             false,
             ctx.cancel,
         )?;
@@ -440,7 +438,7 @@ fn decode_aggregation_bitmap(
 ) -> Result<Bitmap> {
     let use_huffman = ctx.header.flags.use_huffman;
 
-    let symbol_code_length = 32 - (ctx.total_symbols() - 1).leading_zeros();
+    let symbol_code_length = ceil_log2(ctx.total_symbols());
 
     let symbol_id_table =
         use_huffman.then(|| SymbolIdCodes::Uniform(symbol_code_length.max(1) as u8));
@@ -477,10 +475,10 @@ fn decode_aggregation_bitmap(
             combination_operator: CombinationOperator::Or,
             default_pixel: false,
             delta_s_offset: 0,
-            refinement_template: ctx.header.flags.refinement_template,
+            refinement_template: ctx.header.refinement.template,
         },
         huffman_flags,
-        refinement_at_pixels: ctx.header.refinement_at_pixels.clone(),
+        refinement: Some(ctx.header.refinement),
         num_instances: aggregation_instance_count,
         symbol_id_table,
         data: &[], // Data comes from parent decoder context, not the header.
@@ -725,7 +723,7 @@ impl<'a> ArithmeticContext<'a> {
                 let ctx = input_contexts.ok_or(SymbolError::Invalid)?;
 
                 if ctx.template != header.flags.template
-                    || ctx.refinement_template != header.flags.refinement_template
+                    || ctx.refinement_template != header.refinement.template
                 {
                     bail!(SymbolError::Invalid);
                 }
@@ -734,7 +732,7 @@ impl<'a> ArithmeticContext<'a> {
             } else {
                 let template = header.flags.template;
                 let num_contexts = 1 << template.context_bits();
-                let refinement_template = header.flags.refinement_template;
+                let refinement_template = header.refinement.template;
                 let num_refinement_contexts = 1 << refinement_template.context_bits();
                 (
                     vec![ArithmeticDecoderContext::default(); num_contexts],

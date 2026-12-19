@@ -1,7 +1,5 @@
-use alloc::vec::Vec;
-
 use super::{
-    AdaptiveTemplatePixel, RefinementTemplate, RegionSegmentInfo, parse_refinement_at_pixels,
+    AdaptiveTemplatePixel, RefinementConfig, RefinementTemplate, RegionSegmentInfo,
     parse_region_segment_info,
 };
 use crate::DecodeState;
@@ -42,7 +40,7 @@ pub(crate) fn decode(
         .ok_or(OverflowError::ReferenceOffset)?;
 
     let mut decoder = ArithmeticDecoder::new(data);
-    let num_context_bits = header.template.context_bits();
+    let num_context_bits = header.refinement.template.context_bits();
     ctx.contexts.clear();
     ctx.contexts
         .resize(1 << num_context_bits, ArithmeticDecoderContext::default());
@@ -54,8 +52,7 @@ pub(crate) fn decode(
         reference,
         reference_dx,
         reference_dy,
-        header.template,
-        &header.adaptive_template_pixels,
+        &header.refinement,
         header.tpgron,
         ctx.cancel,
     )?;
@@ -66,9 +63,8 @@ pub(crate) fn decode(
 #[derive(Debug, Clone)]
 pub(crate) struct GenericRefinementRegionHeader<'a> {
     pub(crate) region_info: RegionSegmentInfo,
-    pub(crate) template: RefinementTemplate,
+    pub(crate) refinement: RefinementConfig,
     pub(crate) tpgron: bool,
-    pub(crate) adaptive_template_pixels: Vec<AdaptiveTemplatePixel>,
     pub(crate) data: &'a [u8],
 }
 
@@ -83,20 +79,14 @@ pub(crate) fn parse<'a>(
         bail!(FormatError::ReservedBits);
     }
 
-    let template = RefinementTemplate::from_byte(flags);
     let tpgron = flags & 0x02 != 0;
-    let adaptive_template_pixels = if template == RefinementTemplate::Template0 {
-        parse_refinement_at_pixels(reader)?
-    } else {
-        Vec::new()
-    };
+    let refinement = RefinementConfig::parse(reader, RefinementTemplate::from_byte(flags))?;
     let data = reader.tail().ok_or(ParseError::UnexpectedEof)?;
 
     Ok(GenericRefinementRegionHeader {
         region_info,
-        template,
+        refinement,
         tpgron,
-        adaptive_template_pixels,
         data,
     })
 }
@@ -108,11 +98,11 @@ pub(crate) fn decode_bitmap(
     reference: &Bitmap,
     reference_dx: i32,
     reference_dy: i32,
-    gr_template: RefinementTemplate,
-    adaptive_template_pixels: &[AdaptiveTemplatePixel],
+    config: &RefinementConfig,
     tpgron: bool,
     cancel: Cancel<'_>,
 ) -> Result<()> {
+    let gr_template = config.template;
     macro_rules! refinement_decode_loop {
         ($gatherer:expr, $tpgron:expr, $sltp_context:expr, $gather:expr) => {{
             let gatherer: &mut RefinementContextGatherer<'_> = $gatherer;
@@ -178,12 +168,7 @@ pub(crate) fn decode_bitmap(
         }};
     }
 
-    let mut gatherer = RefinementContextGatherer::new(
-        gr_template,
-        adaptive_template_pixels,
-        reference_dx,
-        reference_dy,
-    );
+    let mut gatherer = RefinementContextGatherer::new(config, reference_dx, reference_dy);
 
     let sltp_context: u16 = match gr_template {
         RefinementTemplate::Template0 => 0b0000000010000,
@@ -220,7 +205,7 @@ const SHIFT_MASK_T1: u16 = 0b11_0001_1010;
 
 struct RefinementContextGatherer<'a> {
     template: RefinementTemplate,
-    at_pixels: &'a [AdaptiveTemplatePixel],
+    at_pixels: &'a [AdaptiveTemplatePixel; 2],
     use_default_at: bool,
     reference_dx: i32,
     reference_dy: i32,
@@ -236,20 +221,17 @@ struct RefinementContextGatherer<'a> {
 }
 
 impl<'a> RefinementContextGatherer<'a> {
-    fn new(
-        template: RefinementTemplate,
-        at_pixels: &'a [AdaptiveTemplatePixel],
-        reference_dx: i32,
-        reference_dy: i32,
-    ) -> Self {
+    fn new(config: &'a RefinementConfig, reference_dx: i32, reference_dy: i32) -> Self {
         // Larger offsets put all reference pixels outside the bitmap; clamping keeps coordinates in `i32`.
         const MAX_OFFSET: i32 = 4 * MAX_DIMENSION as i32;
+        const NOMINAL_AT_PIXELS: [AdaptiveTemplatePixel; 2] =
+            [AdaptiveTemplatePixel { x: -1, y: -1 }; 2];
 
-        let use_default_at =
-            template == RefinementTemplate::Template0 && has_default_at_pixels(at_pixels);
+        let use_default_at = config.template == RefinementTemplate::Template0
+            && config.at_pixels == NOMINAL_AT_PIXELS;
         Self {
-            template,
-            at_pixels,
+            template: config.template,
+            at_pixels: &config.at_pixels,
             use_default_at,
             reference_dx: reference_dx.clamp(-MAX_OFFSET, MAX_OFFSET),
             reference_dy: reference_dy.clamp(-MAX_OFFSET, MAX_OFFSET),
@@ -463,12 +445,4 @@ impl<'a> RefinementContextGatherer<'a> {
         self.ctx = ((self.ctx << 1) & SHIFT_MASK_T1) | new_pixels;
         self.ctx
     }
-}
-
-fn has_default_at_pixels(at_pixels: &[AdaptiveTemplatePixel]) -> bool {
-    at_pixels.len() >= 2
-        && at_pixels[0].x == -1
-        && at_pixels[0].y == -1
-        && at_pixels[1].x == -1
-        && at_pixels[1].y == -1
 }

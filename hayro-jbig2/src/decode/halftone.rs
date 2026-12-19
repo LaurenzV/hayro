@@ -2,7 +2,9 @@ use alloc::vec;
 use alloc::vec::Vec;
 
 use super::pattern::PatternDictionary;
-use super::{CombinationOperator, RegionSegmentInfo, Template, parse_region_segment_info};
+use super::{
+    CombinationOperator, RegionSegmentInfo, Template, ceil_log2, parse_region_segment_info,
+};
 use crate::DecodeState;
 use crate::bitmap::{Bitmap, MAX_DIMENSION, WORD_BITS};
 use crate::cancel::{Cancel, WORD_WORK, WorkCounter};
@@ -29,10 +31,7 @@ pub(crate) fn decode(
         None
     };
 
-    let bits_per_pixel = (pattern_dict.patterns.len() as u32)
-        .saturating_sub(1)
-        .checked_ilog2()
-        .map_or(0, |n| n + 1);
+    let bits_per_pixel = ceil_log2(pattern_dict.patterns.len() as u32);
 
     let gs_params = GrayScaleParams {
         use_mmr: header.flags.mmr,

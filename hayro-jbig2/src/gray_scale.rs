@@ -4,8 +4,8 @@ use crate::DecodeState;
 use crate::arithmetic_decoder::{ArithmeticDecoder, ArithmeticDecoderContext};
 use crate::bitmap::{Bitmap, MAX_DIMENSION};
 use crate::cancel::{Cancel, row_mask};
+use crate::decode::Template;
 use crate::decode::generic::{ContextGatherer, decode_bitmap_mmr};
-use crate::decode::{AdaptiveTemplatePixel, Template};
 use crate::error::{OverflowError, ParseError, Result, bail};
 use crate::memory::MemoryBudget;
 use crate::simd::{self, Level, Simd, u32x8};
@@ -95,26 +95,7 @@ fn decode_arithmetic(
     let skip_stride = width.div_ceil(32);
     let template = params.template;
 
-    let at_pixels: [AdaptiveTemplatePixel; 4] = match template {
-        Template::Template0 => [
-            AdaptiveTemplatePixel { x: 3, y: -1 },
-            AdaptiveTemplatePixel { x: -3, y: -1 },
-            AdaptiveTemplatePixel { x: 2, y: -2 },
-            AdaptiveTemplatePixel { x: -2, y: -2 },
-        ],
-        Template::Template1 => [
-            AdaptiveTemplatePixel { x: 3, y: -1 },
-            AdaptiveTemplatePixel::default(),
-            AdaptiveTemplatePixel::default(),
-            AdaptiveTemplatePixel::default(),
-        ],
-        Template::Template2 | Template::Template3 => [
-            AdaptiveTemplatePixel { x: 2, y: -1 },
-            AdaptiveTemplatePixel::default(),
-            AdaptiveTemplatePixel::default(),
-            AdaptiveTemplatePixel::default(),
-        ],
-    };
+    let at_pixels = template.nominal_at_pixels();
 
     let mut decoder = ArithmeticDecoder::new(data);
     let cancel = ctx.cancel;
