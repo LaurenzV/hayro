@@ -57,11 +57,3 @@ jobs:
         with:
           path: tests/downloads
           key: test-downloads-${{ hashFiles('tests/manifest_*.json') }}
-
-  tests-passed:
-    name: Run tests
-    needs: test
-    if: always()
-    runs-on: ubuntu-latest
-    steps:
-      - run: test "${{ needs.test.result }}" = success
