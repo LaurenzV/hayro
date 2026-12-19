@@ -144,24 +144,15 @@ fn concurrent_object_stream_resolution() {
 
     for _ in 0..32 {
         let pdf = Pdf::new(data.to_vec()).unwrap();
-        let barrier = Barrier::new(8);
 
-        std::thread::scope(|scope| {
-            for thread in 0..8 {
-                let pdf = &pdf;
-                let barrier = &barrier;
-                scope.spawn(move || {
-                    barrier.wait();
-
-                    for offset in 0..24 {
-                        let number = 6 + (thread * 12 + offset) % 24;
-                        let value = pdf
-                            .xref()
-                            .get::<Dict<'_>>(ObjectIdentifier::new(number, 0))
-                            .and_then(|dict| dict.get::<u32>(b"V"));
-                        assert_eq!(value, Some(100 + number));
-                    }
-                });
+        run_concurrently(|thread| {
+            for offset in 0..24 {
+                let number = 6 + (thread * 12 + offset) % 24;
+                let value = pdf
+                    .xref()
+                    .get::<Dict<'_>>(ObjectIdentifier::new(number, 0))
+                    .and_then(|dict| dict.get::<u32>(b"V"));
+                assert_eq!(value, Some(100 + number));
             }
         });
     }
@@ -172,23 +163,14 @@ fn concurrent_xref_repair_does_not_panic() {
 
     for _ in 0..32 {
         let pdf = Pdf::new(data.to_vec()).unwrap();
-        let barrier = Barrier::new(8);
 
-        std::thread::scope(|scope| {
-            for thread in 0..8 {
-                let pdf = &pdf;
-                let barrier = &barrier;
-                scope.spawn(move || {
-                    barrier.wait();
-
-                    if thread % 2 == 0 {
-                        let _ = pdf
-                            .xref()
-                            .get::<Dict<'_>>(ObjectIdentifier::new(3 + thread, 0));
-                    } else {
-                        assert!(pdf.xref().get::<Dict<'_>>(pdf.xref().root_id()).is_some());
-                    }
-                });
+        run_concurrently(|thread| {
+            if thread % 2 == 0 {
+                let _ = pdf
+                    .xref()
+                    .get::<Dict<'_>>(ObjectIdentifier::new(3 + thread, 0));
+            } else {
+                assert!(pdf.xref().get::<Dict<'_>>(pdf.xref().root_id()).is_some());
             }
         });
 
@@ -205,27 +187,40 @@ fn concurrent_xref_repair_retries_original_entries() {
 
     for _ in 0..32 {
         let pdf = Pdf::new(data.to_vec()).unwrap();
-        let barrier = Barrier::new(8);
 
-        std::thread::scope(|scope| {
-            for thread in 0..8 {
-                let pdf = &pdf;
-                let barrier = &barrier;
-                scope.spawn(move || {
-                    barrier.wait();
-
-                    for offset in 0..8 {
-                        let number = 3 + (thread + offset) % 8;
-                        let value = pdf
-                            .xref()
-                            .get::<Dict<'_>>(ObjectIdentifier::new(number, 0))
-                            .and_then(|dict| dict.get::<u32>(b"V"));
-                        assert_eq!(value, Some(100 + number));
-                    }
-                });
+        run_concurrently(|thread| {
+            for offset in 0..8 {
+                let number = 3 + (thread + offset) % 8;
+                let value = pdf
+                    .xref()
+                    .get::<Dict<'_>>(ObjectIdentifier::new(number, 0))
+                    .and_then(|dict| dict.get::<u32>(b"V"));
+                assert_eq!(value, Some(100 + number));
             }
         });
     }
+}
+
+fn run_concurrently(f: impl Fn(u32) + Sync) {
+    let barrier = Barrier::new(8);
+
+    std::thread::scope(|scope| {
+        let handles: Vec<_> = (0..8)
+            .map(|thread| {
+                let (f, barrier) = (&f, &barrier);
+                scope.spawn(move || {
+                    barrier.wait();
+                    f(thread);
+                })
+            })
+            .collect();
+
+        for handle in handles {
+            if let Err(payload) = handle.join() {
+                std::panic::resume_unwind(payload);
+            }
+        }
+    });
 }
 
 fn jbig2_globals_chain() {
