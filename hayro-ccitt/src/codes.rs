@@ -52,11 +52,11 @@ impl BitReader<'_> {
         Ok(mode)
     }
 
-    pub(crate) fn read_eol_if_available(&mut self) -> usize {
-        self.read_eols(usize::MAX)
+    pub(crate) fn skip_eols(&mut self) -> usize {
+        self.skip_eols_max(usize::MAX)
     }
 
-    pub(crate) fn read_eols(&mut self, max: usize) -> usize {
+    pub(crate) fn skip_eols_max(&mut self, max: usize) -> usize {
         let mut count = 0;
 
         while count < max

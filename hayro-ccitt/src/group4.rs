@@ -12,9 +12,9 @@ pub(crate) fn decode(
 
         // PDF allows EOLs; read at most an EOFB's two, as data after it can look like an EOL.
         let eol_count = if ctx.settings.end_of_block {
-            reader.read_eols(2)
+            reader.skip_eols_max(2)
         } else {
-            reader.read_eol_if_available()
+            reader.skip_eols()
         };
 
         if ctx.settings.end_of_block && eol_count >= 2 {

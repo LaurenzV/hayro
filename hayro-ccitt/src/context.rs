@@ -124,7 +124,7 @@ impl<'a> DecoderContext<'a> {
     }
 
     #[inline(always)]
-    fn at_eol(&self) -> bool {
+    fn line_complete(&self) -> bool {
         self.pixels_decoded == self.line_width
     }
 
@@ -147,7 +147,7 @@ pub(crate) fn decode_1d_line(
     ctx: &mut DecoderContext<'_>,
     reader: &mut BitReader<'_>,
 ) -> Result<()> {
-    while !ctx.at_eol() {
+    while !ctx.line_complete() {
         let run_length = reader.decode_run(ctx.color)?;
         ctx.push_pixels(run_length)?;
         ctx.color = ctx.color.opposite();
@@ -161,7 +161,7 @@ pub(crate) fn decode_2d_line(
     ctx: &mut DecoderContext<'_>,
     reader: &mut BitReader<'_>,
 ) -> Result<()> {
-    while !ctx.at_eol() {
+    while !ctx.line_complete() {
         let mode = reader.decode_mode()?;
 
         match mode {
