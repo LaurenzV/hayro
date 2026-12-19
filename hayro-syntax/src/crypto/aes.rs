@@ -164,22 +164,187 @@ const INV_MIX_1: [u32; 256] = build_inv_mix_table(1);
 const INV_MIX_2: [u32; 256] = build_inv_mix_table(2);
 const INV_MIX_3: [u32; 256] = build_inv_mix_table(3);
 
-const fn build_inv_mix_table(table: usize) -> [u32; 256] {
-    let mut result = [0_u32; 256];
-    let mut i = 0;
+#[derive(Clone)]
+pub(crate) struct AESCipher<const KEY_SIZE: usize, const ROUNDS: usize> {
+    round_keys: [[u8; 16]; ROUNDS],
+}
 
-    while i < 256 {
-        result[i] = match table {
-            0 => u32::from_le_bytes([MUL14[i], MUL9[i], MUL13[i], MUL11[i]]),
-            1 => u32::from_le_bytes([MUL11[i], MUL14[i], MUL9[i], MUL13[i]]),
-            2 => u32::from_le_bytes([MUL13[i], MUL11[i], MUL14[i], MUL9[i]]),
-            _ => u32::from_le_bytes([MUL9[i], MUL13[i], MUL11[i], MUL14[i]]),
-        };
-        i += 1;
+impl<const KEY_SIZE: usize, const ROUNDS: usize> AESCipher<KEY_SIZE, ROUNDS> {
+    pub(crate) fn new(key: &[u8]) -> Option<Self> {
+        if key.len() != KEY_SIZE {
+            return None;
+        }
+
+        let mut round_keys = [[0_u8; 16]; ROUNDS];
+
+        match KEY_SIZE {
+            16 => Self::expand_key_128(&mut round_keys, key),
+            32 => Self::expand_key_256(&mut round_keys, key),
+            _ => return None,
+        }
+
+        Some(Self { round_keys })
     }
 
-    result
+    pub(crate) fn encrypt_cbc(&self, data: &[u8], iv: &[u8; 16]) -> Vec<u8> {
+        let mut result = Vec::new();
+        let mut current_iv = *iv;
+
+        let mut padded_data = data.to_vec();
+        let pad_len = 16 - (data.len() % 16);
+        padded_data.extend(vec![pad_len as u8; pad_len]);
+
+        for chunk in padded_data.chunks(16) {
+            let mut block = [0_u8; 16];
+            block.copy_from_slice(chunk);
+
+            for i in 0..16 {
+                block[i] ^= current_iv[i];
+            }
+
+            let encrypted = self.encrypt_block(&block);
+            result.extend_from_slice(&encrypted);
+            current_iv = encrypted;
+        }
+
+        result
+    }
+
+    pub(crate) fn decrypt_cbc(&self, data: &[u8], iv: &[u8; 16], unpad: bool) -> Vec<u8> {
+        let mut result = Vec::new();
+        let mut prev_block = *iv;
+
+        for chunk in data.as_chunks::<16>().0 {
+            let mut block = [0_u8; 16];
+            block.copy_from_slice(chunk);
+
+            let decrypted = self.decrypt_block(&block);
+
+            let mut plain_block = [0_u8; 16];
+            for i in 0..16 {
+                plain_block[i] = decrypted[i] ^ prev_block[i];
+            }
+
+            result.extend_from_slice(&plain_block);
+            prev_block = block;
+        }
+
+        if unpad
+            && let Some(&pad_len) = result.last()
+            && pad_len > 0
+            && pad_len <= 16
+            && result.len() >= pad_len as usize
+        {
+            let start = result.len() - pad_len as usize;
+            if result[start..].iter().all(|&b| b == pad_len) {
+                result.truncate(start);
+            }
+        }
+
+        result
+    }
+
+    fn expand_key_128(round_keys: &mut [[u8; 16]; ROUNDS], key: &[u8]) {
+        round_keys[0].copy_from_slice(&key[..16]);
+
+        for i in 1..ROUNDS {
+            let mut temp = [0_u8; 4];
+            temp.copy_from_slice(&round_keys[i - 1][12..16]);
+
+            temp.rotate_left(1);
+            for b in &mut temp {
+                *b = S_BOX[*b as usize];
+            }
+
+            temp[0] ^= RCON[i - 1];
+
+            for j in 0..4 {
+                for k in 0..4 {
+                    round_keys[i][j * 4 + k] = round_keys[i - 1][j * 4 + k] ^ temp[k];
+                }
+                if j < 3 {
+                    temp.copy_from_slice(&round_keys[i][j * 4..(j + 1) * 4]);
+                }
+            }
+        }
+    }
+
+    fn expand_key_256(round_keys: &mut [[u8; 16]; ROUNDS], key: &[u8]) {
+        round_keys[0].copy_from_slice(&key[0..16]);
+        round_keys[1].copy_from_slice(&key[16..32]);
+
+        for i in 2..ROUNDS {
+            let mut temp = [0_u8; 4];
+
+            if i % 2 == 0 {
+                temp.copy_from_slice(&round_keys[i - 1][12..16]);
+                temp.rotate_left(1);
+                for b in &mut temp {
+                    *b = S_BOX[*b as usize];
+                }
+                temp[0] ^= RCON[(i / 2) - 1];
+            } else {
+                temp.copy_from_slice(&round_keys[i - 1][12..16]);
+                for b in &mut temp {
+                    *b = S_BOX[*b as usize];
+                }
+            }
+
+            for j in 0..4 {
+                for k in 0..4 {
+                    round_keys[i][j * 4 + k] = round_keys[i - 2][j * 4 + k] ^ temp[k];
+                }
+                if j < 3 {
+                    temp.copy_from_slice(&round_keys[i][j * 4..(j + 1) * 4]);
+                }
+            }
+        }
+    }
+
+    fn encrypt_block(&self, input: &[u8; 16]) -> [u8; 16] {
+        let mut state = *input;
+
+        AESCore::add_round_key(&mut state, &self.round_keys[0]);
+
+        let main_rounds = ROUNDS - 1;
+        for round_key in &self.round_keys[1..main_rounds] {
+            AESCore::sub_bytes(&mut state);
+            AESCore::shift_rows(&mut state);
+            AESCore::mix_columns(&mut state);
+            AESCore::add_round_key(&mut state, round_key);
+        }
+
+        AESCore::sub_bytes(&mut state);
+        AESCore::shift_rows(&mut state);
+        AESCore::add_round_key(&mut state, &self.round_keys[main_rounds]);
+
+        state
+    }
+
+    fn decrypt_block(&self, input: &[u8; 16]) -> [u8; 16] {
+        let mut state = *input;
+
+        let main_rounds = ROUNDS - 1;
+
+        AESCore::add_round_key(&mut state, &self.round_keys[main_rounds]);
+        AESCore::inv_shift_rows(&mut state);
+        AESCore::inv_sub_bytes(&mut state);
+
+        for round in (1..main_rounds).rev() {
+            AESCore::add_round_key(&mut state, &self.round_keys[round]);
+            AESCore::inv_mix_columns(&mut state);
+            AESCore::inv_shift_rows(&mut state);
+            AESCore::inv_sub_bytes(&mut state);
+        }
+
+        AESCore::add_round_key(&mut state, &self.round_keys[0]);
+
+        state
+    }
 }
+
+pub(crate) type AES128Cipher = AESCipher<16, 11>;
+pub(crate) type AES256Cipher = AESCipher<32, 15>;
 
 struct AESCore;
 
@@ -281,186 +446,21 @@ impl AESCore {
     }
 }
 
-#[derive(Clone)]
-pub(crate) struct AESCipher<const KEY_SIZE: usize, const ROUNDS: usize> {
-    round_keys: [[u8; 16]; ROUNDS],
-}
+const fn build_inv_mix_table(table: usize) -> [u32; 256] {
+    let mut result = [0_u32; 256];
+    let mut i = 0;
 
-pub(crate) type AES128Cipher = AESCipher<16, 11>;
-pub(crate) type AES256Cipher = AESCipher<32, 15>;
-
-impl<const KEY_SIZE: usize, const ROUNDS: usize> AESCipher<KEY_SIZE, ROUNDS> {
-    pub(crate) fn new(key: &[u8]) -> Option<Self> {
-        if key.len() != KEY_SIZE {
-            return None;
-        }
-
-        let mut round_keys = [[0_u8; 16]; ROUNDS];
-
-        match KEY_SIZE {
-            16 => Self::expand_key_128(&mut round_keys, key),
-            32 => Self::expand_key_256(&mut round_keys, key),
-            _ => return None,
-        }
-
-        Some(Self { round_keys })
+    while i < 256 {
+        result[i] = match table {
+            0 => u32::from_le_bytes([MUL14[i], MUL9[i], MUL13[i], MUL11[i]]),
+            1 => u32::from_le_bytes([MUL11[i], MUL14[i], MUL9[i], MUL13[i]]),
+            2 => u32::from_le_bytes([MUL13[i], MUL11[i], MUL14[i], MUL9[i]]),
+            _ => u32::from_le_bytes([MUL9[i], MUL13[i], MUL11[i], MUL14[i]]),
+        };
+        i += 1;
     }
 
-    fn expand_key_128(round_keys: &mut [[u8; 16]; ROUNDS], key: &[u8]) {
-        round_keys[0].copy_from_slice(&key[..16]);
-
-        for i in 1..ROUNDS {
-            let mut temp = [0_u8; 4];
-            temp.copy_from_slice(&round_keys[i - 1][12..16]);
-
-            temp.rotate_left(1);
-            for b in &mut temp {
-                *b = S_BOX[*b as usize];
-            }
-
-            temp[0] ^= RCON[i - 1];
-
-            for j in 0..4 {
-                for k in 0..4 {
-                    round_keys[i][j * 4 + k] = round_keys[i - 1][j * 4 + k] ^ temp[k];
-                }
-                if j < 3 {
-                    temp.copy_from_slice(&round_keys[i][j * 4..(j + 1) * 4]);
-                }
-            }
-        }
-    }
-
-    fn expand_key_256(round_keys: &mut [[u8; 16]; ROUNDS], key: &[u8]) {
-        round_keys[0].copy_from_slice(&key[0..16]);
-        round_keys[1].copy_from_slice(&key[16..32]);
-
-        for i in 2..ROUNDS {
-            let mut temp = [0_u8; 4];
-
-            if i % 2 == 0 {
-                temp.copy_from_slice(&round_keys[i - 1][12..16]);
-                temp.rotate_left(1);
-                for b in &mut temp {
-                    *b = S_BOX[*b as usize];
-                }
-                temp[0] ^= RCON[(i / 2) - 1];
-            } else {
-                temp.copy_from_slice(&round_keys[i - 1][12..16]);
-                for b in &mut temp {
-                    *b = S_BOX[*b as usize];
-                }
-            }
-
-            for j in 0..4 {
-                for k in 0..4 {
-                    round_keys[i][j * 4 + k] = round_keys[i - 2][j * 4 + k] ^ temp[k];
-                }
-                if j < 3 {
-                    temp.copy_from_slice(&round_keys[i][j * 4..(j + 1) * 4]);
-                }
-            }
-        }
-    }
-
-    pub(crate) fn encrypt_block(&self, input: &[u8; 16]) -> [u8; 16] {
-        let mut state = *input;
-
-        AESCore::add_round_key(&mut state, &self.round_keys[0]);
-
-        let main_rounds = ROUNDS - 1;
-        for round_key in &self.round_keys[1..main_rounds] {
-            AESCore::sub_bytes(&mut state);
-            AESCore::shift_rows(&mut state);
-            AESCore::mix_columns(&mut state);
-            AESCore::add_round_key(&mut state, round_key);
-        }
-
-        AESCore::sub_bytes(&mut state);
-        AESCore::shift_rows(&mut state);
-        AESCore::add_round_key(&mut state, &self.round_keys[main_rounds]);
-
-        state
-    }
-
-    pub(crate) fn decrypt_block(&self, input: &[u8; 16]) -> [u8; 16] {
-        let mut state = *input;
-
-        let main_rounds = ROUNDS - 1;
-
-        AESCore::add_round_key(&mut state, &self.round_keys[main_rounds]);
-        AESCore::inv_shift_rows(&mut state);
-        AESCore::inv_sub_bytes(&mut state);
-
-        for round in (1..main_rounds).rev() {
-            AESCore::add_round_key(&mut state, &self.round_keys[round]);
-            AESCore::inv_mix_columns(&mut state);
-            AESCore::inv_shift_rows(&mut state);
-            AESCore::inv_sub_bytes(&mut state);
-        }
-
-        AESCore::add_round_key(&mut state, &self.round_keys[0]);
-
-        state
-    }
-
-    pub(crate) fn encrypt_cbc(&self, data: &[u8], iv: &[u8; 16]) -> Vec<u8> {
-        let mut result = Vec::new();
-        let mut current_iv = *iv;
-
-        let mut padded_data = data.to_vec();
-        let pad_len = 16 - (data.len() % 16);
-        padded_data.extend(vec![pad_len as u8; pad_len]);
-
-        for chunk in padded_data.chunks(16) {
-            let mut block = [0_u8; 16];
-            block.copy_from_slice(chunk);
-
-            for i in 0..16 {
-                block[i] ^= current_iv[i];
-            }
-
-            let encrypted = self.encrypt_block(&block);
-            result.extend_from_slice(&encrypted);
-            current_iv = encrypted;
-        }
-
-        result
-    }
-
-    pub(crate) fn decrypt_cbc(&self, data: &[u8], iv: &[u8; 16], unpad: bool) -> Vec<u8> {
-        let mut result = Vec::new();
-        let mut prev_block = *iv;
-
-        for chunk in data.as_chunks::<16>().0 {
-            let mut block = [0_u8; 16];
-            block.copy_from_slice(chunk);
-
-            let decrypted = self.decrypt_block(&block);
-
-            let mut plain_block = [0_u8; 16];
-            for i in 0..16 {
-                plain_block[i] = decrypted[i] ^ prev_block[i];
-            }
-
-            result.extend_from_slice(&plain_block);
-            prev_block = block;
-        }
-
-        if unpad
-            && let Some(&pad_len) = result.last()
-            && pad_len > 0
-            && pad_len <= 16
-            && result.len() >= pad_len as usize
-        {
-            let start = result.len() - pad_len as usize;
-            if result[start..].iter().all(|&b| b == pad_len) {
-                result.truncate(start);
-            }
-        }
-
-        result
-    }
+    result
 }
 
 #[cfg(test)]
