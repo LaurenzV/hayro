@@ -153,6 +153,42 @@ impl HuffmanTable {
     }
 }
 
+pub(crate) struct TableSelection<'a> {
+    flags: u16,
+    custom_tables: core::slice::Iter<'a, &'a HuffmanTable>,
+}
+
+impl<'a> TableSelection<'a> {
+    pub(crate) fn new(flags: u16, custom_tables: &'a [&'a HuffmanTable]) -> Self {
+        Self {
+            flags,
+            custom_tables: custom_tables.iter(),
+        }
+    }
+
+    pub(crate) fn select(
+        &mut self,
+        shift: u32,
+        bits: u32,
+        standard_tables: &[&'static HuffmanTable],
+    ) -> Result<&'a HuffmanTable> {
+        // The all-ones value of a field selects the next user-supplied table.
+        let custom = (1 << bits) - 1;
+        let value = (self.flags >> shift) & custom;
+
+        if value == custom {
+            Ok(*self
+                .custom_tables
+                .next()
+                .ok_or(HuffmanError::MissingTables)?)
+        } else {
+            Ok(*standard_tables
+                .get(usize::from(value))
+                .ok_or(HuffmanError::InvalidSelection)?)
+        }
+    }
+}
+
 pub(crate) struct TableLine {
     pub(crate) range_low: i64,
     pub(crate) prefix_length: u8,
