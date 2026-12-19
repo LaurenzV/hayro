@@ -1,7 +1,7 @@
 use crate::GlyphId;
 use crate::outline::OutlineSource;
 use crate::program::FontProgram;
-use crate::simple::SimpleEncoding;
+use crate::simple::{SimpleEncoding, non_nul_to_unicode};
 use crate::standard_font::{StandardFont, StandardKind, select_standard_font};
 use crate::true_type::{Width, read_widths};
 use crate::{FontLoader, ProgramLoader};
@@ -77,20 +77,13 @@ impl Type1Font {
     }
 
     pub(crate) fn char_code_to_unicode(&self, char_code: u32) -> Option<BfString> {
-        if let Some(to_unicode) = &self.to_unicode
-            && let Some(c) = to_unicode.lookup_bf_string(char_code)
-        {
-            // Some PDFs wrongly map codes to U+0000 in `ToUnicode`.
-            if c != BfString::Char('\0') {
-                return Some(c);
+        non_nul_to_unicode(self.to_unicode.as_ref(), char_code).or_else(|| {
+            let code = char_code as u8;
+            match &self.kind {
+                Kind::Standard(s) => s.char_code_to_unicode(code),
+                Kind::Embedded(e) => e.char_code_to_unicode(code),
             }
-        }
-
-        let code = char_code as u8;
-        match &self.kind {
-            Kind::Standard(s) => s.char_code_to_unicode(code),
-            Kind::Embedded(e) => e.char_code_to_unicode(code),
-        }
+        })
     }
 }
 

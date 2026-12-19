@@ -1,7 +1,15 @@
 use crate::generated::{mac_expert, mac_os_roman, mac_roman, standard, win_ansi};
+use hayro_cmap::{BfString, CMap};
 use hayro_syntax::object::dict::keys::*;
 use hayro_syntax::object::{Array, Dict, Name, Object};
 use rustc_hash::FxHashMap;
+
+pub(crate) fn non_nul_to_unicode(to_unicode: Option<&CMap>, code: u32) -> Option<BfString> {
+    to_unicode?
+        .lookup_bf_string(code)
+        // Some PDFs wrongly map codes to U+0000 in `ToUnicode`.
+        .filter(|c| *c != BfString::Char('\0'))
+}
 
 #[derive(Debug)]
 pub(crate) struct SimpleEncoding {
