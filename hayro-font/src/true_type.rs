@@ -186,18 +186,11 @@ pub(crate) fn read_widths(dict: &Dict<'_>, descriptor: &Dict<'_>) -> Option<(Vec
     let missing_width = descriptor.get::<f32>(MISSING_WIDTH).unwrap_or(0.0);
 
     if let (Some(fc), Some(lc), Some(w)) = (first_char, last_char, widths_arr) {
-        let iter = w.iter::<f32>().take(lc.checked_sub(fc)?.checked_add(1)?);
+        let count = lc.checked_sub(fc)?.checked_add(1)?;
+        widths = vec![Width::Missing; 256];
 
-        for _ in 0..fc {
-            widths.push(Width::Missing);
-        }
-
-        for w in iter {
-            widths.push(Width::Value(w));
-        }
-
-        while widths.len() <= (u8::MAX as usize) + 1 {
-            widths.push(Width::Missing);
+        for (slot, w) in widths.iter_mut().skip(fc).zip(w.iter::<f32>().take(count)) {
+            *slot = Width::Value(w);
         }
     }
 
@@ -440,4 +433,42 @@ fn glyph_num_string(s: &str) -> Option<u32> {
     }
 
     s[1..].parse::<u32>().ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Width, read_widths};
+    use hayro_syntax::Pdf;
+    use hayro_syntax::object::Dict;
+
+    fn widths(font: &str) -> Vec<Width> {
+        let pdf_bytes = format!(
+            "%PDF-1.4\n\
+1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n\
+2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj\n\
+3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 1 1] /Font << {font} >> >> endobj\n\
+trailer << /Root 1 0 R >>\n%%EOF"
+        );
+        let pdf = Pdf::new(pdf_bytes.into_bytes()).unwrap();
+        let dict = pdf.pages()[0].raw().get::<Dict<'_>>(b"Font").unwrap();
+
+        read_widths(&dict, &dict).unwrap().0
+    }
+
+    #[test]
+    fn widths_are_indexed_by_code() {
+        let widths = widths("/FirstChar 254 /LastChar 256 /Widths [100 200 300]");
+
+        assert_eq!(widths.len(), 256);
+        assert!(matches!(widths[253], Width::Missing));
+        assert!(matches!(widths[254], Width::Value(100.0)));
+        assert!(matches!(widths[255], Width::Value(200.0)));
+    }
+
+    #[test]
+    fn widths_with_huge_first_char() {
+        let widths = widths("/FirstChar 4000000000 /LastChar 4000000000 /Widths [100]");
+
+        assert!(widths.iter().all(|w| matches!(w, Width::Missing)));
+    }
 }
