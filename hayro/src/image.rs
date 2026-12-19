@@ -10,104 +10,144 @@ use std::sync::Arc;
 use vello_cpu::peniko::{Compose, Fill, ImageQuality, ImageSampler, Mix};
 use vello_cpu::{Image, ImageSource, Mask, PixelMetadata, Pixmap, peniko};
 
-// Hermite has no negative weights, so resampled premultiplied color never exceeds alpha.
-pub(super) const RESAMPLING_FUNCTION: ResamplingFunction = ResamplingFunction::Hermite;
-
-#[derive(Clone, Copy)]
-enum ImagePixelFormat {
-    Luma,
-    Rgb,
-    PremultipliedRgba,
-}
-
-struct SolidColorImage {
-    color: [u8; 3],
-    width: u32,
-    height: u32,
-    interpolate: bool,
-}
-
-enum RenderImageData {
-    Rgb(RgbData),
-    Luma(LumaData),
-    Solid(SolidColorImage),
-}
-
-impl From<ImageData> for RenderImageData {
-    fn from(value: ImageData) -> Self {
-        match value {
-            ImageData::Rgb(rgb) => Self::Rgb(rgb),
-            ImageData::Luma(luma) => Self::Luma(luma),
-        }
-    }
-}
-
-impl From<RgbData> for RenderImageData {
-    fn from(value: RgbData) -> Self {
-        Self::Rgb(value)
-    }
-}
-
-impl RenderImageData {
-    fn width(&self) -> u32 {
-        match self {
-            Self::Rgb(d) => d.width,
-            Self::Luma(d) => d.width,
-            Self::Solid(d) => d.width,
-        }
-    }
-
-    fn height(&self) -> u32 {
-        match self {
-            Self::Rgb(d) => d.height,
-            Self::Luma(d) => d.height,
-            Self::Solid(d) => d.height,
-        }
-    }
-
-    fn interpolate(&self) -> bool {
-        match self {
-            Self::Rgb(d) => d.interpolate,
-            Self::Luma(d) => d.interpolate,
-            Self::Solid(d) => d.interpolate,
-        }
-    }
-}
-
 impl Renderer<'_> {
-    fn draw_image_with_alpha_mask(&mut self, image_data: RenderImageData, alpha_data: LumaData) {
-        let img_width = image_data.width();
-        let img_height = image_data.height();
-        let image_transform = *self.ctx.transform();
-        let mask_transform = image_transform
-            * Affine::scale_non_uniform(
-                img_width as f64 / alpha_data.width as f64,
-                img_height as f64 / alpha_data.height as f64,
-            );
-        let mask_image = SolidColorImage {
-            color: [0; 3],
-            width: alpha_data.width,
-            height: alpha_data.height,
-            interpolate: alpha_data.interpolate,
-        };
+    pub(super) fn draw_pdf_image<'a>(
+        &mut self,
+        image: hayro_interpret::Image<'a, '_>,
+        props: ImageDrawProps<'a>,
+    ) {
+        let local = Rect::new(0.0, 0.0, image.width() as f64, image.height() as f64);
+        if self.misses_target(props.transform.transform_rect_bbox(local)) {
+            return;
+        }
 
-        self.ctx.push_layer(None, None, None, None, None);
-        self.ctx.set_transform(image_transform);
-        self.draw_image(image_data, None);
+        self.apply_image_props(&props);
+        let mut transform = props.transform;
+        self.ctx.set_paint_transform(Affine::IDENTITY);
+        self.ctx.set_aliasing_threshold(Some(1));
 
-        self.ctx.push_layer(
-            None,
-            Some(peniko::BlendMode::new(Mix::Normal, Compose::DestIn)),
-            None,
-            None,
-            None,
-        );
-        self.ctx.set_transform(mask_transform);
-        // No recursion: the solid image's size and interpolation always match `alpha_data`.
-        self.draw_image(RenderImageData::Solid(mask_image), Some(alpha_data));
-        self.ctx.pop_layer();
-        self.ctx.pop_layer();
-        self.ctx.set_transform(image_transform);
+        let (x, y) = x_y_advances(&transform);
+        let target_width = (x.length() * image.width() as f64).ceil() as u32;
+        let target_height = (y.length() * image.height() as f64).ceil() as u32;
+
+        match image {
+            hayro_interpret::Image::Stencil(s) => {
+                s.with_stencil(
+                    |stencil, paint| {
+                        transform *= Affine::scale_non_uniform(
+                            stencil.scale_factors.0 as f64,
+                            stencil.scale_factors.1 as f64,
+                        );
+
+                        match paint {
+                            Paint::Color(c) => {
+                                let color = c.to_rgba().to_rgba8();
+                                let alpha = color[3];
+
+                                let blend_mode = self.ctx.blend_mode();
+                                let push_layer =
+                                    alpha != 255 || blend_mode != peniko::BlendMode::default();
+                                self.ctx.set_transform(transform);
+                                if push_layer {
+                                    self.ctx.push_layer(
+                                        None,
+                                        Some(blend_mode),
+                                        Some(alpha as f32 / 255.0),
+                                        None,
+                                        None,
+                                    );
+                                }
+                                let old_rule = *self.ctx.fill_rule();
+                                self.ctx.set_fill_rule(Fill::NonZero);
+
+                                self.draw_image(
+                                    RenderImageData::Solid(SolidColorImage {
+                                        color: [color[0], color[1], color[2]],
+                                        width: stencil.width,
+                                        height: stencil.height,
+                                        interpolate: stencil.interpolate,
+                                    }),
+                                    Some(stencil),
+                                );
+
+                                if push_layer {
+                                    self.ctx.pop_layer();
+                                }
+
+                                self.ctx.set_fill_rule(old_rule);
+                            }
+                            Paint::Pattern(_) => {
+                                let (width, height) = (self.ctx.width(), self.ctx.height());
+                                let stencil_rect = Rect::new(
+                                    0.0,
+                                    0.0,
+                                    stencil.width as f64,
+                                    stencil.height as f64,
+                                );
+                                let mask_pix = {
+                                    let rgb_bytes = ImageData::Rgb(RgbData {
+                                        data: vec![
+                                            255;
+                                            stencil.width as usize
+                                                * stencil.height as usize
+                                                * 3
+                                        ],
+                                        width: stencil.width,
+                                        height: stencil.height,
+                                        interpolate: stencil.interpolate,
+                                        scale_factors: stencil.scale_factors,
+                                    });
+                                    let mut ctx = self.child_context(width, height);
+                                    let mut sub_renderer = Renderer::new(&mut ctx, self.global);
+                                    let mut sub_pix = Pixmap::new(width, height);
+                                    sub_renderer.ctx.set_transform(transform);
+                                    sub_renderer.draw_image(rgb_bytes, Some(stencil));
+                                    sub_renderer.ctx.flush();
+                                    let mut resources = vello_cpu::Resources::default();
+                                    sub_renderer.ctx.render(&mut sub_pix, &mut resources);
+                                    sub_pix
+                                };
+
+                                self.ctx.push_layer(
+                                    None,
+                                    Some(self.ctx.blend_mode()),
+                                    None,
+                                    Some(Mask::new_luminance(&mask_pix)),
+                                    None,
+                                );
+                                self.ctx.set_transform(transform);
+
+                                let clip_path = self.set_paint(paint, || stencil_rect, false);
+                                if let Some(clip_path) = clip_path.as_ref() {
+                                    self.push_clip_path_inner(clip_path, FillRule::NonZero);
+                                }
+                                self.ctx.fill_rect(&stencil_rect);
+                                if clip_path.is_some() {
+                                    self.ctx.pop_clip();
+                                }
+
+                                self.ctx.pop_layer();
+                            }
+                        };
+                    },
+                    Some((target_width, target_height)),
+                );
+            }
+            hayro_interpret::Image::Raster(r) => {
+                r.with_rgba(
+                    |image, alpha| {
+                        let (sx, sy) = image.scale_factors();
+                        transform *= Affine::scale_non_uniform(sx as f64, sy as f64);
+                        self.ctx.set_transform(transform);
+                        self.draw_image(image, alpha);
+                    },
+                    Some((target_width, target_height)),
+                );
+            }
+        }
+
+        self.ctx
+            .set_aliasing_threshold(self.global.aliasing_threshold);
     }
 
     fn draw_image(&mut self, image_data: impl Into<RenderImageData>, alpha_data: Option<LumaData>) {
@@ -394,6 +434,41 @@ impl Renderer<'_> {
         );
     }
 
+    fn draw_image_with_alpha_mask(&mut self, image_data: RenderImageData, alpha_data: LumaData) {
+        let img_width = image_data.width();
+        let img_height = image_data.height();
+        let image_transform = *self.ctx.transform();
+        let mask_transform = image_transform
+            * Affine::scale_non_uniform(
+                img_width as f64 / alpha_data.width as f64,
+                img_height as f64 / alpha_data.height as f64,
+            );
+        let mask_image = SolidColorImage {
+            color: [0; 3],
+            width: alpha_data.width,
+            height: alpha_data.height,
+            interpolate: alpha_data.interpolate,
+        };
+
+        self.ctx.push_layer(None, None, None, None, None);
+        self.ctx.set_transform(image_transform);
+        self.draw_image(image_data, None);
+
+        self.ctx.push_layer(
+            None,
+            Some(peniko::BlendMode::new(Mix::Normal, Compose::DestIn)),
+            None,
+            None,
+            None,
+        );
+        self.ctx.set_transform(mask_transform);
+        // No recursion: the solid image's size and interpolation always match `alpha_data`.
+        self.draw_image(RenderImageData::Solid(mask_image), Some(alpha_data));
+        self.ctx.pop_layer();
+        self.ctx.pop_layer();
+        self.ctx.set_transform(image_transform);
+    }
+
     fn draw_pixmap(&mut self, pixmap: Arc<Pixmap>, quality: ImageQuality, transform: Affine) {
         let (width, height) = (pixmap.width(), pixmap.height());
         let image = Image {
@@ -411,162 +486,70 @@ impl Renderer<'_> {
         self.ctx
             .fill_rect(&Rect::new(0.0, 0.0, width as f64, height as f64));
     }
+}
 
-    pub(super) fn draw_pdf_image<'a>(
-        &mut self,
-        image: hayro_interpret::Image<'a, '_>,
-        props: ImageDrawProps<'a>,
-    ) {
-        let local = Rect::new(0.0, 0.0, image.width() as f64, image.height() as f64);
-        if self.misses_target(props.transform.transform_rect_bbox(local)) {
-            return;
+// Hermite has no negative weights, so resampled premultiplied color never exceeds alpha.
+pub(super) const RESAMPLING_FUNCTION: ResamplingFunction = ResamplingFunction::Hermite;
+
+enum RenderImageData {
+    Rgb(RgbData),
+    Luma(LumaData),
+    Solid(SolidColorImage),
+}
+
+impl RenderImageData {
+    fn width(&self) -> u32 {
+        match self {
+            Self::Rgb(d) => d.width,
+            Self::Luma(d) => d.width,
+            Self::Solid(d) => d.width,
         }
+    }
 
-        self.apply_image_props(&props);
-        let mut transform = props.transform;
-        self.ctx.set_paint_transform(Affine::IDENTITY);
-        self.ctx.set_aliasing_threshold(Some(1));
-
-        let (x, y) = x_y_advances(&transform);
-        let target_width = (x.length() * image.width() as f64).ceil() as u32;
-        let target_height = (y.length() * image.height() as f64).ceil() as u32;
-
-        match image {
-            hayro_interpret::Image::Stencil(s) => {
-                s.with_stencil(
-                    |stencil, paint| {
-                        transform *= Affine::scale_non_uniform(
-                            stencil.scale_factors.0 as f64,
-                            stencil.scale_factors.1 as f64,
-                        );
-
-                        match paint {
-                            Paint::Color(c) => {
-                                let color = c.to_rgba().to_rgba8();
-                                let alpha = color[3];
-
-                                let blend_mode = self.ctx.blend_mode();
-                                let push_layer =
-                                    alpha != 255 || blend_mode != peniko::BlendMode::default();
-                                self.ctx.set_transform(transform);
-                                if push_layer {
-                                    self.ctx.push_layer(
-                                        None,
-                                        Some(blend_mode),
-                                        Some(alpha as f32 / 255.0),
-                                        None,
-                                        None,
-                                    );
-                                }
-                                let old_rule = *self.ctx.fill_rule();
-                                self.ctx.set_fill_rule(Fill::NonZero);
-
-                                self.draw_image(
-                                    RenderImageData::Solid(SolidColorImage {
-                                        color: [color[0], color[1], color[2]],
-                                        width: stencil.width,
-                                        height: stencil.height,
-                                        interpolate: stencil.interpolate,
-                                    }),
-                                    Some(stencil),
-                                );
-
-                                if push_layer {
-                                    self.ctx.pop_layer();
-                                }
-
-                                self.ctx.set_fill_rule(old_rule);
-                            }
-                            Paint::Pattern(_) => {
-                                let (width, height) = (self.ctx.width(), self.ctx.height());
-                                let stencil_rect = Rect::new(
-                                    0.0,
-                                    0.0,
-                                    stencil.width as f64,
-                                    stencil.height as f64,
-                                );
-                                let mask_pix = {
-                                    let rgb_bytes = ImageData::Rgb(RgbData {
-                                        data: vec![
-                                            255;
-                                            stencil.width as usize
-                                                * stencil.height as usize
-                                                * 3
-                                        ],
-                                        width: stencil.width,
-                                        height: stencil.height,
-                                        interpolate: stencil.interpolate,
-                                        scale_factors: stencil.scale_factors,
-                                    });
-                                    let mut ctx = self.child_context(width, height);
-                                    let mut sub_renderer = Renderer::new(&mut ctx, self.global);
-                                    let mut sub_pix = Pixmap::new(width, height);
-                                    sub_renderer.ctx.set_transform(transform);
-                                    sub_renderer.draw_image(rgb_bytes, Some(stencil));
-                                    sub_renderer.ctx.flush();
-                                    let mut resources = vello_cpu::Resources::default();
-                                    sub_renderer.ctx.render(&mut sub_pix, &mut resources);
-                                    sub_pix
-                                };
-
-                                self.ctx.push_layer(
-                                    None,
-                                    Some(self.ctx.blend_mode()),
-                                    None,
-                                    Some(Mask::new_luminance(&mask_pix)),
-                                    None,
-                                );
-                                self.ctx.set_transform(transform);
-
-                                let clip_path = self.set_paint(paint, || stencil_rect, false);
-                                if let Some(clip_path) = clip_path.as_ref() {
-                                    self.push_clip_path_inner(clip_path, FillRule::NonZero);
-                                }
-                                self.ctx.fill_rect(&stencil_rect);
-                                if clip_path.is_some() {
-                                    self.ctx.pop_clip();
-                                }
-
-                                self.ctx.pop_layer();
-                            }
-                        };
-                    },
-                    Some((target_width, target_height)),
-                );
-            }
-            hayro_interpret::Image::Raster(r) => {
-                r.with_rgba(
-                    |image, alpha| {
-                        let (sx, sy) = image.scale_factors();
-                        transform *= Affine::scale_non_uniform(sx as f64, sy as f64);
-                        self.ctx.set_transform(transform);
-                        self.draw_image(image, alpha);
-                    },
-                    Some((target_width, target_height)),
-                );
-            }
+    fn height(&self) -> u32 {
+        match self {
+            Self::Rgb(d) => d.height,
+            Self::Luma(d) => d.height,
+            Self::Solid(d) => d.height,
         }
+    }
 
-        self.ctx
-            .set_aliasing_threshold(self.global.aliasing_threshold);
+    fn interpolate(&self) -> bool {
+        match self {
+            Self::Rgb(d) => d.interpolate,
+            Self::Luma(d) => d.interpolate,
+            Self::Solid(d) => d.interpolate,
+        }
     }
 }
 
-trait Splat4thExt {
-    fn splat_4th(self) -> Self;
+impl From<ImageData> for RenderImageData {
+    fn from(value: ImageData) -> Self {
+        match value {
+            ImageData::Rgb(rgb) => Self::Rgb(rgb),
+            ImageData::Luma(luma) => Self::Luma(luma),
+        }
+    }
 }
 
-impl<S: Simd> Splat4thExt for u8x32<S> {
-    #[inline(always)]
-    fn splat_4th(self) -> Self {
-        [
-            self[3], self[3], self[3], self[3], self[7], self[7], self[7], self[7], self[11],
-            self[11], self[11], self[11], self[15], self[15], self[15], self[15], self[19],
-            self[19], self[19], self[19], self[23], self[23], self[23], self[23], self[27],
-            self[27], self[27], self[27], self[31], self[31], self[31], self[31],
-        ]
-        .simd_into(self.simd)
+impl From<RgbData> for RenderImageData {
+    fn from(value: RgbData) -> Self {
+        Self::Rgb(value)
     }
+}
+
+struct SolidColorImage {
+    color: [u8; 3],
+    width: u32,
+    height: u32,
+    interpolate: bool,
+}
+
+#[derive(Clone, Copy)]
+enum ImagePixelFormat {
+    Luma,
+    Rgb,
+    PremultipliedRgba,
 }
 
 fn resize_image_data(
@@ -785,6 +768,23 @@ fn premultiply_rgba(level: Level, data: &mut [u8]) {
         pixel[0] = div_255(u16::from(pixel[0]) * alpha) as u8;
         pixel[1] = div_255(u16::from(pixel[1]) * alpha) as u8;
         pixel[2] = div_255(u16::from(pixel[2]) * alpha) as u8;
+    }
+}
+
+trait Splat4thExt {
+    fn splat_4th(self) -> Self;
+}
+
+impl<S: Simd> Splat4thExt for u8x32<S> {
+    #[inline(always)]
+    fn splat_4th(self) -> Self {
+        [
+            self[3], self[3], self[3], self[3], self[7], self[7], self[7], self[7], self[11],
+            self[11], self[11], self[11], self[15], self[15], self[15], self[15], self[19],
+            self[19], self[19], self[19], self[23], self[23], self[23], self[23], self[27],
+            self[27], self[27], self[27], self[31], self[31], self[31], self[31],
+        ]
+        .simd_into(self.simd)
     }
 }
 
