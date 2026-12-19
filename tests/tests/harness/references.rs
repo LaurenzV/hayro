@@ -30,16 +30,6 @@ static RENDERED: Mutex<BTreeMap<String, String>> = Mutex::new(BTreeMap::new());
 
 static DOWNLOAD: Mutex<()> = Mutex::new(());
 
-pub(crate) fn lockfile_path() -> PathBuf {
-    WORKSPACE_PATH.join("references.lock")
-}
-
-fn cache_path(hash: &str) -> PathBuf {
-    WORKSPACE_PATH
-        .join("references")
-        .join(format!("{hash}.png"))
-}
-
 pub(crate) fn expected(key: &str) -> Option<&'static str> {
     LOCKFILE.get(key).map(String::as_str)
 }
@@ -104,4 +94,14 @@ pub(crate) fn write_lockfile(dir: &Path) {
         out
     });
     std::fs::write(dir.join("references.lock"), content).unwrap();
+}
+
+fn lockfile_path() -> PathBuf {
+    WORKSPACE_PATH.join("references.lock")
+}
+
+fn cache_path(hash: &str) -> PathBuf {
+    WORKSPACE_PATH
+        .join("references")
+        .join(format!("{hash}.png"))
 }

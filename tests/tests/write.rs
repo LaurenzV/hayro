@@ -9,20 +9,6 @@ use hayro_syntax::{Filter, Pdf};
 use hayro_write::ExtractionQuery;
 use pdf_writer::Ref;
 
-#[derive(Clone, Copy)]
-enum Kind {
-    Page,
-    XObject,
-}
-
-type WriteTest = (
-    &'static str,
-    &'static str,
-    &'static str,
-    &'static [usize],
-    Kind,
-);
-
 const TESTS: &[WriteTest] = &[
     (
         "write_page_basic_1",
@@ -264,6 +250,20 @@ pub(crate) fn tests() -> Vec<Test> {
     snapshots
         .chain(units.map(|(name, run)| Test::unit(name, run)))
         .collect()
+}
+
+type WriteTest = (
+    &'static str,
+    &'static str,
+    &'static str,
+    &'static [usize],
+    Kind,
+);
+
+#[derive(Clone, Copy)]
+enum Kind {
+    Page,
+    XObject,
 }
 
 fn dont_cache_page_references() {

@@ -8,38 +8,6 @@ use hayro_syntax::object::{DateTime, Dict, ObjectIdentifier, Stream};
 use hayro_syntax::{DecryptionError, LoadPdfError, Pdf};
 use std::sync::Barrier;
 
-fn load_pdf(file: &[u8]) {
-    let pdf = Pdf::new(file.to_vec());
-
-    if let Ok(pdf) = pdf {
-        let _pixmaps = render_pdf(
-            &pdf,
-            1.0,
-            InterpreterSettings::default(),
-            &RenderSettings::default(),
-            None,
-        );
-    }
-}
-
-fn load_jbig2(file: &[u8]) {
-    if let Ok(file) = hayro_jbig2::File::new(file, &hayro_jbig2::DecodeSettings::default()) {
-        for page in file.pages() {
-            let _ = page.decode();
-        }
-    }
-}
-
-fn load_jpeg2000(file: &[u8]) {
-    use image::ImageDecoder;
-
-    let settings = DecodeSettings::default();
-    if let Ok(image) = Image::new(file, &settings) {
-        let mut buf = vec![0_u8; image.total_bytes() as usize];
-        let _ = image.read_image(&mut buf);
-    }
-}
-
 pub(crate) fn tests() -> Vec<Test> {
     let dir = WORKSPACE_PATH.join("pdfs/load");
     let mut files: Vec<_> = std::fs::read_dir(&dir)
@@ -97,6 +65,38 @@ pub(crate) fn tests() -> Vec<Test> {
     files
         .chain(units.map(|(name, run)| Test::unit(name, run)))
         .collect()
+}
+
+fn load_pdf(file: &[u8]) {
+    let pdf = Pdf::new(file.to_vec());
+
+    if let Ok(pdf) = pdf {
+        let _pixmaps = render_pdf(
+            &pdf,
+            1.0,
+            InterpreterSettings::default(),
+            &RenderSettings::default(),
+            None,
+        );
+    }
+}
+
+fn load_jbig2(file: &[u8]) {
+    if let Ok(file) = hayro_jbig2::File::new(file, &hayro_jbig2::DecodeSettings::default()) {
+        for page in file.pages() {
+            let _ = page.decode();
+        }
+    }
+}
+
+fn load_jpeg2000(file: &[u8]) {
+    use image::ImageDecoder;
+
+    let settings = DecodeSettings::default();
+    if let Ok(image) = Image::new(file, &settings) {
+        let mut buf = vec![0_u8; image.total_bytes() as usize];
+        let _ = image.read_image(&mut buf);
+    }
 }
 
 fn read(path: &str) -> Vec<u8> {

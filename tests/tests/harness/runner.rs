@@ -6,8 +6,6 @@ use std::sync::mpsc::RecvTimeoutError;
 use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-type TestFn = Box<dyn Fn() -> Outcome + Send + Sync>;
-
 pub(crate) struct Test {
     pub(crate) name: String,
     pub(crate) files: Vec<String>,
@@ -55,19 +53,6 @@ pub(crate) struct TestResult {
     pub(crate) outcome: Outcome,
     pub(crate) duration: Duration,
 }
-
-thread_local! {
-    static IS_WORKER: Cell<bool> = const { Cell::new(false) };
-    static CURRENT_TEST: RefCell<Option<String>> = const { RefCell::new(None) };
-    static PANIC: RefCell<Option<String>> = const { RefCell::new(None) };
-}
-
-pub(crate) fn current_test() -> Option<String> {
-    CURRENT_TEST.with(|test| test.borrow().clone())
-}
-
-// Panics of test-spawned threads, which reach the worker only as "a scoped thread panicked".
-static THREAD_PANIC: Mutex<Option<String>> = Mutex::new(None);
 
 pub(crate) fn run(tests: Vec<Test>, jobs: usize, ui: &mut Ui) -> Vec<TestResult> {
     let total = tests.len();
@@ -139,6 +124,34 @@ pub(crate) fn run(tests: Vec<Test>, jobs: usize, ui: &mut Ui) -> Vec<TestResult>
     results
 }
 
+pub(crate) fn current_test() -> Option<String> {
+    CURRENT_TEST.with(|test| test.borrow().clone())
+}
+
+type TestFn = Box<dyn Fn() -> Outcome + Send + Sync>;
+
+thread_local! {
+    static IS_WORKER: Cell<bool> = const { Cell::new(false) };
+    static CURRENT_TEST: RefCell<Option<String>> = const { RefCell::new(None) };
+    static PANIC: RefCell<Option<String>> = const { RefCell::new(None) };
+}
+
+// Panics of test-spawned threads, which reach the worker only as "a scoped thread panicked".
+static THREAD_PANIC: Mutex<Option<String>> = Mutex::new(None);
+
+fn record_panic(info: &PanicHookInfo<'_>) {
+    let message = info.payload_as_str().unwrap_or("panicked");
+    let message = match info.location() {
+        Some(location) => format!("panicked at {location}\n{message}"),
+        None => format!("panicked\n{message}"),
+    };
+    if IS_WORKER.get() {
+        PANIC.with(|panic| *panic.borrow_mut() = Some(message));
+    } else {
+        *lock(&THREAD_PANIC) = Some(message);
+    }
+}
+
 fn run_one(test: &Test) -> Outcome {
     CURRENT_TEST.with(|current| *current.borrow_mut() = Some(test.name.clone()));
     PANIC.with(|panic| panic.borrow_mut().take());
@@ -161,19 +174,6 @@ fn run_one(test: &Test) -> Outcome {
                 None => Outcome::Failed(message),
             }
         }
-    }
-}
-
-fn record_panic(info: &PanicHookInfo<'_>) {
-    let message = info.payload_as_str().unwrap_or("panicked");
-    let message = match info.location() {
-        Some(location) => format!("panicked at {location}\n{message}"),
-        None => format!("panicked\n{message}"),
-    };
-    if IS_WORKER.get() {
-        PANIC.with(|panic| *panic.borrow_mut() = Some(message));
-    } else {
-        *lock(&THREAD_PANIC) = Some(message);
     }
 }
 

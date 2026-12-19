@@ -32,13 +32,6 @@ impl Ui {
         }
     }
 
-    pub(crate) fn line(&mut self, line: impl AsRef<str>) {
-        match &mut self.live {
-            Some(live) => live.println(line.as_ref()),
-            None => eprintln!("{}", line.as_ref()),
-        }
-    }
-
     pub(crate) fn header(&mut self, suites: &BTreeMap<String, usize>, total: usize, jobs: usize) {
         let mut suites: Vec<_> = suites.iter().collect();
         suites.sort_by(|a, b| b.1.cmp(a.1).then(a.0.cmp(b.0)));
@@ -89,19 +82,6 @@ impl Ui {
                     size(bytes),
                     secs(self.start.elapsed())
                 ))
-            ));
-        }
-    }
-
-    fn draw_download(&mut self, file: &str) {
-        if let Some(live) = &mut self.live {
-            live.set(format!(
-                "{} {}  {}{}  {}",
-                style("Downloading").bold(),
-                progress_bar(self.done, self.total, 30),
-                style(self.done).bold(),
-                dim(format!("/{}", self.total)),
-                dim(file),
             ));
         }
     }
@@ -211,12 +191,6 @@ impl Ui {
         }
 
         live.set(block);
-    }
-
-    pub(crate) fn clear(&mut self) {
-        if let Some(live) = &mut self.live {
-            live.clear();
-        }
     }
 
     pub(crate) fn summary(
@@ -349,12 +323,50 @@ impl Ui {
         eprint!("{out}");
     }
 
+    fn line(&mut self, line: impl AsRef<str>) {
+        match &mut self.live {
+            Some(live) => live.println(line.as_ref()),
+            None => eprintln!("{}", line.as_ref()),
+        }
+    }
+
+    fn draw_download(&mut self, file: &str) {
+        if let Some(live) = &mut self.live {
+            live.set(format!(
+                "{} {}  {}{}  {}",
+                style("Downloading").bold(),
+                progress_bar(self.done, self.total, 30),
+                style(self.done).bold(),
+                dim(format!("/{}", self.total)),
+                dim(file),
+            ));
+        }
+    }
+
+    fn clear(&mut self) {
+        if let Some(live) = &mut self.live {
+            live.clear();
+        }
+    }
+
     fn fit(&self, line: String) -> String {
         match &self.live {
             Some(live) => truncate_str(&line, live.width() - 1, "…").into_owned(),
             None => line,
         }
     }
+}
+
+pub(crate) fn count(n: usize) -> String {
+    let digits = n.to_string();
+    let mut out = String::new();
+    for (i, c) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(c);
+    }
+    out
 }
 
 fn short_failure(message: &str) -> (String, Option<&str>) {
@@ -402,16 +414,4 @@ fn secs(duration: Duration) -> String {
 
 fn size(bytes: u64) -> String {
     format!("{:.1} MB", bytes as f64 / 1_000_000.0)
-}
-
-pub(crate) fn count(n: usize) -> String {
-    let digits = n.to_string();
-    let mut out = String::new();
-    for (i, c) in digits.chars().enumerate() {
-        if i > 0 && (digits.len() - i).is_multiple_of(3) {
-            out.push(',');
-        }
-        out.push(c);
-    }
-    out
 }

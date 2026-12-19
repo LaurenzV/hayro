@@ -2,26 +2,6 @@ use crate::WORKSPACE_PATH;
 use std::path::PathBuf;
 use std::sync::OnceLock;
 
-static ARGS: OnceLock<Args> = OnceLock::new();
-
-const USAGE: &str = "\
-Usage: cargo test -p hayro-tests --release -- [OPTIONS] [FILTER]...
-
-Runs every test whose name contains one of the filters (all tests if none are given).
-
-Options:
-      --exact        Only run tests whose name matches a filter exactly
-      --list         List the selected tests without running them
-      --store        Write the rendered output to `store/`
-      --offline      Don't download missing files, skip the affected tests instead
-  -j, --jobs <N>     Number of tests to run in parallel
-  -h, --help         Print this help
-
-Environment variables:
-  HAYRO_CI=1         Compare exactly, don't fail on changed or new reference images, and write
-                     the resulting `references.lock` and the images that aren't known
-                     reference images yet to `ci/`";
-
 #[derive(Debug, Default)]
 pub(crate) struct Args {
     pub(crate) filters: Vec<String>,
@@ -48,6 +28,26 @@ impl Args {
         })
     }
 }
+
+static ARGS: OnceLock<Args> = OnceLock::new();
+
+const USAGE: &str = "\
+Usage: cargo test -p hayro-tests --release -- [OPTIONS] [FILTER]...
+
+Runs every test whose name contains one of the filters (all tests if none are given).
+
+Options:
+      --exact        Only run tests whose name matches a filter exactly
+      --list         List the selected tests without running them
+      --store        Write the rendered output to `store/`
+      --offline      Don't download missing files, skip the affected tests instead
+  -j, --jobs <N>     Number of tests to run in parallel
+  -h, --help         Print this help
+
+Environment variables:
+  HAYRO_CI=1         Compare exactly, don't fail on changed or new reference images, and write
+                     the resulting `references.lock` and the images that aren't known
+                     reference images yet to `ci/`";
 
 pub(crate) fn args() -> &'static Args {
     ARGS.get().expect("arguments haven't been parsed yet")

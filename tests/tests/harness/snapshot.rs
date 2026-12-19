@@ -177,13 +177,6 @@ fn write_file(path: &Path, data: &[u8]) {
     std::fs::write(path, data).unwrap();
 }
 
-struct Diff {
-    pixels: u32,
-    exceeding: u32,
-    max_delta: u8,
-    mask: RgbaImage,
-}
-
 fn get_diff(expected: &RgbaImage, actual: &RgbaImage, tolerance: u8) -> Diff {
     let width = max(expected.width(), actual.width());
     let height = max(expected.height(), actual.height());
@@ -231,6 +224,23 @@ fn get_diff(expected: &RgbaImage, actual: &RgbaImage, tolerance: u8) -> Diff {
     }
 }
 
+struct Diff {
+    pixels: u32,
+    exceeding: u32,
+    max_delta: u8,
+    mask: RgbaImage,
+}
+
+fn deviation(pixel1: &Rgba<u8>, pixel2: &Rgba<u8>) -> u8 {
+    pixel1
+        .0
+        .iter()
+        .zip(pixel2.0.iter())
+        .map(|(a, b)| a.abs_diff(*b))
+        .max()
+        .unwrap_or(0)
+}
+
 // Keeps single differing pixels visible when the report scales a page down.
 fn add_halo(mask: &mut RgbaImage) {
     const RADIUS: i64 = 3;
@@ -254,14 +264,4 @@ fn add_halo(mask: &mut RgbaImage) {
             }
         }
     }
-}
-
-fn deviation(pixel1: &Rgba<u8>, pixel2: &Rgba<u8>) -> u8 {
-    pixel1
-        .0
-        .iter()
-        .zip(pixel2.0.iter())
-        .map(|(a, b)| a.abs_diff(*b))
-        .max()
-        .unwrap_or(0)
 }
