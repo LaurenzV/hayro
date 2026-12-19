@@ -252,6 +252,12 @@ impl Default for PaintState<'_> {
     }
 }
 
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum PaintTarget {
+    Fill,
+    Stroke,
+}
+
 #[derive(Clone, Debug, Default)]
 pub(crate) struct CompositingState<'a> {
     pub(crate) soft_mask: Option<SoftMask<'a>>,
@@ -291,8 +297,8 @@ fn handle_gs_single<'a>(
                 convert_line_join(LineJoin(dict.get::<Number>(key)?));
         }
         "ML" => context.stroke_props_mut().miter_limit = dict.get::<f32>(key)?,
-        "CA" => context.stroke_paint_mut().alpha = dict.get::<f32>(key)?,
-        "ca" => context.fill_paint_mut().alpha = dict.get::<f32>(key)?,
+        "CA" => context.paint_mut(PaintTarget::Stroke).alpha = dict.get::<f32>(key)?,
+        "ca" => context.paint_mut(PaintTarget::Fill).alpha = dict.get::<f32>(key)?,
         "TR" | "TR2" => {
             let function = match dict
                 .get::<Object<'_>>(TR2)

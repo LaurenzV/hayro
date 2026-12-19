@@ -2,9 +2,10 @@ use crate::cache::{Cache, CacheKey};
 use crate::color::{Color, ColorSpace};
 use crate::convert::convert_transform;
 use crate::font::{FontCache, PositionedGlyph, StandardFont};
+use crate::interpret::path::CurrentPath;
 use crate::interpret::stack::StateStack;
 use crate::interpret::state::{
-    ClipType, CompositingState, PaintData, PaintState, State, TextState, TextStateFont,
+    ClipType, CompositingState, PaintData, PaintState, PaintTarget, State, TextState, TextStateFont,
 };
 use crate::ocg::{OcgConfig, OcgState};
 use crate::util::{BezPathExt, Float64Ext};
@@ -17,17 +18,14 @@ use hayro_syntax::object::Dict;
 use hayro_syntax::object::Name;
 use hayro_syntax::page::Resources;
 use hayro_syntax::xref::XRef;
-use kurbo::{Affine, BezPath, PathEl, Point, Rect, Shape};
+use kurbo::{Affine, BezPath, PathEl, Rect, Shape};
 use smallvec::smallvec;
 use std::sync::Arc;
 
 /// A per-page interpretation context that borrows shared data from an [`InterpreterCache`].
 pub struct Context<'a> {
     stack: StateStack<'a>,
-    path: BezPath,
-    sub_path_start: Point,
-    last_point: Point,
-    clip: Option<FillRule>,
+    pub(crate) path: CurrentPath,
     root_transforms: Vec<Affine>,
     bbox: Vec<Rect>,
     pub(crate) settings: InterpreterSettings,
@@ -78,11 +76,8 @@ impl<'a> Context<'a> {
             stack: StateStack::new(state),
             settings,
             xref,
-            last_point: Point::default(),
-            sub_path_start: Point::default(),
-            clip: None,
             bbox: vec![bbox],
-            path: BezPath::new(),
+            path: CurrentPath::default(),
             interpreter_cache: cache,
             ocg_state: OcgState::new(ocg_config),
             nesting_depth: depth,
@@ -169,25 +164,25 @@ impl<'a> Context<'a> {
         self.stack.restore();
     }
 
-    pub(crate) fn draw_props(&self, is_stroke: bool) -> DrawProps<'a> {
+    pub(crate) fn draw_props(&self, target: PaintTarget) -> DrawProps<'a> {
         DrawProps {
             transform: self.ctm(),
-            paint: self.get_paint(is_stroke),
+            paint: self.get_paint(target),
             soft_mask: self.compositing().soft_mask.clone(),
             blend_mode: self.compositing().blend_mode,
         }
     }
 
-    pub(crate) fn get_paint(&self, is_stroke: bool) -> Paint<'a> {
+    pub(crate) fn get_paint(&self, target: PaintTarget) -> Paint<'a> {
         if let Some((fill, stroke)) = &self.shape_paints {
-            return if is_stroke { stroke } else { fill }.clone();
+            return match target {
+                PaintTarget::Fill => fill,
+                PaintTarget::Stroke => stroke,
+            }
+            .clone();
         }
 
-        let paint = if is_stroke {
-            self.stroke_paint()
-        } else {
-            self.fill_paint()
-        };
+        let paint = self.paint(target);
         let data = PaintData {
             alpha: paint.alpha,
             color: paint.color.clone(),
@@ -221,52 +216,22 @@ impl<'a> Context<'a> {
         }
     }
 
-    pub(crate) fn path(&self) -> &BezPath {
-        &self.path
-    }
-
-    pub(crate) fn path_mut(&mut self) -> &mut BezPath {
-        &mut self.path
-    }
-
-    pub(crate) fn sub_path_start(&self) -> &Point {
-        &self.sub_path_start
-    }
-
-    pub(crate) fn sub_path_start_mut(&mut self) -> &mut Point {
-        &mut self.sub_path_start
-    }
-
-    pub(crate) fn last_point(&self) -> &Point {
-        &self.last_point
-    }
-
-    pub(crate) fn last_point_mut(&mut self) -> &mut Point {
-        &mut self.last_point
-    }
-
-    pub(crate) fn clip_mut(&mut self) -> &mut Option<FillRule> {
-        &mut self.clip
-    }
-
     pub(crate) fn ctm(&self) -> Affine {
         *self.stack.ctm()
     }
 
-    pub(crate) fn stroke_paint(&self) -> &PaintState<'a> {
-        self.stack.stroke()
+    pub(crate) fn paint(&self, target: PaintTarget) -> &PaintState<'a> {
+        match target {
+            PaintTarget::Fill => self.stack.fill(),
+            PaintTarget::Stroke => self.stack.stroke(),
+        }
     }
 
-    pub(crate) fn stroke_paint_mut(&mut self) -> &mut PaintState<'a> {
-        self.stack.stroke_mut()
-    }
-
-    pub(crate) fn fill_paint(&self) -> &PaintState<'a> {
-        self.stack.fill()
-    }
-
-    pub(crate) fn fill_paint_mut(&mut self) -> &mut PaintState<'a> {
-        self.stack.fill_mut()
+    pub(crate) fn paint_mut(&mut self, target: PaintTarget) -> &mut PaintState<'a> {
+        match target {
+            PaintTarget::Fill => self.stack.fill_mut(),
+            PaintTarget::Stroke => self.stack.stroke_mut(),
+        }
     }
 
     pub(crate) fn stroke_props(&self) -> &StrokeProps {
@@ -310,6 +275,10 @@ impl<'a> Context<'a> {
         resources: &Resources<'_>,
         name: &Name<'_>,
     ) -> Option<ColorSpace> {
+        if let Some(color_space) = ColorSpace::new_from_name(name) {
+            return Some(color_space);
+        }
+
         let cs_object = resources.get_color_space(name)?;
         self.interpreter_cache
             .object_cache
