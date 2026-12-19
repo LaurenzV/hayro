@@ -1,6 +1,6 @@
 use crate::object::ObjectIdentifier;
 use crate::sync::Arc;
-use crate::trivia::{Comment, is_white_space_character};
+use crate::trivia::{is_white_space_character, skip_comment};
 use crate::xref::XRef;
 use smallvec::{SmallVec, smallvec};
 
@@ -124,7 +124,7 @@ impl<'a> ReaderExt<'a> for Reader<'a> {
             if is_white_space_character(b) {
                 self.forward();
             } else if b == b'%' {
-                Comment::skip(self, true);
+                skip_comment(self);
             } else {
                 return;
             }
