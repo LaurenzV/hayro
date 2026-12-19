@@ -18,7 +18,7 @@ pub(crate) fn build(
 }
 
 pub(crate) struct Decomposition {
-    // In the order low-high, high-low and high-high.
+    // In the order high-low, low-high and high-high.
     pub(crate) sub_bands: [usize; 3],
     pub(crate) rect: IntRect,
 }
