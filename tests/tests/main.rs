@@ -64,6 +64,27 @@ fn svg_render_settings() -> SvgRenderSettings {
     }
 }
 
+fn render_pixmaps(
+    pdf: &Pdf,
+    settings: &InterpreterSettings,
+    render_settings: &RenderSettings,
+    range: Option<RangeInclusive<usize>>,
+) -> Vec<hayro::vello_cpu::Pixmap> {
+    let cache = hayro::RenderCache::new();
+    let pixmap_settings = hayro::PixmapSettings {
+        x_scale: 1.0,
+        y_scale: 1.0,
+        bg_color: hayro::vello_cpu::color::palette::css::WHITE,
+    };
+
+    pdf.pages()
+        .iter()
+        .enumerate()
+        .filter(|(idx, _)| range.as_ref().is_none_or(|range| range.contains(idx)))
+        .map(|(_, page)| hayro::render(page, &cache, settings, render_settings, &pixmap_settings))
+        .collect()
+}
+
 fn render_pdf(
     pdf: &Pdf,
     name: &str,
@@ -71,8 +92,7 @@ fn render_pdf(
     render_settings: &RenderSettings,
     range: Option<RangeInclusive<usize>>,
 ) -> Vec<RgbaImage> {
-    hayro::render_pdf(pdf, 1.0, settings, render_settings, range)
-        .unwrap()
+    render_pixmaps(pdf, &settings, render_settings, range)
         .into_iter()
         .enumerate()
         .map(|(idx, pixmap)| {

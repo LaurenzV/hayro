@@ -7,7 +7,7 @@ use hayro_syntax::object::dict::keys::{DECODE_PARMS, FILTER, GROUP};
 use hayro_syntax::object::{Dict, Stream};
 use hayro_syntax::{Filter, Pdf};
 use hayro_write::ExtractionQuery;
-use pdf_writer::Ref;
+use pdf_writer::{Content, Finish, Name, Rect, Ref};
 
 const TESTS: &[WriteTest] = &[
     (
@@ -205,8 +205,8 @@ pub(crate) fn tests() -> Vec<Test> {
                 Err(err) => return Outcome::Failed(err),
             };
             let buf = match kind {
-                Kind::Page => hayro_write::extract_pages_to_pdf(&hayro_pdf, pages),
-                Kind::XObject => hayro_write::extract_pages_as_xobject_to_pdf(&hayro_pdf, pages),
+                Kind::Page => extract_pages_to_pdf(&hayro_pdf, pages),
+                Kind::XObject => extract_pages_as_xobject_to_pdf(&hayro_pdf, pages),
             };
 
             if crate::harness::args::args().store {
@@ -282,7 +282,7 @@ fn dont_cache_page_references() {
 
 fn write_xobject_does_not_synthesize_group() {
     let hayro_pdf = load_pdf("pdfs/custom/clip_path_evenodd.pdf");
-    let extracted = hayro_write::extract_pages_as_xobject_to_pdf(&hayro_pdf, &[0]);
+    let extracted = extract_pages_as_xobject_to_pdf(&hayro_pdf, &[0]);
     let rewritten = Pdf::new(extracted).unwrap();
     let page = &rewritten.pages()[0];
     let x_object = page.resources().x_objects.get::<Stream<'_>>("O1").unwrap();
@@ -292,7 +292,7 @@ fn write_xobject_does_not_synthesize_group() {
 
 fn write_xobject_preserves_page_group() {
     let hayro_pdf = load_pdf("pdfs/custom/shading_operator_2.pdf");
-    let extracted = hayro_write::extract_pages_as_xobject_to_pdf(&hayro_pdf, &[0]);
+    let extracted = extract_pages_as_xobject_to_pdf(&hayro_pdf, &[0]);
     let rewritten = Pdf::new(extracted).unwrap();
     let page = &rewritten.pages()[0];
     let x_object = page.resources().x_objects.get::<Stream<'_>>("O1").unwrap();
@@ -324,7 +324,7 @@ fn write_xobject_preserves_page_group() {
 
 fn write_null_objects() {
     let hayro_pdf = load_pdf("pdfs/other/issue188.pdf");
-    let extracted = hayro_write::extract_pages_to_pdf(&hayro_pdf, &[0]);
+    let extracted = extract_pages_to_pdf(&hayro_pdf, &[0]);
 
     let reread = Pdf::new(extracted).unwrap();
     let dict = reread.pages()[0]
@@ -340,7 +340,7 @@ fn write_null_objects() {
 
 fn write_without_crypt_filters() {
     let hayro_pdf = load_pdf("pdfs/custom/encrypted_crypt_filter_streams.pdf");
-    let extracted = hayro_write::extract_pages_to_pdf(&hayro_pdf, &[0]);
+    let extracted = extract_pages_to_pdf(&hayro_pdf, &[0]);
     let rewritten = Pdf::new(extracted).unwrap();
     let page = &rewritten.pages()[0];
 
@@ -358,4 +358,96 @@ fn write_without_crypt_filters() {
         rc4.decoded().unwrap().as_ref(),
         b"0.6 0 0.6 rg 150 25 60 60 re f"
     );
+}
+
+fn extract_pages_to_pdf(hayro_pdf: &Pdf, page_indices: &[usize]) -> Vec<u8> {
+    let mut pdf = pdf_writer::Pdf::new();
+    let mut next_ref = Ref::new(1);
+    let requests = page_indices
+        .iter()
+        .map(|i| ExtractionQuery::Page(*i))
+        .collect::<Vec<_>>();
+
+    let catalog_id = next_ref.bump();
+
+    let extracted = hayro_write::extract(
+        hayro_pdf,
+        &mut || next_ref.bump(),
+        hayro_write::ChunkSettings::default(),
+        &requests,
+    )
+    .unwrap();
+    pdf.catalog(catalog_id)
+        .pages(extracted.page_tree_parent_ref);
+    let count = extracted.root_refs.len();
+    pdf.pages(extracted.page_tree_parent_ref)
+        .kids(extracted.root_refs.iter().copied())
+        .count(count as i32);
+    pdf.extend(&extracted.chunk);
+
+    pdf.finish()
+}
+
+fn extract_pages_as_xobject_to_pdf(hayro_pdf: &Pdf, page_indices: &[usize]) -> Vec<u8> {
+    let hayro_pages = hayro_pdf.pages();
+    let page_list = hayro_pages.as_ref();
+
+    let mut pdf = pdf_writer::Pdf::new();
+    let mut next_ref = Ref::new(1);
+
+    let catalog_id = next_ref.bump();
+    let requests = page_indices
+        .iter()
+        .map(|i| ExtractionQuery::XObject(*i))
+        .collect::<Vec<_>>();
+
+    let extracted = hayro_write::extract(
+        hayro_pdf,
+        &mut || next_ref.bump(),
+        hayro_write::ChunkSettings::default(),
+        &requests,
+    )
+    .unwrap();
+
+    pdf.catalog(catalog_id)
+        .pages(extracted.page_tree_parent_ref);
+    let mut page_refs = vec![];
+
+    for (x_object_ref, page_idx) in extracted.root_refs.iter().zip(page_indices) {
+        let page = &page_list[*page_idx];
+        let render_dimensions = page.render_dimensions();
+
+        let mut content = Content::new();
+        content.x_object(Name(b"O1"));
+
+        let finished = content.finish();
+
+        let page_id = next_ref.bump();
+        let stream_id = next_ref.bump();
+        page_refs.push(page_id);
+
+        let mut page = pdf.page(page_id);
+        page.resources()
+            .x_objects()
+            .pair(Name(b"O1"), *x_object_ref);
+        page.media_box(Rect::new(
+            0.0,
+            0.0,
+            render_dimensions.0,
+            render_dimensions.1,
+        ));
+        page.parent(extracted.page_tree_parent_ref);
+        page.contents(stream_id);
+        page.finish();
+
+        pdf.stream(stream_id, finished.as_slice());
+    }
+
+    let count = extracted.root_refs.len();
+    pdf.pages(extracted.page_tree_parent_ref)
+        .kids(page_refs)
+        .count(count as i32);
+    pdf.extend(&extracted.chunk);
+
+    pdf.finish()
 }
