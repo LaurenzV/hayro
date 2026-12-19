@@ -270,7 +270,9 @@ impl EmbeddedKind {
     fn new(dict: &Dict<'_>, loader: &FontLoader<'_>) -> Option<Self> {
         let descriptor = dict.get::<Dict<'_>>(FONT_DESC).unwrap_or_default();
 
-        let font_flags = descriptor.get::<u32>(FLAGS).and_then(FontFlags::from_bits);
+        let font_flags = descriptor
+            .get::<u32>(FLAGS)
+            .map(FontFlags::from_bits_truncate);
 
         let (widths, missing_width) = read_widths(dict, &descriptor)?;
         let (encoding, differences) = read_encoding(dict);
