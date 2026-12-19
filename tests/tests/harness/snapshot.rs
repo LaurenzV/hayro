@@ -28,7 +28,8 @@ impl Suite {
 
 pub(crate) fn check(
     suite: Suite,
-    name: &str,
+    kind: &str,
+    stem: &str,
     pages: Vec<RgbaImage>,
     max_diff_pixels: u32,
 ) -> Outcome {
@@ -37,11 +38,6 @@ pub(crate) fn check(
     if pages.is_empty() {
         return Outcome::Failed("document has no pages".into());
     }
-
-    let (kind, stem) = ["pdfjs", "pdfbox", "pdfium", "corpus"]
-        .into_iter()
-        .find_map(|kind| Some((kind, name.strip_prefix(kind)?.strip_prefix('_')?)))
-        .unwrap_or(("custom", name));
 
     let ci = args().ci.is_some();
     let tolerance = if ci { 0 } else { PIXEL_THRESHOLD };

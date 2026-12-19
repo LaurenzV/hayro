@@ -34,7 +34,13 @@ pub(crate) fn tests() -> (Vec<Test>, Vec<String>) {
                 },
                 entry.range.clone(),
             );
-            check(Suite::Raster, &entry.name, pages, entry.max_diff_pixels)
+            check(
+                Suite::Raster,
+                entry.kind,
+                &entry.stem,
+                pages,
+                entry.max_diff_pixels,
+            )
         }));
     }
 
