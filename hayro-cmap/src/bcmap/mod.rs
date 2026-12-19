@@ -45,11 +45,10 @@ const SEGMENT_BF_SINGLE_4U: u8 = 0x14;
 const SEGMENT_BF_RANGE_1U: u8 = 0x15;
 const SEGMENT_BF_RANGE_2U: u8 = 0x16;
 
-pub(crate) fn parse<'a>(
-    data: &[u8],
-    get_cmap: impl Fn(CMapName<'_>) -> Option<&'a [u8]> + Clone + 'a,
-    depth: u32,
-) -> Option<CMap> {
+pub(crate) fn parse<'a, F>(data: &[u8], get_cmap: &F, depth: u32) -> Option<CMap>
+where
+    F: Fn(CMapName<'_>) -> Option<&'a [u8]> + ?Sized,
+{
     if data.get(..5)? != BCMAP_MAGIC || *data.get(5)? != BCMAP_VERSION {
         return None;
     }
@@ -102,7 +101,7 @@ pub(crate) fn parse<'a>(
 
                 base = Some(Box::new(parse::parse_inner(
                     base_data,
-                    get_cmap.clone(),
+                    get_cmap,
                     depth + 1,
                 )?));
             }
