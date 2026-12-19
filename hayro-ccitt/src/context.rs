@@ -106,7 +106,7 @@ impl<'a> DecoderContext<'a> {
         let min_idx = if self.pixels_decoded == 0 {
             0
         } else {
-            self.pixels_decoded + 1
+            self.pixels_decoded.saturating_add(1)
         };
         let mut idx = self.ref_pos as usize;
 
