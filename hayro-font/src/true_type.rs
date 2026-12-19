@@ -6,8 +6,7 @@ use crate::program::{CmapPlatform, CmapSubtable, FontProgram, ProgramKind};
 use crate::simple::{Encoding, SimpleEncoding};
 use crate::standard_font::{StandardFont, StandardKind, select_standard_font};
 use crate::{
-    FallbackFontQuery, FontFlags, glyph_name_to_unicode, read_to_unicode, strip_subset_prefix,
-    unicode_from_name,
+    FontFlags, glyph_name_to_unicode, read_to_unicode, strip_subset_prefix, unicode_from_name,
 };
 use hayro_cmap::{BfString, CMap};
 use hayro_syntax::object::Array;
@@ -25,43 +24,15 @@ pub(crate) struct TrueTypeFont {
 impl TrueTypeFont {
     pub(crate) fn new(dict: &Dict<'_>, loader: &FontLoader<'_>) -> Option<Self> {
         let to_unicode = read_to_unicode(dict, loader.cmap_resolver);
-
-        if let Some(embedded) = EmbeddedKind::new(dict, loader) {
-            return Some(Self {
-                kind: Kind::Embedded(embedded),
-                to_unicode,
-            });
-        }
-
-        let fallback = || {
-            let descriptor = dict.get::<Dict<'_>>(FONT_DESC).unwrap_or_default();
-            let widths = dict.get::<Array<'_>>(WIDTHS);
-            let fallback_query = FallbackFontQuery::new(
-                dict,
-                &descriptor,
-                widths.iter().flat_map(|w| w.iter::<f32>()),
-            );
-            let standard_font = fallback_query.pick_standard_font();
-
-            Some(Self {
-                kind: Kind::Standard(StandardKind::new_with_standard(
-                    dict,
-                    standard_font,
-                    true,
-                    &loader.programs,
-                )?),
-                to_unicode: to_unicode.clone(),
-            })
+        let kind = match EmbeddedKind::new(dict, loader) {
+            Some(embedded) => Kind::Embedded(embedded),
+            None => Kind::Standard(
+                StandardKind::new(dict, &loader.programs)
+                    .or_else(|| StandardKind::substitute(dict, &loader.programs))?,
+            ),
         };
 
-        if let Some(standard) = StandardKind::new(dict, &loader.programs) {
-            Some(Self {
-                kind: Kind::Standard(standard),
-                to_unicode,
-            })
-        } else {
-            fallback()
-        }
+        Some(Self { kind, to_unicode })
     }
 
     pub(crate) fn source(&self) -> OutlineSource {

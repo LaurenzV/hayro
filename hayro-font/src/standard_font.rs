@@ -6,12 +6,12 @@ use crate::program::FontProgram;
 use crate::simple::SimpleEncoding;
 use crate::true_type::{Width, read_widths};
 use crate::{
-    FontQuery, glyph_name_to_unicode, normalized_glyph_name, stretch_factor, strip_subset_prefix,
+    FallbackFontQuery, FontQuery, glyph_name_to_unicode, normalized_glyph_name, stretch_factor,
+    strip_subset_prefix,
 };
 use hayro_cmap::BfString;
-use hayro_syntax::object::Dict;
-use hayro_syntax::object::Name;
-use hayro_syntax::object::dict::keys::{BASE_FONT, FONT_DESC, FONT_WEIGHT, ITALIC_ANGLE};
+use hayro_syntax::object::dict::keys::{BASE_FONT, FONT_DESC, FONT_WEIGHT, ITALIC_ANGLE, WIDTHS};
+use hayro_syntax::object::{Array, Dict, Name};
 
 /// The 14 standard fonts of PDF.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
@@ -145,6 +145,19 @@ impl StandardKind {
         let descriptor = dict.get::<Dict<'_>>(FONT_DESC).unwrap_or_default();
         let (font, kind) = select_standard_font(dict, &descriptor)?;
         Self::new_with_standard(dict, font, kind != StandardMatch::Exact, loader)
+    }
+
+    pub(crate) fn substitute(dict: &Dict<'_>, loader: &ProgramLoader<'_>) -> Option<Self> {
+        // TODO: Actually use fallback fonts
+        let descriptor = dict.get::<Dict<'_>>(FONT_DESC).unwrap_or_default();
+        let widths = dict.get::<Array<'_>>(WIDTHS);
+        let query = FallbackFontQuery::new(
+            dict,
+            &descriptor,
+            widths.iter().flat_map(|w| w.iter::<f32>()),
+        );
+
+        Self::new_with_standard(dict, query.pick_standard_font(), true, loader)
     }
 
     pub(crate) fn new_with_standard(

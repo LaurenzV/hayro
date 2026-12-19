@@ -4,96 +4,80 @@ use crate::program::FontProgram;
 use crate::simple::SimpleEncoding;
 use crate::standard_font::{StandardFont, StandardKind, select_standard_font};
 use crate::true_type::{Width, read_widths};
-use crate::{FallbackFontQuery, glyph_name_to_unicode, normalized_glyph_name, read_to_unicode};
 use crate::{FontLoader, ProgramLoader};
+use crate::{glyph_name_to_unicode, normalized_glyph_name, read_to_unicode};
 use hayro_cmap::{BfString, CMap};
+use hayro_syntax::object::Dict;
 use hayro_syntax::object::Stream;
-use hayro_syntax::object::dict::keys::{FONT_DESC, FONT_FILE, FONT_FILE3, WIDTHS};
-use hayro_syntax::object::{Array, Dict};
+use hayro_syntax::object::dict::keys::{FONT_DESC, FONT_FILE, FONT_FILE3};
 
 #[derive(Debug)]
-pub(crate) struct Type1Font(Kind, Option<CMap>);
+pub(crate) struct Type1Font {
+    kind: Kind,
+    to_unicode: Option<CMap>,
+}
 
 impl Type1Font {
     pub(crate) fn new(dict: &Dict<'_>, loader: &FontLoader<'_>) -> Option<Self> {
         let to_unicode = read_to_unicode(dict, loader.cmap_resolver);
-
-        let fallback = || {
-            // TODO: Actually use fallback fonts
-            let descriptor = dict.get::<Dict<'_>>(FONT_DESC).unwrap_or_default();
-            let widths = dict.get::<Array<'_>>(WIDTHS);
-            let fallback_query = FallbackFontQuery::new(
-                dict,
-                &descriptor,
-                widths.iter().flat_map(|w| w.iter::<f32>()),
-            );
-            let standard_font = fallback_query.pick_standard_font();
-
-            Some(Self(
-                Kind::Standard(StandardKind::new_with_standard(
-                    dict,
-                    standard_font,
-                    true,
-                    &loader.programs,
-                )?),
-                to_unicode.clone(),
-            ))
+        let kind = match EmbeddedKind::new(dict, loader) {
+            Some(embedded) => Kind::Embedded(embedded),
+            None if has_font_file(dict) => {
+                Kind::Standard(StandardKind::substitute(dict, &loader.programs)?)
+            }
+            None => Kind::Standard(
+                StandardKind::new(dict, &loader.programs)
+                    .or_else(|| StandardKind::substitute(dict, &loader.programs))?,
+            ),
         };
 
-        let inner = if let Some(embedded) = EmbeddedKind::new(dict, loader) {
-            Self(Kind::Embedded(embedded), to_unicode)
-        } else if has_font_file(dict) {
-            return fallback();
-        } else if let Some(standard) = StandardKind::new(dict, &loader.programs) {
-            Self(Kind::Standard(standard), to_unicode)
-        } else {
-            return fallback();
-        };
-
-        Some(inner)
+        Some(Self { kind, to_unicode })
     }
 
     pub(crate) fn new_standard(font: StandardFont, loader: &ProgramLoader<'_>) -> Option<Self> {
         let dict = Dict::default();
         let standard = StandardKind::new_with_standard(&dict, font, true, loader)?;
 
-        Some(Self(Kind::Standard(standard), None))
+        Some(Self {
+            kind: Kind::Standard(standard),
+            to_unicode: None,
+        })
     }
 
     pub(crate) fn map_code(&self, code: u8) -> GlyphId {
-        match &self.0 {
+        match &self.kind {
             Kind::Standard(s) => s.map_code(code),
             Kind::Embedded(e) => e.map_code(code),
         }
     }
 
     pub(crate) fn source(&self) -> OutlineSource {
-        match &self.0 {
+        match &self.kind {
             Kind::Standard(s) => s.source(),
             Kind::Embedded(e) => OutlineSource::Program(e.program.clone()),
         }
     }
 
     pub(crate) fn is_standard(&self) -> bool {
-        matches!(self.0, Kind::Standard(_))
+        matches!(self.kind, Kind::Standard(_))
     }
 
     pub(crate) fn glyph_stretch(&self, glyph: GlyphId, code: u8) -> f64 {
-        match &self.0 {
+        match &self.kind {
             Kind::Standard(s) => s.glyph_stretch(glyph, code),
             Kind::Embedded(_) => 1.0,
         }
     }
 
     pub(crate) fn glyph_width(&self, code: u8) -> Option<f32> {
-        match &self.0 {
+        match &self.kind {
             Kind::Standard(s) => s.glyph_width(code),
             Kind::Embedded(e) => e.glyph_width(code),
         }
     }
 
     pub(crate) fn char_code_to_unicode(&self, char_code: u32) -> Option<BfString> {
-        if let Some(to_unicode) = &self.1
+        if let Some(to_unicode) = &self.to_unicode
             && let Some(c) = to_unicode.lookup_bf_string(char_code)
         {
             // Some PDFs wrongly map codes to U+0000 in `ToUnicode`.
@@ -103,7 +87,7 @@ impl Type1Font {
         }
 
         let code = char_code as u8;
-        match &self.0 {
+        match &self.kind {
             Kind::Standard(s) => s.char_code_to_unicode(code),
             Kind::Embedded(e) => e.char_code_to_unicode(code),
         }
