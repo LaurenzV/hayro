@@ -11,20 +11,12 @@ use crate::jp2::pclr::PaletteBox;
 use crate::reader::BitReader;
 use crate::{DecodeSettings, Image, resolve_alpha_and_color_space};
 
-pub(crate) mod r#box;
+mod r#box;
 pub(crate) mod cdef;
 pub(crate) mod cmap;
 pub(crate) mod colr;
 pub(crate) mod icc;
-pub(crate) mod pclr;
-
-#[derive(Debug, Clone, Default)]
-pub(crate) struct ImageBoxes {
-    pub(crate) color_specification: Option<ColorSpecificationBox>,
-    pub(crate) channel_definition: Option<ChannelDefinitionBox>,
-    pub(crate) palette: Option<PaletteBox>,
-    pub(crate) component_mapping: Option<ComponentMappingBox>,
-}
+mod pclr;
 
 /// A decoded JPEG2000 image.
 pub struct DecodedImage<'a> {
@@ -130,4 +122,12 @@ pub(crate) fn parse<'a>(data: &'a [u8], mut settings: DecodeSettings) -> Result<
         color_space,
         has_alpha,
     })
+}
+
+#[derive(Debug, Clone, Default)]
+pub(crate) struct ImageBoxes {
+    pub(crate) color_specification: Option<ColorSpecificationBox>,
+    pub(crate) channel_definition: Option<ChannelDefinitionBox>,
+    pub(crate) palette: Option<PaletteBox>,
+    pub(crate) component_mapping: Option<ComponentMappingBox>,
 }

@@ -9,6 +9,45 @@ use crate::error::{DecodingError, Result};
 use core::cmp::Ordering;
 use core::iter;
 
+pub(crate) fn progression_iterator<'a>(
+    tile: &'a Tile<'a>,
+    header: &Header,
+) -> Result<Box<dyn Iterator<Item = ProgressionData> + 'a>> {
+    let progression_changes = if tile.progression_changes.is_empty() {
+        &header.progression_changes
+    } else {
+        &tile.progression_changes
+    };
+
+    if progression_changes.is_empty() {
+        return progression_order_iterator(IteratorInput::new(tile), tile.progression_order);
+    }
+
+    let iterators = progression_changes
+        .iter()
+        .map(|change| {
+            let input = IteratorInput::new_with_custom_bounds(
+                tile,
+                (change.resolution_start, change.resolution_end),
+                (0, u8::try_from(change.layer_end).unwrap_or(u8::MAX)),
+                (change.component_start, change.component_end),
+            );
+
+            progression_order_iterator(input, change.progression_order)
+        })
+        .collect::<Result<Vec<_>>>()?;
+
+    // Skip packets already emitted by an earlier progression change.
+    let mut included = BTreeSet::new();
+
+    Ok(Box::new(
+        iterators
+            .into_iter()
+            .flatten()
+            .filter(move |data| included.insert(*data)),
+    ))
+}
+
 #[derive(Default, Copy, Clone, Debug, PartialEq, Hash, Eq, PartialOrd, Ord)]
 pub(crate) struct ProgressionData {
     pub(crate) layer_num: u8,
@@ -17,7 +56,33 @@ pub(crate) struct ProgressionData {
     pub(crate) precinct: u64,
 }
 
-pub(crate) struct IteratorInput<'a> {
+fn progression_order_iterator<'a>(
+    input: IteratorInput<'a>,
+    progression_order: ProgressionOrder,
+) -> Result<Box<dyn Iterator<Item = ProgressionData> + 'a>> {
+    Ok(match progression_order {
+        ProgressionOrder::LayerResolutionComponentPosition => {
+            Box::new(layer_resolution_component_position_progression(input))
+        }
+        ProgressionOrder::ResolutionLayerComponentPosition => {
+            Box::new(resolution_layer_component_position_progression(input))
+        }
+        ProgressionOrder::ResolutionPositionComponentLayer => Box::new(
+            resolution_position_component_layer_progression(input)
+                .ok_or(DecodingError::InvalidProgressionIterator)?,
+        ),
+        ProgressionOrder::PositionComponentResolutionLayer => Box::new(
+            position_component_resolution_layer_progression(input)
+                .ok_or(DecodingError::InvalidProgressionIterator)?,
+        ),
+        ProgressionOrder::ComponentPositionResolutionLayer => Box::new(
+            component_position_resolution_layer_progression(input)
+                .ok_or(DecodingError::InvalidProgressionIterator)?,
+        ),
+    })
+}
+
+struct IteratorInput<'a> {
     layers: (u8, u8),
     tile: &'a Tile<'a>,
     resolutions: (u8, u8),
@@ -25,11 +90,11 @@ pub(crate) struct IteratorInput<'a> {
 }
 
 impl<'a> IteratorInput<'a> {
-    pub(crate) fn new(tile: &'a Tile<'a>) -> Self {
+    fn new(tile: &'a Tile<'a>) -> Self {
         Self::new_with_custom_bounds(tile, (0, u8::MAX), (0, u8::MAX), (0, u16::MAX))
     }
 
-    pub(crate) fn new_with_custom_bounds(
+    fn new_with_custom_bounds(
         tile: &'a Tile<'a>,
         mut resolutions: (u8, u8),
         mut layers: (u8, u8),
@@ -114,72 +179,7 @@ impl<'a> IteratorInput<'a> {
     }
 }
 
-pub(crate) fn progression_iterator<'a>(
-    tile: &'a Tile<'a>,
-    header: &Header,
-) -> Result<Box<dyn Iterator<Item = ProgressionData> + 'a>> {
-    let progression_changes = if tile.progression_changes.is_empty() {
-        &header.progression_changes
-    } else {
-        &tile.progression_changes
-    };
-
-    if progression_changes.is_empty() {
-        return progression_order_iterator(IteratorInput::new(tile), tile.progression_order);
-    }
-
-    let iterators = progression_changes
-        .iter()
-        .map(|change| {
-            let input = IteratorInput::new_with_custom_bounds(
-                tile,
-                (change.resolution_start, change.resolution_end),
-                (0, u8::try_from(change.layer_end).unwrap_or(u8::MAX)),
-                (change.component_start, change.component_end),
-            );
-
-            progression_order_iterator(input, change.progression_order)
-        })
-        .collect::<Result<Vec<_>>>()?;
-
-    // Skip packets already emitted by an earlier progression change.
-    let mut included = BTreeSet::new();
-
-    Ok(Box::new(
-        iterators
-            .into_iter()
-            .flatten()
-            .filter(move |data| included.insert(*data)),
-    ))
-}
-
-fn progression_order_iterator<'a>(
-    input: IteratorInput<'a>,
-    progression_order: ProgressionOrder,
-) -> Result<Box<dyn Iterator<Item = ProgressionData> + 'a>> {
-    Ok(match progression_order {
-        ProgressionOrder::LayerResolutionComponentPosition => {
-            Box::new(layer_resolution_component_position_progression(input))
-        }
-        ProgressionOrder::ResolutionLayerComponentPosition => {
-            Box::new(resolution_layer_component_position_progression(input))
-        }
-        ProgressionOrder::ResolutionPositionComponentLayer => Box::new(
-            resolution_position_component_layer_progression(input)
-                .ok_or(DecodingError::InvalidProgressionIterator)?,
-        ),
-        ProgressionOrder::PositionComponentResolutionLayer => Box::new(
-            position_component_resolution_layer_progression(input)
-                .ok_or(DecodingError::InvalidProgressionIterator)?,
-        ),
-        ProgressionOrder::ComponentPositionResolutionLayer => Box::new(
-            component_position_resolution_layer_progression(input)
-                .ok_or(DecodingError::InvalidProgressionIterator)?,
-        ),
-    })
-}
-
-pub(crate) fn layer_resolution_component_position_progression<'a>(
+fn layer_resolution_component_position_progression<'a>(
     input: IteratorInput<'a>,
 ) -> impl Iterator<Item = ProgressionData> + 'a {
     let component_tiles = input.component_tiles();
@@ -229,7 +229,7 @@ pub(crate) fn layer_resolution_component_position_progression<'a>(
     })
 }
 
-pub(crate) fn resolution_layer_component_position_progression<'a>(
+fn resolution_layer_component_position_progression<'a>(
     input: IteratorInput<'a>,
 ) -> impl Iterator<Item = ProgressionData> + 'a {
     let component_tiles = input.component_tiles();
@@ -279,12 +279,43 @@ pub(crate) fn resolution_layer_component_position_progression<'a>(
     })
 }
 
-struct PrecinctStore {
-    resolution: u8,
-    precinct_y: u32,
-    precinct_x: u32,
-    component_idx: u16,
-    precinct_idx: u64,
+fn resolution_position_component_layer_progression<'a>(
+    input: IteratorInput<'a>,
+) -> Option<impl Iterator<Item = ProgressionData> + 'a> {
+    position_progression_common(input, |p, s| {
+        p.resolution
+            .cmp(&s.resolution)
+            .then_with(|| p.precinct_y.cmp(&s.precinct_y))
+            .then_with(|| p.precinct_x.cmp(&s.precinct_x))
+            .then_with(|| p.component_idx.cmp(&s.component_idx))
+            .then_with(|| p.precinct_idx.cmp(&s.precinct_idx))
+    })
+}
+
+fn position_component_resolution_layer_progression<'a>(
+    input: IteratorInput<'a>,
+) -> Option<impl Iterator<Item = ProgressionData> + 'a> {
+    position_progression_common(input, |p, s| {
+        p.precinct_y
+            .cmp(&s.precinct_y)
+            .then_with(|| p.precinct_x.cmp(&s.precinct_x))
+            .then_with(|| p.component_idx.cmp(&s.component_idx))
+            .then_with(|| p.resolution.cmp(&s.resolution))
+            .then_with(|| p.precinct_idx.cmp(&s.precinct_idx))
+    })
+}
+
+fn component_position_resolution_layer_progression<'a>(
+    input: IteratorInput<'a>,
+) -> Option<impl Iterator<Item = ProgressionData> + 'a> {
+    position_progression_common(input, |p, s| {
+        p.component_idx
+            .cmp(&s.component_idx)
+            .then_with(|| p.precinct_y.cmp(&s.precinct_y))
+            .then_with(|| p.precinct_x.cmp(&s.precinct_x))
+            .then_with(|| p.resolution.cmp(&s.resolution))
+            .then_with(|| p.precinct_idx.cmp(&s.precinct_idx))
+    })
 }
 
 fn position_progression_common<'a>(
@@ -322,41 +353,10 @@ fn position_progression_common<'a>(
     }))
 }
 
-pub(crate) fn resolution_position_component_layer_progression<'a>(
-    input: IteratorInput<'a>,
-) -> Option<impl Iterator<Item = ProgressionData> + 'a> {
-    position_progression_common(input, |p, s| {
-        p.resolution
-            .cmp(&s.resolution)
-            .then_with(|| p.precinct_y.cmp(&s.precinct_y))
-            .then_with(|| p.precinct_x.cmp(&s.precinct_x))
-            .then_with(|| p.component_idx.cmp(&s.component_idx))
-            .then_with(|| p.precinct_idx.cmp(&s.precinct_idx))
-    })
-}
-
-pub(crate) fn position_component_resolution_layer_progression<'a>(
-    input: IteratorInput<'a>,
-) -> Option<impl Iterator<Item = ProgressionData> + 'a> {
-    position_progression_common(input, |p, s| {
-        p.precinct_y
-            .cmp(&s.precinct_y)
-            .then_with(|| p.precinct_x.cmp(&s.precinct_x))
-            .then_with(|| p.component_idx.cmp(&s.component_idx))
-            .then_with(|| p.resolution.cmp(&s.resolution))
-            .then_with(|| p.precinct_idx.cmp(&s.precinct_idx))
-    })
-}
-
-pub(crate) fn component_position_resolution_layer_progression<'a>(
-    input: IteratorInput<'a>,
-) -> Option<impl Iterator<Item = ProgressionData> + 'a> {
-    position_progression_common(input, |p, s| {
-        p.component_idx
-            .cmp(&s.component_idx)
-            .then_with(|| p.precinct_y.cmp(&s.precinct_y))
-            .then_with(|| p.precinct_x.cmp(&s.precinct_x))
-            .then_with(|| p.resolution.cmp(&s.resolution))
-            .then_with(|| p.precinct_idx.cmp(&s.precinct_idx))
-    })
+struct PrecinctStore {
+    resolution: u8,
+    precinct_y: u32,
+    precinct_x: u32,
+    component_idx: u16,
+    precinct_idx: u64,
 }

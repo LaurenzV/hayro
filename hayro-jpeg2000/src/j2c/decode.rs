@@ -16,6 +16,43 @@ use crate::math::SimdBuffer;
 use crate::reader::BitReader;
 use core::ops::Range;
 
+/// A decoder context for decoding JPEG2000 images.
+#[derive(Default)]
+pub struct DecoderContext<'a> {
+    tile_decode_context: TileDecodeContext,
+    pub(crate) channel_data: Vec<ComponentData>,
+    storage: DecompositionStorage<'a>,
+}
+
+impl DecoderContext<'_> {
+    fn reset(
+        &mut self,
+        header: &Header,
+        initial_tile: &Tile<'_>,
+        cancel: Cancel<'_>,
+    ) -> Result<()> {
+        self.tile_decode_context.reset();
+        self.storage.reset();
+
+        self.channel_data.clear();
+        let sample_count = (header.size_data.image_width() as usize)
+            .checked_mul(header.size_data.image_height() as usize)
+            .ok_or(ValidationError::ImageTooLarge)?;
+        // TODO: SIMD Buffers should be reused across runs!
+        for info in &initial_tile.component_infos {
+            cancel.check()?;
+
+            self.channel_data.push(ComponentData {
+                container: SimdBuffer::zeros(sample_count),
+                bit_depth: info.size_info.precision,
+                is_signed: info.size_info.is_signed,
+            });
+        }
+
+        Ok(())
+    }
+}
+
 pub(crate) fn decode<'a>(
     data: &'a [u8],
     header: &'a Header,
@@ -58,87 +95,6 @@ pub(crate) fn decode<'a>(
     }
 
     apply_level_shift(&mut ctx.channel_data, cancel)?;
-
-    Ok(())
-}
-
-/// A decoder context for decoding JPEG2000 images.
-#[derive(Default)]
-pub struct DecoderContext<'a> {
-    tile_decode_context: TileDecodeContext,
-    pub(crate) channel_data: Vec<ComponentData>,
-    storage: DecompositionStorage<'a>,
-}
-
-impl DecoderContext<'_> {
-    fn reset(
-        &mut self,
-        header: &Header,
-        initial_tile: &Tile<'_>,
-        cancel: Cancel<'_>,
-    ) -> Result<()> {
-        self.tile_decode_context.reset();
-        self.storage.reset();
-
-        self.channel_data.clear();
-        let sample_count = (header.size_data.image_width() as usize)
-            .checked_mul(header.size_data.image_height() as usize)
-            .ok_or(ValidationError::ImageTooLarge)?;
-        // TODO: SIMD Buffers should be reused across runs!
-        for info in &initial_tile.component_infos {
-            cancel.check()?;
-
-            self.channel_data.push(ComponentData {
-                container: SimdBuffer::zeros(sample_count),
-                bit_depth: info.size_info.precision,
-                is_signed: info.size_info.is_signed,
-            });
-        }
-
-        Ok(())
-    }
-}
-
-fn decode_tile<'a, 'b>(
-    tile: &'b Tile<'a>,
-    header: &Header,
-    progression_iterator: Box<dyn Iterator<Item = ProgressionData> + '_>,
-    tile_ctx: &mut TileDecodeContext,
-    channel_data: &mut [ComponentData],
-    storage: &mut DecompositionStorage<'a>,
-    cancel: Cancel<'_>,
-) -> Result<()> {
-    storage.reset();
-
-    build::build(tile, storage, header.skipped_resolution_levels, cancel)?;
-    segment::parse(tile, progression_iterator, header, storage, cancel)?;
-
-    for (idx, component_info) in header.component_infos.iter().enumerate() {
-        cancel.check()?;
-
-        if idx > 0 {
-            let count = storage.tile_decompositions[idx].coefficient_count;
-            storage.coefficients[..count].fill(0.0);
-        }
-        decode_component_tile_bit_planes(idx, tile, tile_ctx, storage, header, cancel)?;
-        idwt::apply(
-            storage,
-            tile_ctx,
-            idx,
-            header,
-            component_info.wavelet_transform(),
-            cancel,
-        )?;
-        // MCT is deferred until all tiles are stored so IDWT buffers can be reused per component.
-        store(
-            tile,
-            header,
-            tile_ctx,
-            &mut channel_data[idx],
-            component_info,
-            cancel,
-        )?;
-    }
 
     Ok(())
 }
@@ -240,6 +196,50 @@ pub(crate) struct TileDecodeContext {
 
 impl TileDecodeContext {
     fn reset(&mut self) {}
+}
+
+fn decode_tile<'a, 'b>(
+    tile: &'b Tile<'a>,
+    header: &Header,
+    progression_iterator: Box<dyn Iterator<Item = ProgressionData> + '_>,
+    tile_ctx: &mut TileDecodeContext,
+    channel_data: &mut [ComponentData],
+    storage: &mut DecompositionStorage<'a>,
+    cancel: Cancel<'_>,
+) -> Result<()> {
+    storage.reset();
+
+    build::build(tile, storage, header.skipped_resolution_levels, cancel)?;
+    segment::parse(tile, progression_iterator, header, storage, cancel)?;
+
+    for (idx, component_info) in header.component_infos.iter().enumerate() {
+        cancel.check()?;
+
+        if idx > 0 {
+            let count = storage.tile_decompositions[idx].coefficient_count;
+            storage.coefficients[..count].fill(0.0);
+        }
+        decode_component_tile_bit_planes(idx, tile, tile_ctx, storage, header, cancel)?;
+        idwt::apply(
+            storage,
+            tile_ctx,
+            idx,
+            header,
+            component_info.wavelet_transform(),
+            cancel,
+        )?;
+        // MCT is deferred until all tiles are stored so IDWT buffers can be reused per component.
+        store(
+            tile,
+            header,
+            tile_ctx,
+            &mut channel_data[idx],
+            component_info,
+            cancel,
+        )?;
+    }
+
+    Ok(())
 }
 
 fn decode_component_tile_bit_planes<'a>(
