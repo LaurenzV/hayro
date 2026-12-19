@@ -13,23 +13,6 @@ use std::ops::Deref;
 use std::ops::DerefMut;
 use std::sync::LazyLock;
 
-static IGNORE_KEYS: LazyLock<HashSet<&'static [u8]>> = LazyLock::new(|| {
-    let mut m = HashSet::new();
-
-    m.insert(METADATA);
-    m.insert(STRUCT_PARENT);
-    m.insert(OC);
-    m.insert(AF);
-    m.insert(PT_DATA);
-    m.insert(REF);
-    m.insert(LAST_MODIFIED);
-    m.insert(PIECE_INFO);
-    m.insert(STRUCT_PARENTS);
-    m.insert(OPI);
-
-    m
-});
-
 pub(crate) trait WriteDirect {
     fn write_direct(&self, obj: Obj<'_>, _: &mut ExtractionContext<'_>);
 }
@@ -103,23 +86,6 @@ impl<T: WriteDirect> WriteDirect for MaybeRef<T> {
         match self {
             Self::Ref(r) => r.write_direct(obj, ctx),
             Self::NotRef(o) => o.write_direct(obj, ctx),
-        }
-    }
-}
-
-fn write_dict(
-    hayro_dict: &dict::Dict<'_>,
-    pdf_dict: &mut Dict<'_>,
-    ctx: &mut ExtractionContext<'_>,
-    skip: &[&[u8]],
-) {
-    for (name, val) in hayro_dict.entries() {
-        if skip.contains(&name.deref()) {
-            continue;
-        }
-
-        if !IGNORE_KEYS.contains(name.deref()) {
-            val.write_direct(pdf_dict.insert(pdf_writer::Name(name.deref())), ctx);
         }
     }
 }
@@ -215,6 +181,40 @@ impl WriteIndirect for Object<'_> {
             Object::Dict(d) => d.write_indirect(chunk, id, ctx),
             Object::Array(a) => a.write_indirect(chunk, id, ctx),
             Object::Stream(s) => s.write_indirect(chunk, id, ctx),
+        }
+    }
+}
+
+static IGNORE_KEYS: LazyLock<HashSet<&'static [u8]>> = LazyLock::new(|| {
+    let mut m = HashSet::new();
+
+    m.insert(METADATA);
+    m.insert(STRUCT_PARENT);
+    m.insert(OC);
+    m.insert(AF);
+    m.insert(PT_DATA);
+    m.insert(REF);
+    m.insert(LAST_MODIFIED);
+    m.insert(PIECE_INFO);
+    m.insert(STRUCT_PARENTS);
+    m.insert(OPI);
+
+    m
+});
+
+fn write_dict(
+    hayro_dict: &dict::Dict<'_>,
+    pdf_dict: &mut Dict<'_>,
+    ctx: &mut ExtractionContext<'_>,
+    skip: &[&[u8]],
+) {
+    for (name, val) in hayro_dict.entries() {
+        if skip.contains(&name.deref()) {
+            continue;
+        }
+
+        if !IGNORE_KEYS.contains(name.deref()) {
+            val.write_direct(pdf_dict.insert(pdf_writer::Name(name.deref())), ctx);
         }
     }
 }
