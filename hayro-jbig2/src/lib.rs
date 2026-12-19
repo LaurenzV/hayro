@@ -108,6 +108,28 @@ impl Default for DecodeSettings {
     }
 }
 
+/// Options for decoding a single [`Page`].
+#[derive(Debug, Clone, Default)]
+#[non_exhaustive]
+pub struct DecodeOptions {
+    /// Overrides the page size. The page stays anchored at the top-left and is clipped or padded
+    /// with its default pixel at the right and bottom. Defaults to `None`, which keeps the page size.
+    pub size: Option<(u32, u32)>,
+}
+
+impl DecodeOptions {
+    /// Create the default options.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Override the page size, anchoring the page at the top-left.
+    pub fn with_size(mut self, width: u32, height: u32) -> Self {
+        self.size = Some((width, height));
+        self
+    }
+}
+
 /// A standalone JBIG2 file.
 pub struct File<'a> {
     pages: Vec<FilePage<'a>>,
@@ -338,6 +360,28 @@ impl<'a> Page<'a> {
 
     /// Decode the page.
     pub fn decode(&self) -> Result<PageBitmap> {
+        self.decode_with(&DecodeOptions::default())
+    }
+
+    /// Decode the page with the given options.
+    pub fn decode_with(&self, options: &DecodeOptions) -> Result<PageBitmap> {
+        let size = match options.size {
+            Some((width, height)) => {
+                if width == 0 || height == 0 {
+                    bail!(FormatError::EmptyPage);
+                }
+
+                bitmap::check_size(width, height)?;
+
+                PageSize {
+                    width,
+                    height,
+                    default_pixel: self.size.default_pixel,
+                }
+            }
+            None => self.size,
+        };
+
         let segments = match &self.segments {
             PageSegments::Owned(segments) => segments,
             PageSegments::Borrowed(segments) => *segments,
@@ -348,7 +392,7 @@ impl<'a> Page<'a> {
             None => None,
         };
 
-        let bitmap = decode_segments(segments, globals, self.size, &self.settings)?;
+        let bitmap = decode_segments(segments, globals, size, &self.settings)?;
 
         Ok(PageBitmap {
             bitmap,

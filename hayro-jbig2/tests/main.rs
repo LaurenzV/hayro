@@ -35,7 +35,14 @@ fn load_reference(name: &str) -> Bitmap {
 }
 
 fn decode(page: &hayro_jbig2::Page<'_>) -> hayro_jbig2::Result<Bitmap> {
-    let bitmap = page.decode()?;
+    decode_with(page, &hayro_jbig2::DecodeOptions::new())
+}
+
+fn decode_with(
+    page: &hayro_jbig2::Page<'_>,
+    options: &hayro_jbig2::DecodeOptions,
+) -> hayro_jbig2::Result<Bitmap> {
+    let bitmap = page.decode_with(options)?;
     let width = bitmap.width() as usize;
 
     Ok(bitmap
@@ -125,6 +132,26 @@ fn check_crop(stream: &str, reference: &str, (x, y, width, height): (usize, usiz
     compare(stream, reference, true);
 }
 
+fn check_size(stream: &str, reference: &str, (width, height): (usize, usize)) {
+    let reference = load_reference(reference);
+    let reference: Bitmap = (0..height)
+        .map(|y| {
+            (0..width)
+                .map(|x| reference.get(y).and_then(|row| row.get(x)) == Some(&true))
+                .collect()
+        })
+        .collect();
+
+    let data = read_stream(stream);
+    let file = hayro_jbig2::File::new(&data, &hayro_jbig2::DecodeSettings::default())
+        .unwrap_or_else(|e| panic!("{stream}: parsing failed: {e}"));
+    let page = file.page(0).unwrap_or_else(|| panic!("{stream}: no pages"));
+    let options = hayro_jbig2::DecodeOptions::new().with_size(width as u32, height as u32);
+    let rows =
+        decode_with(&page, &options).unwrap_or_else(|e| panic!("{stream}: decoding failed: {e}"));
+    compare_rows(stream, &rows, &reference);
+}
+
 fn compare(stream: &str, reference: Bitmap, strict: bool) {
     let settings = hayro_jbig2::DecodeSettings {
         strict,
@@ -154,14 +181,17 @@ fn compare_page(stream: &str, page: &hayro_jbig2::Page<'_>, reference: Bitmap) {
     );
 
     let rows = decode(page).unwrap_or_else(|e| panic!("{stream}: decoding failed: {e}"));
+    compare_rows(stream, &rows, &reference);
+}
 
+fn compare_rows(stream: &str, rows: &Bitmap, reference: &Bitmap) {
     assert_eq!(
         rows.len(),
         reference.len(),
         "{stream}: wrong number of rows"
     );
 
-    for (y, (actual, expected)) in rows.iter().zip(&reference).enumerate() {
+    for (y, (actual, expected)) in rows.iter().zip(reference).enumerate() {
         if let Some(x) = actual.iter().zip(expected).position(|(a, e)| a != e) {
             panic!("{stream}: first mismatch at row {y}, column {x}");
         }
