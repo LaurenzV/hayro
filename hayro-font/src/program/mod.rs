@@ -467,7 +467,7 @@ fn cff_glyph_name<'a>(cff: &CffFontRef<'a>, glyph: skrifa::GlyphId) -> Option<&'
     std::str::from_utf8(cff.string(sid)?).ok()
 }
 
-pub(crate) fn content_hash(data: &[u8], index: u32) -> u128 {
+fn content_hash(data: &[u8], index: u32) -> u128 {
     let mut state = SipHasher13::new();
     (data, index).hash(&mut state);
     state.finish128().as_u128()

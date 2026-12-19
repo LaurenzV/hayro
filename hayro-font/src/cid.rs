@@ -188,65 +188,6 @@ impl Type0Font {
         }
     }
 
-    fn wants_vertical_form(&self, code: CharCode, cid: u32) -> bool {
-        if self.horizontal {
-            return false;
-        }
-
-        std::iter::successors(self.encoding.base(), |cmap| cmap.base())
-            .find(|cmap| cmap.metadata().writing_mode != Some(WritingMode::Vertical))
-            .is_some_and(|horizontal| horizontal.lookup_cid_code(code.value, code.len) != Some(cid))
-    }
-
-    fn map_via_unicode(&self, key: u32) -> Option<GlyphId> {
-        let to_unicode = self.to_unicode.as_ref()?;
-
-        let unicode = to_unicode.lookup_bf_string(key).or_else(|| {
-            for len in 0..4 {
-                if let Some(code) = to_unicode.lookup_cid_code(key, len)
-                    && let Some(code) = char::from_u32(code)
-                {
-                    return Some(BfString::Char(code));
-                }
-            }
-
-            None
-        })?;
-
-        let string = match unicode {
-            BfString::Char(c) => return self.char_glyph(c),
-            BfString::String(s) => s,
-        };
-
-        if !self.to_unicode_is_cid_indexed || self.program.kind() != ProgramKind::Sfnt {
-            return None;
-        }
-
-        let mut chars = string.chars();
-        let glyph = match (chars.next(), chars.next(), chars.next()) {
-            (Some(c), Some(selector), None) if is_variation_selector(selector) => self
-                .program
-                .cmap_variant_glyph(c, selector)
-                .or_else(|| self.program.cmap_glyph(c)),
-            _ => None,
-        };
-
-        Some(glyph.unwrap_or(GlyphId::NOTDEF))
-    }
-
-    fn char_glyph(&self, c: char) -> Option<GlyphId> {
-        match self.program.kind() {
-            ProgramKind::Sfnt => self.program.cmap_glyph(c),
-            ProgramKind::Cff | ProgramKind::Type1 => {
-                glyph_names::get_reverse(c).and_then(|name| self.program.glyph_by_name(name))
-            }
-        }
-    }
-
-    fn code_to_cid(&self, code: CharCode) -> Option<u32> {
-        self.encoding.lookup_cid_code(code.value, code.len)
-    }
-
     pub(crate) fn program(&self) -> FontProgram {
         self.program.clone()
     }
@@ -314,10 +255,6 @@ impl Type0Font {
         }
     }
 
-    fn horizontal_width(&self, cid: u32) -> f32 {
-        self.widths.get(cid).unwrap_or(self.dw)
-    }
-
     pub(crate) fn is_horizontal(&self) -> bool {
         self.horizontal
     }
@@ -360,6 +297,69 @@ impl Type0Font {
             let value = (1..=4).find_map(|len| to_unicode.lookup_cid_code(code.value, len))?;
             char::from_u32(value).map(BfString::Char)
         })
+    }
+
+    fn wants_vertical_form(&self, code: CharCode, cid: u32) -> bool {
+        if self.horizontal {
+            return false;
+        }
+
+        std::iter::successors(self.encoding.base(), |cmap| cmap.base())
+            .find(|cmap| cmap.metadata().writing_mode != Some(WritingMode::Vertical))
+            .is_some_and(|horizontal| horizontal.lookup_cid_code(code.value, code.len) != Some(cid))
+    }
+
+    fn code_to_cid(&self, code: CharCode) -> Option<u32> {
+        self.encoding.lookup_cid_code(code.value, code.len)
+    }
+
+    fn map_via_unicode(&self, key: u32) -> Option<GlyphId> {
+        let to_unicode = self.to_unicode.as_ref()?;
+
+        let unicode = to_unicode.lookup_bf_string(key).or_else(|| {
+            for len in 0..4 {
+                if let Some(code) = to_unicode.lookup_cid_code(key, len)
+                    && let Some(code) = char::from_u32(code)
+                {
+                    return Some(BfString::Char(code));
+                }
+            }
+
+            None
+        })?;
+
+        let string = match unicode {
+            BfString::Char(c) => return self.char_glyph(c),
+            BfString::String(s) => s,
+        };
+
+        if !self.to_unicode_is_cid_indexed || self.program.kind() != ProgramKind::Sfnt {
+            return None;
+        }
+
+        let mut chars = string.chars();
+        let glyph = match (chars.next(), chars.next(), chars.next()) {
+            (Some(c), Some(selector), None) if is_variation_selector(selector) => self
+                .program
+                .cmap_variant_glyph(c, selector)
+                .or_else(|| self.program.cmap_glyph(c)),
+            _ => None,
+        };
+
+        Some(glyph.unwrap_or(GlyphId::NOTDEF))
+    }
+
+    fn char_glyph(&self, c: char) -> Option<GlyphId> {
+        match self.program.kind() {
+            ProgramKind::Sfnt => self.program.cmap_glyph(c),
+            ProgramKind::Cff | ProgramKind::Type1 => {
+                glyph_names::get_reverse(c).and_then(|name| self.program.glyph_by_name(name))
+            }
+        }
+    }
+
+    fn horizontal_width(&self, cid: u32) -> f32 {
+        self.widths.get(cid).unwrap_or(self.dw)
     }
 }
 

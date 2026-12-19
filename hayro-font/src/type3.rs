@@ -129,13 +129,6 @@ impl<'a> Type3Font<'a> {
         })
     }
 
-    pub(crate) fn glyph_program(&self, glyph: GlyphId) -> Option<&Stream<'a>> {
-        let name = self
-            .glyph_names
-            .get((glyph.to_u32() as usize).checked_sub(1)?)?;
-        self.char_procs.get(name)
-    }
-
     pub(crate) fn glyph_width(&self, code: u32) -> f32 {
         let w = match self.widths.get(code as usize).copied() {
             Some(Width::Value(w)) => w,
@@ -144,7 +137,26 @@ impl<'a> Type3Font<'a> {
         (w * self.matrix.as_coeffs()[0] as f32) * UNITS_PER_EM
     }
 
-    pub(crate) fn char_code_to_unicode(&self, char_code: u32) -> Option<BfString> {
+    pub(crate) fn map_code(&self, code: u8) -> GlyphId {
+        self.code_to_ps_name(code)
+            .and_then(|name| {
+                let index = self
+                    .glyph_names
+                    .binary_search_by(|n| n.as_str().cmp(name))
+                    .ok()?;
+                Some(GlyphId::new(index as u32 + 1))
+            })
+            .unwrap_or(GlyphId::NOTDEF)
+    }
+
+    fn glyph_program(&self, glyph: GlyphId) -> Option<&Stream<'a>> {
+        let name = self
+            .glyph_names
+            .get((glyph.to_u32() as usize).checked_sub(1)?)?;
+        self.char_procs.get(name)
+    }
+
+    fn char_code_to_unicode(&self, char_code: u32) -> Option<BfString> {
         if let Some(to_unicode) = &self.to_unicode
             && let Some(c) = to_unicode.lookup_bf_string(char_code)
         {
@@ -160,20 +172,8 @@ impl<'a> Type3Font<'a> {
             .and_then(|name| glyph_name_to_unicode(name, false))
     }
 
-    pub(crate) fn cache_key(&self) -> u128 {
+    fn cache_key(&self) -> u128 {
         self.dict.cache_key()
-    }
-
-    pub(crate) fn map_code(&self, code: u8) -> GlyphId {
-        self.code_to_ps_name(code)
-            .and_then(|name| {
-                let index = self
-                    .glyph_names
-                    .binary_search_by(|n| n.as_str().cmp(name))
-                    .ok()?;
-                Some(GlyphId::new(index as u32 + 1))
-            })
-            .unwrap_or(GlyphId::NOTDEF)
     }
 
     fn code_to_ps_name(&self, code: u8) -> Option<&str> {

@@ -171,6 +171,89 @@ impl TrueTypeFont {
     }
 }
 
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum Width {
+    Value(f32),
+    Missing,
+}
+
+pub(crate) fn read_widths(dict: &Dict<'_>, descriptor: &Dict<'_>) -> Option<(Vec<Width>, f32)> {
+    let mut widths = Vec::new();
+
+    let first_char = dict.get::<usize>(FIRST_CHAR);
+    let last_char = dict.get::<usize>(LAST_CHAR);
+    let widths_arr = dict.get::<Array<'_>>(WIDTHS);
+    let missing_width = descriptor.get::<f32>(MISSING_WIDTH).unwrap_or(0.0);
+
+    if let (Some(fc), Some(lc), Some(w)) = (first_char, last_char, widths_arr) {
+        let iter = w.iter::<f32>().take(lc.checked_sub(fc)?.checked_add(1)?);
+
+        for _ in 0..fc {
+            widths.push(Width::Missing);
+        }
+
+        for w in iter {
+            widths.push(Width::Value(w));
+        }
+
+        while widths.len() <= (u8::MAX as usize) + 1 {
+            widths.push(Width::Missing);
+        }
+    }
+
+    Some((widths, missing_width))
+}
+
+pub(crate) fn read_encoding(dict: &Dict<'_>) -> (Encoding, FxHashMap<u8, String>) {
+    fn get_encoding_base(dict: &Dict<'_>, name: Name<'_>) -> Encoding {
+        match dict.get::<Name<'_>>(name.as_ref()) {
+            Some(n) => match n.deref() {
+                WIN_ANSI_ENCODING => Encoding::WinAnsi,
+                MAC_ROMAN_ENCODING => Encoding::MacRoman,
+                MAC_EXPERT_ENCODING => Encoding::MacExpert,
+                STANDARD_ENCODING => Encoding::Standard,
+                _ => Encoding::BuiltIn,
+            },
+            None => Encoding::BuiltIn,
+        }
+    }
+
+    let mut map = FxHashMap::default();
+
+    if let Some(encoding_dict) = dict.get::<Dict<'_>>(ENCODING) {
+        if let Some(differences) = encoding_dict.get::<Array<'_>>(DIFFERENCES) {
+            let entries = differences.iter::<Object<'_>>();
+
+            let mut code = 0_i64;
+
+            for obj in entries {
+                match obj {
+                    Object::Number(num) => {
+                        code = num.as_i64();
+                    }
+                    Object::Name(name) => {
+                        if let Ok(code) = code.try_into() {
+                            map.insert(code, name.as_str().to_string());
+                        }
+                        code += 1;
+                    }
+                    _ => {}
+                }
+            }
+        }
+
+        (
+            get_encoding_base(&encoding_dict, Name::new_unescaped(BASE_ENCODING)),
+            map,
+        )
+    } else {
+        (
+            get_encoding_base(dict, Name::new_unescaped(ENCODING)),
+            FxHashMap::default(),
+        )
+    }
+}
+
 #[derive(Debug)]
 enum Kind {
     Embedded(EmbeddedKind),
@@ -348,89 +431,6 @@ impl EmbeddedKind {
                 .advance_width(self.map_code(code))
                 .unwrap_or(0.0),
         }
-    }
-}
-
-#[derive(Debug, Clone, Copy)]
-pub(crate) enum Width {
-    Value(f32),
-    Missing,
-}
-
-pub(crate) fn read_widths(dict: &Dict<'_>, descriptor: &Dict<'_>) -> Option<(Vec<Width>, f32)> {
-    let mut widths = Vec::new();
-
-    let first_char = dict.get::<usize>(FIRST_CHAR);
-    let last_char = dict.get::<usize>(LAST_CHAR);
-    let widths_arr = dict.get::<Array<'_>>(WIDTHS);
-    let missing_width = descriptor.get::<f32>(MISSING_WIDTH).unwrap_or(0.0);
-
-    if let (Some(fc), Some(lc), Some(w)) = (first_char, last_char, widths_arr) {
-        let iter = w.iter::<f32>().take(lc.checked_sub(fc)?.checked_add(1)?);
-
-        for _ in 0..fc {
-            widths.push(Width::Missing);
-        }
-
-        for w in iter {
-            widths.push(Width::Value(w));
-        }
-
-        while widths.len() <= (u8::MAX as usize) + 1 {
-            widths.push(Width::Missing);
-        }
-    }
-
-    Some((widths, missing_width))
-}
-
-pub(crate) fn read_encoding(dict: &Dict<'_>) -> (Encoding, FxHashMap<u8, String>) {
-    fn get_encoding_base(dict: &Dict<'_>, name: Name<'_>) -> Encoding {
-        match dict.get::<Name<'_>>(name.as_ref()) {
-            Some(n) => match n.deref() {
-                WIN_ANSI_ENCODING => Encoding::WinAnsi,
-                MAC_ROMAN_ENCODING => Encoding::MacRoman,
-                MAC_EXPERT_ENCODING => Encoding::MacExpert,
-                STANDARD_ENCODING => Encoding::Standard,
-                _ => Encoding::BuiltIn,
-            },
-            None => Encoding::BuiltIn,
-        }
-    }
-
-    let mut map = FxHashMap::default();
-
-    if let Some(encoding_dict) = dict.get::<Dict<'_>>(ENCODING) {
-        if let Some(differences) = encoding_dict.get::<Array<'_>>(DIFFERENCES) {
-            let entries = differences.iter::<Object<'_>>();
-
-            let mut code = 0_i64;
-
-            for obj in entries {
-                match obj {
-                    Object::Number(num) => {
-                        code = num.as_i64();
-                    }
-                    Object::Name(name) => {
-                        if let Ok(code) = code.try_into() {
-                            map.insert(code, name.as_str().to_string());
-                        }
-                        code += 1;
-                    }
-                    _ => {}
-                }
-            }
-        }
-
-        (
-            get_encoding_base(&encoding_dict, Name::new_unescaped(BASE_ENCODING)),
-            map,
-        )
-    } else {
-        (
-            get_encoding_base(dict, Name::new_unescaped(ENCODING)),
-            FxHashMap::default(),
-        )
     }
 }
 
