@@ -1575,5 +1575,10 @@
     "id": "pattern_tiling_uncolored_stroke",
     "file": "pdfs/custom/pattern_tiling_uncolored_stroke.pdf",
     "svg": true
+  },
+  {
+    "id": "pattern_tiling_uncolored_text",
+    "file": "pdfs/custom/pattern_tiling_uncolored_text.pdf",
+    "svg": true
   }
 ]

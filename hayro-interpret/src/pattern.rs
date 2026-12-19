@@ -301,6 +301,10 @@ impl<'a, T: Device<'a>> Device<'a> for StencilPatternDevice<'a, '_, T> {
         props: DrawProps<'a>,
         draw_mode: &DrawMode,
     ) {
+        let props = DrawProps {
+            paint: self.paint.clone(),
+            ..props
+        };
         self.inner.draw_glyph_run(glyph_run, props, draw_mode);
     }
 
