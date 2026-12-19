@@ -5,7 +5,8 @@ use crate::cache::Cache;
 use crate::color::ColorSpace;
 use crate::context::Context;
 use crate::device::Device;
-use crate::interpret::state::{ActiveTransferFunction, PaintTarget};
+use crate::function::ActiveTransferFunction;
+use crate::interpret::state::PaintTarget;
 use crate::{
     BlendMode, CacheKey, Image, ImageDrawProps, LumaData, RasterImage, StencilImage,
     TransparencyGroup,
