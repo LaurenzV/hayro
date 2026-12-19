@@ -58,8 +58,9 @@ pub fn decode(data: &[u8], decoder: &mut impl Decoder, settings: &DecodeSettings
 
     match settings.encoding {
         EncodingMode::Group4 => group4::decode(&mut ctx, &mut reader, decoder)?,
-        EncodingMode::Group3_1D => group3::decode_1d(&mut ctx, &mut reader, decoder)?,
-        EncodingMode::Group3_2D => group3::decode_2d(&mut ctx, &mut reader, decoder)?,
+        EncodingMode::Group3_1D | EncodingMode::Group3_2D => {
+            group3::decode(&mut ctx, &mut reader, decoder)?;
+        }
     }
 
     reader.align();

@@ -1,5 +1,5 @@
 use crate::bit_reader::BitReader;
-use crate::context::{Color, DecoderContext, decode_2d_line};
+use crate::context::{DecoderContext, decode_2d_line};
 use crate::{DecodeError, Decoder, Result};
 
 pub(crate) fn decode(
@@ -8,14 +8,7 @@ pub(crate) fn decode(
     decoder: &mut impl Decoder,
 ) -> Result<()> {
     loop {
-        if ctx
-            .settings
-            .cancel
-            .as_ref()
-            .is_some_and(|cancel| cancel.is_cancelled())
-        {
-            return Err(DecodeError::Cancelled);
-        }
+        ctx.check_cancelled()?;
 
         // PDF allows EOLs; read at most an EOFB's two, as data after it can look like an EOL.
         let eol_count = if ctx.settings.end_of_block {
@@ -28,7 +21,7 @@ pub(crate) fn decode(
             break;
         }
 
-        if (ctx.settings.rows != 0 && ctx.decoded_rows == ctx.settings.rows) || reader.at_end() {
+        if ctx.all_rows_decoded() || reader.at_end() {
             break;
         }
 
@@ -38,8 +31,7 @@ pub(crate) fn decode(
             }
 
             if ctx.pixels_decoded > 0 {
-                ctx.color = Color::White;
-                ctx.push_pixels(ctx.line_width - ctx.pixels_decoded)?;
+                ctx.fill_line_white();
                 ctx.next_line(decoder);
             }
 
