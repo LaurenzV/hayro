@@ -1,13 +1,12 @@
 use crate::FontLoader;
 use crate::GlyphId;
 use crate::generated::{glyph_names, mac_os_roman, mac_roman};
+use crate::glyph_name::{glyph_name_to_unicode, unicode_from_name};
 use crate::outline::{OutlineFontData, OutlineSource};
 use crate::program::{CmapPlatform, CmapSubtable, FontProgram, ProgramKind};
 use crate::simple::{Encoding, SimpleEncoding, Widths};
 use crate::standard_font::{StandardFont, StandardKind, select_standard_font};
-use crate::{
-    FontFlags, glyph_name_to_unicode, read_to_unicode, strip_subset_prefix, unicode_from_name,
-};
+use crate::{FontFlags, read_to_unicode, strip_subset_prefix};
 use hayro_cmap::{BfString, CMap};
 use hayro_syntax::object::Dict;
 use hayro_syntax::object::Name;
