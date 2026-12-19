@@ -8,7 +8,7 @@ use crate::object::dict::keys::{DECODE_PARMS, DP, F, FILTER, IDENTITY, LENGTH, N
 use crate::object::{Array, ObjectIdentifier};
 use crate::object::{Object, ObjectLike, ObjectRefLike};
 use crate::reader::Reader;
-use crate::reader::{Readable, ReaderContext, ReaderExt, Skippable};
+use crate::reader::{Readable, ReaderContext, ReaderExt};
 use crate::trivia::is_white_space_character;
 use crate::util::find_needle;
 use alloc::borrow::Cow;
@@ -216,14 +216,6 @@ impl Display for Stream<'_> {
     }
 }
 
-impl Skippable for Stream<'_> {
-    fn skip(_: &mut Reader<'_>, _: bool) -> Option<()> {
-        // A stream can never appear in a dict/array, so it should never be skipped.
-
-        None
-    }
-}
-
 impl<'a> Readable<'a> for Stream<'a> {
     fn read(_: &mut Reader<'a>, _: &ReaderContext<'a>) -> Option<Self> {
         None
@@ -266,8 +258,6 @@ impl<'a> ObjectRefLike<'a> for Stream<'a> {
 pub struct ImageDecodeParams {
     /// Whether the color space of the image is an indexed color space.
     pub is_indexed: bool,
-    /// The bits per component of the image, if that information is available.
-    pub bpc: Option<u8>,
     /// The components per channel of the image, if that information is available.
     pub num_components: Option<u8>,
     /// A hint for the desired image dimensions.
@@ -285,10 +275,6 @@ pub enum DecodeFailure {
     ImageDecode,
     /// A data stream failed to decode.
     StreamDecode,
-    /// A failure occurred while decrypting a file.
-    Decryption,
-    /// An unknown failure occurred.
-    Unknown,
 }
 
 /// The result of applying a filter.

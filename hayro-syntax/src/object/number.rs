@@ -239,12 +239,6 @@ int_num!(u16);
 int_num!(usize);
 int_num!(u8);
 
-impl Skippable for f32 {
-    fn skip(r: &mut Reader<'_>, is_content_stream: bool) -> Option<()> {
-        r.skip::<Number>(is_content_stream).map(|_| {})
-    }
-}
-
 impl Readable<'_> for f32 {
     fn read(r: &mut Reader<'_>, _: &ReaderContext<'_>) -> Option<Self> {
         r.read_without_context::<Number>()
@@ -264,12 +258,6 @@ impl TryFrom<Object<'_>> for f32 {
 }
 
 impl ObjectLike<'_> for f32 {}
-
-impl Skippable for f64 {
-    fn skip(r: &mut Reader<'_>, is_content_stream: bool) -> Option<()> {
-        r.skip::<Number>(is_content_stream).map(|_| {})
-    }
-}
 
 impl Readable<'_> for f64 {
     fn read(r: &mut Reader<'_>, _: &ReaderContext<'_>) -> Option<Self> {

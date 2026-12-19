@@ -6,11 +6,11 @@ pub mod ops;
 use crate::content::ops::TypedInstruction;
 use crate::object;
 use crate::object::dict::InlineImageDict;
-use crate::object::name::{Name, skip_name_like};
+use crate::object::name::Name;
 use crate::object::skip_stray_token;
 use crate::object::{Array, Number, Object, Stream};
 use crate::reader::Reader;
-use crate::reader::{Readable, ReaderContext, ReaderExt, Skippable};
+use crate::reader::{Readable, ReaderContext, ReaderExt};
 use crate::trivia::{is_regular_character, is_white_space_character};
 use crate::util::find_needle;
 use alloc::vec::Vec;
@@ -147,12 +147,6 @@ impl Deref for Operator<'_> {
 
     fn deref(&self) -> &Self::Target {
         self.0.as_ref()
-    }
-}
-
-impl Skippable for Operator<'_> {
-    fn skip(r: &mut Reader<'_>, _: bool) -> Option<()> {
-        skip_name_like(r, false).map(|_| ())
     }
 }
 

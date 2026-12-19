@@ -1,5 +1,4 @@
 use crate::reader::Reader;
-use crate::reader::{Readable, ReaderContext, ReaderExt, Skippable};
 
 const WHITE_SPACE_CHARACTER_TABLE: [bool; 256] = build_white_space_table();
 
@@ -15,25 +14,11 @@ pub(crate) fn is_regular_character(char: u8) -> bool {
     REGULAR_CHARACTER_TABLE[char as usize]
 }
 
-#[derive(Debug, Eq, PartialEq, Clone, Hash)]
-pub(crate) struct Comment<'a>(pub(crate) &'a [u8]);
+pub(crate) fn skip_comment(r: &mut Reader<'_>) -> Option<()> {
+    r.forward_tag(b"%")?;
+    r.forward_while(|b| !is_eol_character(b));
 
-impl Skippable for Comment<'_> {
-    fn skip(r: &mut Reader<'_>, _: bool) -> Option<()> {
-        r.forward_tag(b"%")?;
-        r.forward_while(|b| !is_eol_character(b));
-
-        Some(())
-    }
-}
-
-impl<'a> Readable<'a> for Comment<'a> {
-    fn read(r: &mut Reader<'a>, _: &ReaderContext<'_>) -> Option<Self> {
-        let bytes = r.skip::<Comment<'_>>(false)?;
-        let bytes = bytes.get(1..bytes.len()).unwrap();
-
-        Some(Comment(bytes))
-    }
+    Some(())
 }
 
 const fn build_white_space_table() -> [bool; 256] {
