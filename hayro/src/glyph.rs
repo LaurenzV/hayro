@@ -30,10 +30,6 @@ impl Renderer<'_> {
         match draw_mode {
             DrawMode::Fill(_) => self.fill_outline_run(glyph_run, &props),
             DrawMode::Stroke(stroke) => self.stroke_outline_run(glyph_run, &props, stroke),
-            DrawMode::FillAndStroke(_, stroke) => {
-                self.fill_outline_run(glyph_run, &props);
-                self.stroke_outline_run(glyph_run, &props, stroke);
-            }
             DrawMode::Invisible => {}
         }
     }
@@ -52,10 +48,6 @@ impl Renderer<'_> {
                     Self::fill_glyph(self, glyph, props.clone(), transform, hint);
                 }
                 DrawMode::Stroke(stroke) => {
-                    Self::stroke_glyph(self, glyph, props.clone(), transform, stroke);
-                }
-                DrawMode::FillAndStroke(_, stroke) => {
-                    Self::fill_glyph(self, glyph, props.clone(), transform, hint);
                     Self::stroke_glyph(self, glyph, props.clone(), transform, stroke);
                 }
                 DrawMode::Invisible => {}

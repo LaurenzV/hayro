@@ -112,10 +112,6 @@ impl Renderer<'_> {
             DrawMode::Stroke(s) => {
                 Self::stroke_path(self, path, props, s, false);
             }
-            DrawMode::FillAndStroke(f, s) => {
-                Self::fill_path(self, path, props.clone(), *f);
-                Self::stroke_path(self, path, props, s, false);
-            }
             DrawMode::Invisible => {}
         }
     }
@@ -145,11 +141,6 @@ impl Renderer<'_> {
             DrawMode::Stroke(s) => {
                 let path = rect.to_path(0.1);
                 Self::stroke_path(self, &path, props, s, false);
-            }
-            DrawMode::FillAndStroke(fill_rule, stroke_props) => {
-                self.draw_rect(rect, props.clone(), &DrawMode::Fill(*fill_rule));
-                let path = rect.to_path(0.1);
-                Self::stroke_path(self, &path, props, stroke_props, false);
             }
             DrawMode::Invisible => {}
         }
