@@ -15,7 +15,7 @@ use hayro_syntax::{DecryptionError, LoadPdfError};
 use image::buffer::ConvertBuffer;
 use image::{RgbImage, RgbaImage};
 use resvg::tiny_skia::{Color, Pixmap, PixmapPaint};
-use resvg::usvg::{Options, Transform, Tree};
+use resvg::usvg::{Options, Resolvers, Transform, Tree};
 use std::collections::BTreeMap;
 use std::ops::RangeInclusive;
 use std::path::PathBuf;
@@ -247,7 +247,8 @@ pub(crate) fn render_svg(
                 std::fs::write(dir.join(format!("{name}_{idx}.svg")), svg.as_bytes()).unwrap();
             }
 
-            let tree = Tree::from_data(svg.as_bytes(), &Options::default()).unwrap();
+            let tree = Tree::from_data(svg.as_bytes(), &Options::default(), &Resolvers::default())
+                .unwrap();
             let mut rendered = Pixmap::new(
                 tree.size().width().ceil() as u32,
                 tree.size().height().ceil() as u32,

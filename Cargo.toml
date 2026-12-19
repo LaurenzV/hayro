@@ -44,12 +44,12 @@ bitflags = { version = "2.10" }
 bytemuck = { version = "1" }
 image = { version = "0.25", default-features = false }
 kurbo = { version = "0.13.2" }
-resvg = { version = "0.47.0" }
+resvg = { version = "0.51.0" }
 flate2 = { version = "1" }
-miniz_oxide = { version = "0.8", default-features = false, features = ["with-alloc"] }
+miniz_oxide = { version = "0.9", default-features = false, features = ["with-alloc"] }
 zlib-rs = { version = "0.6.8", default-features = false, features = ["rust-allocator"] }
-phf = { version = "0.13.1", default-features = false }
-moxcms = { version = "0.8.1" }
+phf = { version = "0.14", default-features = false }
+moxcms = { version = "0.9.3" }
 rustc-hash = { version = "2" }
 siphasher = "1"
 skrifa = { version = "0.50.0", features = ["type1"] }
@@ -58,11 +58,11 @@ pdf-writer = "0.16"
 xmlwriter = { version = "0.1" }
 base64 = { version = "0.22" }
 zune-jpeg = { version = "0.5", default-features = false }
-vello_cpu = { version = "0.4", default-features = false, features = ["std", "png", "u8_pipeline"] }
+vello_cpu = { version = "0.5", default-features = false, features = ["std", "png", "u8_pipeline"] }
 pic-scale = { version = "0.7.12", default-features = false }
 fearless_simd = "1.0.0"
 jxl_simd = { version = "0.8.0", features = ["all-simd"] }
-brotli = { version = "8", default-features = false, features = ["std"] }
+brotli = { version = "9", default-features = false, features = ["std"] }
 memchr = { version = "2.8.0", default-features = false, features = ["alloc"] }
 
 [workspace.lints]

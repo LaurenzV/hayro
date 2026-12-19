@@ -9,7 +9,9 @@ use hayro::hayro_interpret::util::TransformExt;
 use hayro::hayro_syntax::Pdf;
 use hayro::kurbo::Affine;
 use hayro::vello_cpu::color::palette::css::{TRANSPARENT, WHITE};
-use hayro::vello_cpu::{Pixmap, RasterizerSettings, RenderContext, Resources, TargetInit};
+use hayro::vello_cpu::{
+    Pixmap, RasterizerSettings, RenderContext, ResetOptions, Resources, TargetInit,
+};
 use hayro::{PixmapSettings, RenderCache, RenderSettings, render, render_into};
 use std::path::Path;
 use std::sync::Arc;
@@ -134,7 +136,10 @@ fn render_advanced(pdf: &Pdf, interpreter_settings: &InterpreterSettings, output
         let (width, height) = page.render_dimensions();
 
         // Reset the context and pixmap to the requested size.
-        ctx.reset_and_resize(width as u16, height as u16);
+        ctx.reset_with(ResetOptions {
+            size: Some((width as u16, height as u16)),
+            shrink: false,
+        });
         pixmap.resize(ctx.width(), ctx.height());
 
         // Zoom in by 50%, keeping the page center at the viewport center.
