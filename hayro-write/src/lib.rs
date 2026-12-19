@@ -21,7 +21,6 @@ use hayro_syntax::object::dict::keys::{
 use hayro_syntax::page::{Page, Resources, Rotation};
 use pdf_writer::{Chunk, Content, Filter, Finish, Name, Rect, Ref};
 use rustc_hash::FxHashMap;
-use std::collections::HashSet;
 use std::ops::Deref;
 use std::ops::DerefMut;
 
@@ -38,7 +37,8 @@ pub fn extract<'a>(
     queries: &[ExtractionQuery],
 ) -> Result<ExtractionResult, ExtractionError> {
     let pages = pdf.pages();
-    let mut ctx = ExtractionContext::new(new_ref, pdf, chunk_settings);
+    let mut ctx = ExtractionContext::new(new_ref, pdf);
+    let mut chunk = Chunk::with_settings(chunk_settings);
 
     for query in queries {
         let page = pages
@@ -48,23 +48,19 @@ pub fn extract<'a>(
         let root_ref = ctx.new_ref();
 
         let res = match query.query_type {
-            ExtractionQueryType::XObject => write_xobject(page, root_ref, &mut ctx),
-            ExtractionQueryType::Page => write_page(page, root_ref, query.page_index, &mut ctx),
+            ExtractionQueryType::XObject => write_xobject(page, root_ref, &mut chunk, &mut ctx),
+            ExtractionQueryType::Page => {
+                write_page(page, root_ref, query.page_index, &mut chunk, &mut ctx)
+            }
         };
 
         ctx.root_refs.push(res.map(|_| root_ref));
     }
 
-    write_dependencies(pdf, &mut ctx);
-
-    let mut global_chunk = Chunk::with_settings(chunk_settings);
-
-    for chunk in &ctx.chunks {
-        global_chunk.extend(chunk);
-    }
+    write_dependencies(&mut chunk, &mut ctx);
 
     Ok(ExtractionResult {
-        chunk: global_chunk,
+        chunk,
         root_refs: ctx.root_refs,
         page_tree_parent_ref: ctx.page_tree_parent_ref,
     })
@@ -225,49 +221,42 @@ pub fn extract_pages_as_xobject_to_pdf(hayro_pdf: &Pdf, page_indices: &[usize]) 
 }
 
 struct ExtractionContext<'a> {
-    chunks: Vec<Chunk>,
-    visited_objects: HashSet<ObjRef>,
     to_visit_refs: Vec<ObjRef>,
-    valid_ref_cache: FxHashMap<ObjRef, bool>,
     root_refs: Vec<Result<Ref, ExtractionError>>,
     pdf: &'a Pdf,
     new_ref: Box<dyn FnMut() -> Ref + 'a>,
-    ref_map: FxHashMap<ObjRef, Ref>,
+    ref_map: FxHashMap<ObjRef, Option<Ref>>,
     cached_content_streams: FxHashMap<usize, Ref>,
     page_tree_parent_ref: Ref,
-    chunk_settings: ChunkSettings,
 }
 
 impl<'a> ExtractionContext<'a> {
-    fn map_ref(&mut self, ref_: ObjRef) -> Ref {
-        if let Some(ref_) = self.ref_map.get(&ref_) {
-            *ref_
-        } else {
-            let new_ref = self.new_ref();
-            self.ref_map.insert(ref_, new_ref);
-
-            new_ref
+    fn map_ref(&mut self, ref_: ObjRef) -> Option<Ref> {
+        if let Some(mapped) = self.ref_map.get(&ref_) {
+            return *mapped;
         }
+
+        let exists = self.pdf.xref().get::<Object<'_>>(ref_.into()).is_some();
+        let mapped = exists.then(|| self.new_ref());
+        self.ref_map.insert(ref_, mapped);
+
+        if mapped.is_some() {
+            self.to_visit_refs.push(ref_);
+        }
+
+        mapped
     }
 
-    fn new(
-        mut new_ref: Box<dyn FnMut() -> Ref + 'a>,
-        pdf: &'a Pdf,
-        chunk_settings: ChunkSettings,
-    ) -> Self {
+    fn new(mut new_ref: Box<dyn FnMut() -> Ref + 'a>, pdf: &'a Pdf) -> Self {
         let page_tree_parent_ref = new_ref();
         Self {
-            chunks: vec![],
-            visited_objects: HashSet::new(),
             to_visit_refs: Vec::new(),
-            valid_ref_cache: FxHashMap::default(),
             pdf,
             new_ref,
             ref_map: FxHashMap::default(),
             cached_content_streams: FxHashMap::default(),
             root_refs: Vec::new(),
             page_tree_parent_ref,
-            chunk_settings,
         }
     }
 
@@ -279,9 +268,9 @@ impl<'a> ExtractionContext<'a> {
 fn write_xobject(
     page: &Page<'_>,
     xobj_ref: Ref,
+    chunk: &mut Chunk,
     ctx: &mut ExtractionContext<'_>,
 ) -> Result<(), ExtractionError> {
-    let mut chunk = Chunk::with_settings(ctx.chunk_settings);
     let encoded_stream = deflate_encode(page.page_stream().unwrap_or(b""));
     let mut x_object = chunk.form_xobject(xobj_ref, &encoded_stream);
     x_object.deref_mut().filter(Filter::FlateDecode);
@@ -315,7 +304,6 @@ fn write_xobject(
     }
 
     x_object.finish();
-    ctx.chunks.push(chunk);
 
     Ok(())
 }
@@ -324,9 +312,9 @@ fn write_page(
     page: &Page<'_>,
     page_ref: Ref,
     page_idx: usize,
+    chunk: &mut Chunk,
     ctx: &mut ExtractionContext<'_>,
 ) -> Result<(), ExtractionError> {
-    let mut chunk = Chunk::with_settings(ctx.chunk_settings);
     // Only content streams are shared: Acrobat rejects duplicate page references in the page tree.
     let stream_ref = if let Some(cached) = ctx.cached_content_streams.get(&page_idx) {
         *cached
@@ -368,24 +356,15 @@ fn write_page(
 
     pdf_page.finish();
 
-    ctx.chunks.push(chunk);
-
     Ok(())
 }
 
-fn write_dependencies(pdf: &Pdf, ctx: &mut ExtractionContext<'_>) {
+fn write_dependencies(chunk: &mut Chunk, ctx: &mut ExtractionContext<'_>) {
     while let Some(ref_) = ctx.to_visit_refs.pop() {
-        if ctx.visited_objects.contains(&ref_) {
-            continue;
-        }
-
-        let mut chunk = Chunk::with_settings(ctx.chunk_settings);
-        if let Some(object) = pdf.xref().get::<Object<'_>>(ref_.into()) {
-            let new_ref = ctx.map_ref(ref_);
-            object.write_indirect(&mut chunk, new_ref, ctx);
-            ctx.chunks.push(chunk);
-
-            ctx.visited_objects.insert(ref_);
+        if let Some(object) = ctx.pdf.xref().get::<Object<'_>>(ref_.into())
+            && let Some(new_ref) = ctx.map_ref(ref_)
+        {
+            object.write_indirect(chunk, new_ref, ctx);
         }
     }
 }

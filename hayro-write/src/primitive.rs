@@ -5,7 +5,7 @@ use hayro_syntax::object::dict::keys::{
     AF, DECODE_PARMS, DP, FILTER, LAST_MODIFIED, LENGTH, METADATA, OC, OPI, PIECE_INFO, PT_DATA,
     REF, STRUCT_PARENT, STRUCT_PARENTS,
 };
-use hayro_syntax::object::{MaybeRef, Null, Number, ObjectIdentifier, Stream};
+use hayro_syntax::object::{MaybeRef, Null, Number, Stream};
 use hayro_syntax::object::{Object, array, dict};
 use pdf_writer::{Chunk, Dict, Obj, Ref};
 use std::collections::HashSet;
@@ -20,17 +20,9 @@ pub(crate) trait WriteDirect {
 impl WriteDirect for object::ObjRef {
     fn write_direct(&self, obj: Obj<'_>, ctx: &mut ExtractionContext<'_>) {
         // A ref to a missing object would dangle in the output chunk, so write null instead.
-        let valid = *ctx.valid_ref_cache.entry(*self).or_insert_with(|| {
-            let id = ObjectIdentifier::new(self.obj_number, self.gen_number);
-            ctx.pdf.xref().get::<Object<'_>>(id).is_some()
-        });
-
-        if valid {
-            ctx.to_visit_refs.push(*self);
-            let mapped_ref = ctx.map_ref(*self);
-            obj.primitive(mapped_ref);
-        } else {
-            obj.primitive(pdf_writer::Null);
+        match ctx.map_ref(*self) {
+            Some(mapped_ref) => obj.primitive(mapped_ref),
+            None => obj.primitive(pdf_writer::Null),
         }
     }
 }
