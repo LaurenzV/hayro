@@ -46,16 +46,19 @@ impl<'a> Name<'a> {
     }
 }
 
-pub(crate) fn parse_literal<'a>(r: &mut Reader<'a>) -> Option<&'a [u8]> {
+pub(crate) fn parse_slashed<'a>(r: &mut Reader<'a>) -> Option<Name<'a>> {
     r.forward_tag(b"/")?;
+    let immediate = r.forward_tag(b"/").is_some();
+
     let start = r.offset();
     r.forward_while(is_regular);
-    r.range(start..r.offset())
-}
+    let data = r.range(start..r.offset())?;
 
-pub(crate) fn parse_immediate<'a>(r: &mut Reader<'a>) -> Option<&'a [u8]> {
-    r.forward_tag(b"/")?;
-    parse_literal(r)
+    Some(if immediate {
+        Name::new_immediate(data)
+    } else {
+        Name::new(data, true)
+    })
 }
 
 pub(crate) fn parse_executable<'a>(r: &mut Reader<'a>) -> Option<&'a [u8]> {
@@ -80,7 +83,7 @@ mod tests {
 
     fn read_literal(input: &[u8]) -> Option<Name<'_>> {
         let mut r = Reader::new(input);
-        parse_literal(&mut r).map(|d| Name::new(d, true))
+        parse_slashed(&mut r)
     }
 
     fn read_executable(input: &[u8]) -> Option<Name<'_>> {
@@ -117,16 +120,14 @@ mod tests {
     #[test]
     fn literal_stops_at_delimiter() {
         let mut r = Reader::new(b"/Name(rest");
-        let data = parse_literal(&mut r).unwrap();
-        assert_eq!(data, b"Name");
+        assert_eq!(parse_slashed(&mut r).unwrap().as_bytes(), b"Name");
         assert_eq!(r.peek_byte(), Some(b'('));
     }
 
     #[test]
     fn literal_stops_at_whitespace() {
         let mut r = Reader::new(b"/Name rest");
-        let data = parse_literal(&mut r).unwrap();
-        assert_eq!(data, b"Name");
+        assert_eq!(parse_slashed(&mut r).unwrap().as_bytes(), b"Name");
         assert_eq!(r.peek_byte(), Some(b' '));
     }
 
@@ -138,14 +139,17 @@ mod tests {
     #[test]
     fn immediate_simple() {
         let mut r = Reader::new(b"//Helvetica ");
-        assert_eq!(parse_immediate(&mut r), Some(&b"Helvetica"[..]));
+        assert_eq!(
+            parse_slashed(&mut r),
+            Some(Name::new_immediate(b"Helvetica"))
+        );
         assert_eq!(r.peek_byte(), Some(b' '));
     }
 
     #[test]
     fn immediate_empty() {
         let mut r = Reader::new(b"//(x)");
-        assert_eq!(parse_immediate(&mut r), Some(&b""[..]));
+        assert_eq!(parse_slashed(&mut r), Some(Name::new_immediate(b"")));
         assert_eq!(r.peek_byte(), Some(b'('));
     }
 
