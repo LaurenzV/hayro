@@ -24,7 +24,13 @@ pub(crate) fn tests() -> Vec<Test> {
                     svg_render_settings(),
                     entry.range.clone(),
                 );
-                check(Suite::Svg, &entry.name, pages, entry.max_diff_pixels)
+                check(
+                    Suite::Svg,
+                    entry.kind,
+                    &entry.stem,
+                    pages,
+                    entry.max_diff_pixels,
+                )
             })
         })
         .collect()

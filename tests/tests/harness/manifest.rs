@@ -37,6 +37,8 @@ pub(crate) fn entries() -> &'static [Entry] {
 
 pub(crate) struct Entry {
     pub(crate) name: String,
+    pub(crate) kind: &'static str,
+    pub(crate) stem: String,
     pub(crate) file: String,
     pub(crate) range: Option<RangeInclusive<usize>>,
     pub(crate) password: String,
@@ -47,7 +49,7 @@ pub(crate) struct Entry {
 }
 
 impl Entry {
-    fn parse(value: &Value, kind: &str, downloaded_by_default: bool) -> Self {
+    fn parse(value: &Value, kind: &'static str, downloaded_by_default: bool) -> Self {
         let empty = Map::new();
         let (id, fields) = match value {
             Value::String(id) => (id.as_str(), &empty),
@@ -57,7 +59,7 @@ impl Entry {
 
         let stub = id.replace(['-', '.'], "_");
         let name = if kind == "custom" {
-            stub
+            stub.clone()
         } else {
             format!("{kind}_{stub}")
         };
@@ -82,6 +84,8 @@ impl Entry {
 
         Self {
             name,
+            kind,
+            stem: stub,
             file,
             range: page_range(fields),
             password: fields

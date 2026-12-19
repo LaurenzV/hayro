@@ -223,7 +223,7 @@ pub(crate) fn tests() -> Vec<Test> {
                 &RenderSettings::default(),
                 None,
             );
-            check(Suite::Write, snapshot, rendered, 0)
+            check(Suite::Write, "custom", snapshot, rendered, 0)
         })
     });
 
