@@ -99,11 +99,6 @@ impl<'a> ArithmeticDecoder<'a> {
         self.markers_seen > MAX_MARKERS
     }
 
-    #[inline(always)]
-    pub(crate) fn read_bit(&mut self, context: &mut ArithmeticDecoderContext) -> u32 {
-        self.decode(context)
-    }
-
     // Decodes `count` MPS at once if none would renormalize; otherwise decodes nothing and returns false.
     #[inline(always)]
     pub(crate) fn decode_mps_run(&mut self, context: ArithmeticDecoderContext, count: u32) -> bool {
@@ -119,7 +114,7 @@ impl<'a> ArithmeticDecoder<'a> {
     }
 
     #[inline(always)]
-    fn decode(&mut self, context: &mut ArithmeticDecoderContext) -> u32 {
+    pub(crate) fn read_bit(&mut self, context: &mut ArithmeticDecoderContext) -> u32 {
         let qe_entry = &QE_TABLE[context.index() as usize];
 
         self.a -= qe_entry.qe;
@@ -197,35 +192,6 @@ impl<'a> ArithmeticDecoder<'a> {
             self.c <<= batch;
             self.shift_count -= batch;
         }
-    }
-
-    #[inline(always)]
-    #[allow(unused, reason = "for reference")]
-    fn exchange_lps(&mut self, context: &mut ArithmeticDecoderContext, qe_entry: &QeData) -> u32 {
-        let cond = (self.a < qe_entry.qe) as u32;
-        let inv_cond = 1 - cond;
-
-        self.a = qe_entry.qe;
-        let d = context.mps() ^ inv_cond;
-        context.xor_mps(inv_cond & (qe_entry.switch as u32));
-        let cond_u8 = cond as u8;
-        let inv_cond_u8 = inv_cond as u8;
-        context.set_index(cond_u8 * qe_entry.nmps + inv_cond_u8 * qe_entry.nlps);
-
-        d
-    }
-
-    #[inline(always)]
-    #[allow(unused, reason = "for reference")]
-    fn exchange_mps(&mut self, context: &mut ArithmeticDecoderContext, qe_entry: &QeData) -> u32 {
-        let cond = (self.a < qe_entry.qe) as u32;
-        let inv_cond = 1 - cond;
-        let d = context.mps() ^ cond;
-        context.xor_mps(cond & (qe_entry.switch as u32));
-        let cond_u8 = cond as u8;
-        let inv_cond_u8 = inv_cond as u8;
-        context.set_index(cond_u8 * qe_entry.nlps + inv_cond_u8 * qe_entry.nmps);
-        d
     }
 
     #[inline(always)]

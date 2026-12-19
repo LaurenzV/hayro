@@ -613,7 +613,7 @@ impl PageSize {
         Ok(Self {
             width: page_info.width,
             height,
-            default_pixel: page_info.flags.default_pixel != 0,
+            default_pixel: page_info.default_pixel,
         })
     }
 }

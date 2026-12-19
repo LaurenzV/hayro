@@ -92,7 +92,6 @@ impl SegmentType {
 pub(crate) struct SegmentHeader {
     pub(crate) segment_number: u32,
     pub(crate) segment_type: SegmentType,
-    pub(crate) _retain_flag: bool,
     pub(crate) page_association: u32,
     pub(crate) referred_to_segments: Vec<u32>,
     pub(crate) data_length: Option<u32>,
@@ -116,8 +115,6 @@ pub(crate) fn parse_segment_header(reader: &mut Reader<'_>, strict: bool) -> Res
     }
 
     let page_association_long = flags & 0x40 != 0;
-
-    let retain_flag = flags & 0x80 == 0;
 
     let count_and_retention = reader.read_byte().ok_or(ParseError::UnexpectedEof)?;
     let short_count = (count_and_retention >> 5) & 0x07;
@@ -185,7 +182,6 @@ pub(crate) fn parse_segment_header(reader: &mut Reader<'_>, strict: bool) -> Res
     Ok(SegmentHeader {
         segment_number,
         segment_type,
-        _retain_flag: retain_flag,
         page_association,
         referred_to_segments,
         data_length,
@@ -260,7 +256,6 @@ mod tests {
         assert_eq!(header.segment_number, 32);
 
         assert_eq!(header.segment_type, SegmentType::ImmediateTextRegion);
-        assert!(!header._retain_flag);
 
         assert_eq!(header.referred_to_segments, vec![2, 30, 5]);
 
@@ -296,7 +291,6 @@ mod tests {
         assert_eq!(header.segment_number, 564);
 
         assert_eq!(header.segment_type, SegmentType::SymbolDictionary);
-        assert!(header._retain_flag);
 
         assert_eq!(
             header.referred_to_segments,

@@ -16,8 +16,6 @@ pub(crate) struct File<'a> {
 pub(crate) struct FileHeader {
     pub(crate) organization: FileOrganization,
     pub(crate) number_of_pages: Option<u32>,
-    pub(crate) _uses_extended_templates: bool,
-    pub(crate) _contains_coloured_regions: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -83,10 +81,6 @@ fn parse_file_header(reader: &mut Reader<'_>) -> Result<FileHeader> {
 
     let unknown_page_count = flags & 0x02 != 0;
 
-    let uses_extended_templates = flags & 0x04 != 0;
-
-    let contains_coloured_regions = flags & 0x08 != 0;
-
     if flags & 0xF0 != 0 {
         bail!(FormatError::ReservedBits);
     }
@@ -100,8 +94,6 @@ fn parse_file_header(reader: &mut Reader<'_>) -> Result<FileHeader> {
     Ok(FileHeader {
         organization,
         number_of_pages,
-        _uses_extended_templates: uses_extended_templates,
-        _contains_coloured_regions: contains_coloured_regions,
     })
 }
 
