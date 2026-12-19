@@ -13,7 +13,10 @@ use crate::cancel::{Cancel, WORD_WORK, WorkCounter};
 use crate::error::{
     FormatError, HuffmanError, OverflowError, ParseError, Result, SymbolError, bail,
 };
-use crate::huffman_table::{HuffmanTable, StandardHuffmanTables, TableLine};
+use crate::huffman_table::{
+    HuffmanTable, TABLE_A, TABLE_F, TABLE_G, TABLE_H, TABLE_I, TABLE_J, TABLE_K, TABLE_L, TABLE_M,
+    TABLE_N, TABLE_O, TableLine,
+};
 use crate::integer_decoder::IntegerDecoder;
 use crate::memory::MemoryBudget;
 use crate::reader::Reader;
@@ -23,8 +26,7 @@ use crate::sync::Arc;
 pub(crate) fn decode(
     header: &TextRegionHeader<'_>,
     symbols: &[&Arc<Bitmap>],
-    referred_tables: &[HuffmanTable],
-    standard_tables: &StandardHuffmanTables,
+    referred_tables: &[&HuffmanTable],
     scratch: &mut DecodeState<'_>,
 ) -> Result<RegionBitmap> {
     let mut bitmap = Bitmap::new_with(
@@ -36,14 +38,7 @@ pub(crate) fn decode(
         scratch.budget,
     )?;
 
-    decode_into(
-        header,
-        symbols,
-        referred_tables,
-        standard_tables,
-        &mut bitmap,
-        scratch,
-    )?;
+    decode_into(header, symbols, referred_tables, &mut bitmap, scratch)?;
 
     Ok(RegionBitmap {
         bitmap,
@@ -54,8 +49,7 @@ pub(crate) fn decode(
 pub(crate) fn decode_into(
     header: &TextRegionHeader<'_>,
     symbols: &[&Arc<Bitmap>],
-    referred_tables: &[HuffmanTable],
-    standard_tables: &StandardHuffmanTables,
+    referred_tables: &[&HuffmanTable],
     bitmap: &mut Bitmap,
     scratch: &mut DecodeState<'_>,
 ) -> Result<()> {
@@ -67,13 +61,8 @@ pub(crate) fn decode_into(
 
     if header.flags.use_huffman {
         let mut reader = Reader::new(header.data);
-        let ctx = DecodeContext::new_huffman(
-            &mut reader,
-            header,
-            referred_tables,
-            standard_tables,
-            scratch.contexts,
-        )?;
+        let ctx =
+            DecodeContext::new_huffman(&mut reader, header, referred_tables, scratch.contexts)?;
         decode_with(
             ctx,
             SymbolBitmaps::new(symbols, &[]),
@@ -340,15 +329,14 @@ impl<'a, 'b> DecodeContext<'a, 'b> {
     pub(crate) fn new_huffman(
         reader: &'a mut Reader<'b>,
         header: &'a TextRegionHeader<'_>,
-        referred_tables: &'a [HuffmanTable],
-        standard_tables: &'a StandardHuffmanTables,
+        referred_tables: &'a [&'a HuffmanTable],
         gr_contexts: &'a mut [ArithmeticDecoderContext],
     ) -> Result<Self> {
         let huffman_flags = header
             .huffman_flags
             .as_ref()
             .ok_or(HuffmanError::InvalidSelection)?;
-        let tables = select_huffman_tables(huffman_flags, referred_tables, standard_tables)?;
+        let tables = select_huffman_tables(huffman_flags, referred_tables)?;
         let symbol_codes = header
             .symbol_id_table
             .as_ref()
@@ -602,7 +590,7 @@ pub(crate) struct TextRegionHuffmanTables<'a> {
     refinement_size: &'a HuffmanTable,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub(crate) struct TextRegionHeader<'a> {
     pub(crate) region_info: RegionSegmentInfo,
     pub(crate) flags: TextRegionFlags,
@@ -620,7 +608,7 @@ impl TextRegionHeader<'_> {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub(crate) enum SymbolIdCodes {
     Table(HuffmanTable),
     Uniform(u8),
@@ -774,13 +762,12 @@ enum SymbolBitmap {
 
 fn select_huffman_tables<'a>(
     flags: &TextRegionHuffmanFlags,
-    custom_tables: &'a [HuffmanTable],
-    standard_tables: &'a StandardHuffmanTables,
+    custom_tables: &'a [&'a HuffmanTable],
 ) -> Result<TextRegionHuffmanTables<'a>> {
     let mut custom_table_idx = 0;
 
     let mut get_custom = || -> Result<&'a HuffmanTable> {
-        let table = custom_tables
+        let table = *custom_tables
             .get(custom_table_idx)
             .ok_or(HuffmanError::MissingTables)?;
         custom_table_idx += 1;
@@ -788,58 +775,58 @@ fn select_huffman_tables<'a>(
     };
 
     let first_s = match flags.first_s_table {
-        0 => standard_tables.table_f(),
-        1 => standard_tables.table_g(),
+        0 => &TABLE_F,
+        1 => &TABLE_G,
         3 => get_custom()?,
         _ => bail!(HuffmanError::InvalidSelection),
     };
 
     let delta_s = match flags.delta_s_table {
-        0 => standard_tables.table_h(),
-        1 => standard_tables.table_i(),
-        2 => standard_tables.table_j(),
+        0 => &TABLE_H,
+        1 => &TABLE_I,
+        2 => &TABLE_J,
         3 => get_custom()?,
         _ => bail!(HuffmanError::InvalidSelection),
     };
 
     let delta_t = match flags.delta_t_table {
-        0 => standard_tables.table_k(),
-        1 => standard_tables.table_l(),
-        2 => standard_tables.table_m(),
+        0 => &TABLE_K,
+        1 => &TABLE_L,
+        2 => &TABLE_M,
         3 => get_custom()?,
         _ => bail!(HuffmanError::InvalidSelection),
     };
 
     let refinement_width = match flags.refinement_width_table {
-        0 => standard_tables.table_n(),
-        1 => standard_tables.table_o(),
+        0 => &TABLE_N,
+        1 => &TABLE_O,
         3 => get_custom()?,
         _ => bail!(HuffmanError::InvalidSelection),
     };
 
     let refinement_height = match flags.refinement_height_table {
-        0 => standard_tables.table_n(),
-        1 => standard_tables.table_o(),
+        0 => &TABLE_N,
+        1 => &TABLE_O,
         3 => get_custom()?,
         _ => bail!(HuffmanError::InvalidSelection),
     };
 
     let refinement_x = match flags.refinement_x_table {
-        0 => standard_tables.table_n(),
-        1 => standard_tables.table_o(),
+        0 => &TABLE_N,
+        1 => &TABLE_O,
         3 => get_custom()?,
         _ => bail!(HuffmanError::InvalidSelection),
     };
 
     let refinement_y = match flags.refinement_y_table {
-        0 => standard_tables.table_n(),
-        1 => standard_tables.table_o(),
+        0 => &TABLE_N,
+        1 => &TABLE_O,
         3 => get_custom()?,
         _ => bail!(HuffmanError::InvalidSelection),
     };
 
     let refinement_size = match flags.refinement_size_table {
-        0 => standard_tables.table_a(),
+        0 => &TABLE_A,
         1 => get_custom()?,
         _ => bail!(HuffmanError::InvalidSelection),
     };

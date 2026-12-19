@@ -36,7 +36,6 @@ mod file;
 mod gray_scale;
 mod huffman_table;
 mod integer_decoder;
-mod lazy;
 mod memory;
 mod page_info;
 mod reader;
@@ -65,7 +64,7 @@ use decode::symbol;
 use decode::symbol::{MAX_SYMBOLS, SymbolDictionary};
 use decode::text;
 use file::parse_file;
-use huffman_table::{HuffmanTable, StandardHuffmanTables};
+use huffman_table::HuffmanTable;
 use page_info::parse_page_information;
 use reader::Reader;
 use segment::{Segment, SegmentType};
@@ -257,7 +256,6 @@ impl Globals {
     fn from_segments(segments: &[Segment<'_>], settings: &DecodeSettings) -> Result<Self> {
         let strict = settings.strict;
         let mut dictionaries = Dictionaries::default();
-        let standard_tables = StandardHuffmanTables::default();
         let cancel = Cancel(settings.cancel.as_ref());
         let mut contexts = Vec::new();
         let mut budget = MemoryBudget::new(settings.memory_limit);
@@ -269,14 +267,7 @@ impl Globals {
 
         for seg in segments {
             cancel.check()?;
-            decode_dictionary_segment(
-                seg,
-                &mut dictionaries,
-                None,
-                &standard_tables,
-                &mut state,
-                strict,
-            )?;
+            decode_dictionary_segment(seg, &mut dictionaries, None, &mut state, strict)?;
         }
 
         Ok(Self { dictionaries })
@@ -748,7 +739,7 @@ impl Dictionaries {
         referred_segments: &[u32],
         globals: Option<&'a Globals>,
         strict: bool,
-    ) -> Result<(Vec<&'a Arc<Bitmap>>, Vec<HuffmanTable>)> {
+    ) -> Result<(Vec<&'a Arc<Bitmap>>, Vec<&'a HuffmanTable>)> {
         let mut symbols = Vec::new();
         let mut tables = Vec::new();
 
@@ -760,7 +751,7 @@ impl Dictionaries {
 
                 symbols.extend(dictionary.exported_symbols.iter());
             } else if let Some(table) = self.get_huffman_table(num, globals) {
-                tables.push(table.clone());
+                tables.push(table);
             } else if strict {
                 bail!(SegmentError::InvalidReference);
             }
@@ -795,7 +786,6 @@ fn decode_segments(
     )?;
     state.budget.retain(page_bitmap.memory_size());
     let mut page_state = PageState::new(size.default_pixel);
-    let standard_tables = StandardHuffmanTables::default();
 
     for seg in segments {
         cancel.check()?;
@@ -804,7 +794,6 @@ fn decode_segments(
             &mut page_bitmap,
             &mut page_state,
             globals,
-            &standard_tables,
             &mut state,
             strict,
         );
@@ -835,7 +824,6 @@ fn decode_segment(
     page_bitmap: &mut Bitmap,
     page_state: &mut PageState,
     globals: Option<&Globals>,
-    standard_tables: &StandardHuffmanTables,
     state: &mut DecodeState<'_>,
     strict: bool,
 ) -> Result<ControlFlow<()>> {
@@ -869,14 +857,9 @@ fn decode_segment(
         SegmentType::PatternDictionary
         | SegmentType::SymbolDictionary
         | SegmentType::Tables
-        | SegmentType::Extension => decode_dictionary_segment(
-            seg,
-            &mut page_state.dictionaries,
-            globals,
-            standard_tables,
-            state,
-            strict,
-        )?,
+        | SegmentType::Extension => {
+            decode_dictionary_segment(seg, &mut page_state.dictionaries, globals, state, strict)?;
+        }
         SegmentType::ImmediateTextRegion | SegmentType::ImmediateLosslessTextRegion => {
             let (symbols, referred_tables) = page_state.dictionaries.get_symbols_and_tables(
                 &seg.header.referred_to_segments,
@@ -891,17 +874,9 @@ fn decode_segment(
                 &header.region_info,
                 header.flags.default_pixel,
             ) {
-                text::decode_into(
-                    &header,
-                    &symbols,
-                    &referred_tables,
-                    standard_tables,
-                    page_bitmap,
-                    state,
-                )?;
+                text::decode_into(&header, &symbols, &referred_tables, page_bitmap, state)?;
             } else {
-                let region =
-                    text::decode(&header, &symbols, &referred_tables, standard_tables, state)?;
+                let region = text::decode(&header, &symbols, &referred_tables, state)?;
                 page_bitmap.combine(
                     &region.bitmap,
                     region.bitmap.x_location as i32,
@@ -920,7 +895,7 @@ fn decode_segment(
             )?;
 
             let header = text::parse(&mut reader, symbols.len() as u32, strict)?;
-            let region = text::decode(&header, &symbols, &referred_tables, standard_tables, state)?;
+            let region = text::decode(&header, &symbols, &referred_tables, state)?;
             page_state.store_region(seg.header.segment_number, region.bitmap, state.budget);
         }
         SegmentType::ImmediateHalftoneRegion | SegmentType::ImmediateLosslessHalftoneRegion => {
@@ -1040,7 +1015,6 @@ fn decode_dictionary_segment(
     seg: &Segment<'_>,
     dictionaries: &mut Dictionaries,
     globals: Option<&Globals>,
-    standard_tables: &StandardHuffmanTables,
     state: &mut DecodeState<'_>,
     strict: bool,
 ) -> Result<()> {
@@ -1075,7 +1049,6 @@ fn decode_dictionary_segment(
                 &header,
                 &input_symbols,
                 &referred_tables,
-                standard_tables,
                 retained_contexts,
                 state.budget,
                 state.cancel,
