@@ -5,7 +5,7 @@ use crate::font::{FontCache, PositionedGlyph, StandardFont};
 use crate::interpret::path::CurrentPath;
 use crate::interpret::stack::StateStack;
 use crate::interpret::state::{
-    ClipType, CompositingState, PaintData, PaintState, PaintTarget, State, TextState, TextStateFont,
+    ClipType, CompositingState, PaintState, PaintTarget, State, TextState, TextStateFont,
 };
 use crate::ocg::{OcgConfig, OcgState};
 use crate::util::{BezPathExt, Float64Ext};
@@ -183,19 +183,13 @@ impl<'a> Context<'a> {
         }
 
         let paint = self.paint(target);
-        let data = PaintData {
-            alpha: paint.alpha,
-            color: paint.color.clone(),
-            color_space: paint.color_space.clone(),
-            pattern: paint.pattern.clone(),
-            transfer_function: self.compositing().transfer_function.clone(),
-        };
+        let transfer_function = &self.compositing().transfer_function;
 
-        if data.color_space.is_pattern() || data.pattern.is_some() {
-            if let Some(mut pattern) = data.pattern {
-                pattern.set_opacity(data.alpha);
+        if paint.color_space.is_pattern() || paint.pattern.is_some() {
+            if let Some(mut pattern) = paint.pattern.clone() {
+                pattern.set_opacity(paint.alpha);
 
-                if let Some(tf) = &data.transfer_function {
+                if let Some(tf) = transfer_function {
                     pattern.set_transfer_function(tf.clone());
                 }
 
@@ -206,9 +200,9 @@ impl<'a> Context<'a> {
                 Paint::Color(Color::new(ColorSpace::device_gray(), smallvec![0.0], 0.0))
             }
         } else {
-            let color = Color::new(data.color_space, data.color, data.alpha);
+            let color = Color::new(paint.color_space.clone(), paint.color.clone(), paint.alpha);
 
-            if let Some(tf) = &data.transfer_function {
+            if let Some(tf) = transfer_function {
                 Paint::Color(Color::from_rgba(tf.apply(&color.to_rgba())))
             } else {
                 Paint::Color(color)

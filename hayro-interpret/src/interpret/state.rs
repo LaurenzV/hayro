@@ -9,7 +9,7 @@ use crate::pattern::Pattern;
 use crate::types::BlendMode;
 use crate::x_object::soft_mask::SoftMask;
 use hayro_syntax::content::ops::{LineCap, LineJoin};
-use hayro_syntax::object::dict::keys::{FONT, SMASK, TR, TR2};
+use hayro_syntax::object::dict::keys::{BM, CA, CA_NS, D, FONT, LC, LJ, LW, ML, SMASK, TR, TR2};
 use hayro_syntax::object::{Array, Dict, Name, Number, Object};
 use hayro_syntax::page::Resources;
 use kurbo::{Affine, BezPath, Vec2};
@@ -265,14 +265,6 @@ pub(crate) struct CompositingState<'a> {
     pub(crate) blend_mode: BlendMode,
 }
 
-pub(crate) struct PaintData<'a> {
-    pub(crate) alpha: f32,
-    pub(crate) color: ColorComponents,
-    pub(crate) color_space: ColorSpace,
-    pub(crate) pattern: Option<Pattern<'a>>,
-    pub(crate) transfer_function: Option<ActiveTransferFunction>,
-}
-
 #[derive(Clone, Debug)]
 pub(crate) enum ClipType {
     Dummy,
@@ -285,21 +277,20 @@ fn handle_gs_single<'a>(
     context: &mut Context<'a>,
     parent_resources: &Resources<'a>,
 ) -> Option<()> {
-    // TODO Can we use constants here somehow?
-    match key.as_str() {
-        "LW" => context.stroke_props_mut().line_width = dict.get::<f32>(key)?,
-        "LC" => {
+    match key.deref() {
+        LW => context.stroke_props_mut().line_width = dict.get::<f32>(LW)?,
+        LC => {
             context.stroke_props_mut().line_cap =
-                convert_line_cap(LineCap(dict.get::<Number>(key)?));
+                convert_line_cap(LineCap(dict.get::<Number>(LC)?));
         }
-        "LJ" => {
+        LJ => {
             context.stroke_props_mut().line_join =
-                convert_line_join(LineJoin(dict.get::<Number>(key)?));
+                convert_line_join(LineJoin(dict.get::<Number>(LJ)?));
         }
-        "ML" => context.stroke_props_mut().miter_limit = dict.get::<f32>(key)?,
-        "CA" => context.paint_mut(PaintTarget::Stroke).alpha = dict.get::<f32>(key)?,
-        "ca" => context.paint_mut(PaintTarget::Fill).alpha = dict.get::<f32>(key)?,
-        "TR" | "TR2" => {
+        ML => context.stroke_props_mut().miter_limit = dict.get::<f32>(ML)?,
+        CA => context.paint_mut(PaintTarget::Stroke).alpha = dict.get::<f32>(CA)?,
+        CA_NS => context.paint_mut(PaintTarget::Fill).alpha = dict.get::<f32>(CA_NS)?,
+        TR | TR2 => {
             let function = match dict
                 .get::<Object<'_>>(TR2)
                 .or_else(|| dict.get::<Object<'_>>(TR))?
@@ -324,7 +315,7 @@ fn handle_gs_single<'a>(
 
             context.compositing_mut().transfer_function = function;
         }
-        "SMask" => {
+        SMASK => {
             if let Some(name) = dict.get::<Name<'_>>(SMASK) {
                 if name.deref() == b"None" {
                     context.compositing_mut().soft_mask = None;
@@ -335,26 +326,18 @@ fn handle_gs_single<'a>(
                     .and_then(|d| SoftMask::new(&d, context, parent_resources.clone()));
             }
         }
-        "BM" => {
-            if let Some(name) = dict.get::<Name<'_>>(key.as_ref()) {
-                if let Some(bm) = convert_blend_mode(name.as_str()) {
-                    context.compositing_mut().blend_mode = bm;
+        BM => {
+            let blend_mode = match dict.get::<Object<'_>>(BM) {
+                Some(Object::Name(name)) => convert_blend_mode(&name),
+                Some(Object::Array(array)) => array
+                    .iter::<Name<'_>>()
+                    .find_map(|n| convert_blend_mode(&n)),
+                _ => None,
+            };
 
-                    return Some(());
-                }
-            } else if let Some(arr) = dict.get::<Array<'_>>(key) {
-                for name in arr.iter::<Name<'_>>() {
-                    if let Some(bm) = convert_blend_mode(name.as_str()) {
-                        context.compositing_mut().blend_mode = bm;
-
-                        return Some(());
-                    }
-                }
-            }
-
-            context.compositing_mut().blend_mode = BlendMode::Normal;
+            context.compositing_mut().blend_mode = blend_mode.unwrap_or_default();
         }
-        "Font" => {
+        FONT => {
             let arr = dict.get::<Array<'_>>(FONT)?;
             let mut iter = arr.iter::<Object<'_>>();
             let font_dict = iter.next()?.into_dict()?;
@@ -364,8 +347,8 @@ fn handle_gs_single<'a>(
             context.text_state_mut().font_size = size;
             context.text_state_mut().font = font;
         }
-        "D" => {
-            let arr = dict.get::<Array<'_>>(key)?;
+        D => {
+            let arr = dict.get::<Array<'_>>(D)?;
             let mut iter = arr.iter::<Object<'_>>();
             let dash_array = iter.next()?.into_array()?;
             let dash_phase = iter.next()?.into_number()?.as_f32();
@@ -373,31 +356,30 @@ fn handle_gs_single<'a>(
             context.stroke_props_mut().dash_offset = dash_phase;
             context.stroke_props_mut().dash_array = convert_dash_array(&dash_array);
         }
-        "Type" => {}
         _ => {}
     }
 
     Some(())
 }
 
-fn convert_blend_mode(name: &str) -> Option<BlendMode> {
+fn convert_blend_mode(name: &[u8]) -> Option<BlendMode> {
     let bm = match name {
-        "Normal" => BlendMode::Normal,
-        "Multiply" => BlendMode::Multiply,
-        "Screen" => BlendMode::Screen,
-        "Overlay" => BlendMode::Overlay,
-        "Darken" => BlendMode::Darken,
-        "Lighten" => BlendMode::Lighten,
-        "ColorDodge" => BlendMode::ColorDodge,
-        "ColorBurn" => BlendMode::ColorBurn,
-        "HardLight" => BlendMode::HardLight,
-        "SoftLight" => BlendMode::SoftLight,
-        "Difference" => BlendMode::Difference,
-        "Exclusion" => BlendMode::Exclusion,
-        "Hue" => BlendMode::Hue,
-        "Saturation" => BlendMode::Saturation,
-        "Color" => BlendMode::Color,
-        "Luminosity" => BlendMode::Luminosity,
+        b"Normal" => BlendMode::Normal,
+        b"Multiply" => BlendMode::Multiply,
+        b"Screen" => BlendMode::Screen,
+        b"Overlay" => BlendMode::Overlay,
+        b"Darken" => BlendMode::Darken,
+        b"Lighten" => BlendMode::Lighten,
+        b"ColorDodge" => BlendMode::ColorDodge,
+        b"ColorBurn" => BlendMode::ColorBurn,
+        b"HardLight" => BlendMode::HardLight,
+        b"SoftLight" => BlendMode::SoftLight,
+        b"Difference" => BlendMode::Difference,
+        b"Exclusion" => BlendMode::Exclusion,
+        b"Hue" => BlendMode::Hue,
+        b"Saturation" => BlendMode::Saturation,
+        b"Color" => BlendMode::Color,
+        b"Luminosity" => BlendMode::Luminosity,
         _ => return None,
     };
 
