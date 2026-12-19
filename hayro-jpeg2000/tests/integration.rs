@@ -101,6 +101,14 @@ fn colr_cielab_signed() {
 }
 
 #[test]
+fn colr_cielab_31bit() {
+    check_output(
+        "integration_colr_cielab_31bit",
+        reference("integration_colr_cielab_31bit").tolerance(2),
+    );
+}
+
+#[test]
 fn icc_invalid() {
     check_output("integration_icc_invalid", reference("main_rgb"));
 }
