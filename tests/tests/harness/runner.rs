@@ -1,3 +1,4 @@
+use crate::harness::report::Page;
 use crate::harness::ui::Ui;
 use std::cell::{Cell, RefCell};
 use std::panic::{AssertUnwindSafe, PanicHookInfo};
@@ -17,6 +18,14 @@ impl Test {
         name: impl Into<String>,
         files: Vec<String>,
         run: impl Fn() -> Outcome + Send + Sync + 'static,
+    ) -> Self {
+        Self::with_report(name, files, move || (run(), vec![]))
+    }
+
+    pub(crate) fn with_report(
+        name: impl Into<String>,
+        files: Vec<String>,
+        run: impl Fn() -> (Outcome, Vec<Page>) + Send + Sync + 'static,
     ) -> Self {
         Self {
             name: name.into(),
@@ -51,6 +60,7 @@ pub(crate) enum Outcome {
 pub(crate) struct TestResult {
     pub(crate) name: String,
     pub(crate) outcome: Outcome,
+    pub(crate) pages: Vec<Page>,
     pub(crate) duration: Duration,
 }
 
@@ -85,12 +95,13 @@ pub(crate) fn run(tests: Vec<Test>, jobs: usize, ui: &mut Ui) -> Vec<TestResult>
 
                     let start = Instant::now();
                     *lock(slot) = Some((test.name.clone(), start));
-                    let outcome = run_one(test);
+                    let (outcome, pages) = run_one(test);
                     *lock(slot) = None;
 
                     let result = TestResult {
                         name: test.name.clone(),
                         outcome,
+                        pages,
                         duration: start.elapsed(),
                     };
                     if sender.send(result).is_err() {
@@ -124,15 +135,10 @@ pub(crate) fn run(tests: Vec<Test>, jobs: usize, ui: &mut Ui) -> Vec<TestResult>
     results
 }
 
-pub(crate) fn current_test() -> Option<String> {
-    CURRENT_TEST.with(|test| test.borrow().clone())
-}
-
-type TestFn = Box<dyn Fn() -> Outcome + Send + Sync>;
+type TestFn = Box<dyn Fn() -> (Outcome, Vec<Page>) + Send + Sync>;
 
 thread_local! {
     static IS_WORKER: Cell<bool> = const { Cell::new(false) };
-    static CURRENT_TEST: RefCell<Option<String>> = const { RefCell::new(None) };
     static PANIC: RefCell<Option<String>> = const { RefCell::new(None) };
 }
 
@@ -149,12 +155,11 @@ fn record_panic(info: &PanicHookInfo<'_>) {
     PANIC.with(|panic| *panic.borrow_mut() = Some(message));
 }
 
-fn run_one(test: &Test) -> Outcome {
-    CURRENT_TEST.with(|current| *current.borrow_mut() = Some(test.name.clone()));
+fn run_one(test: &Test) -> (Outcome, Vec<Page>) {
     PANIC.with(|panic| panic.borrow_mut().take());
 
     match std::panic::catch_unwind(AssertUnwindSafe(|| (test.run)())) {
-        Ok(outcome) => outcome,
+        Ok(result) => result,
         Err(payload) => {
             let message = PANIC
                 .with(|panic| panic.borrow_mut().take())
@@ -165,7 +170,7 @@ fn run_one(test: &Test) -> Outcome {
                         .or_else(|| payload.downcast_ref::<String>().cloned())
                         .unwrap_or_else(|| "panicked".to_string())
                 });
-            Outcome::Failed(message)
+            (Outcome::Failed(message), vec![])
         }
     }
 }

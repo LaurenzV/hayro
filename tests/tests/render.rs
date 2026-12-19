@@ -2,6 +2,7 @@ use crate::WORKSPACE_PATH;
 use crate::fonts::{fallback_fonts, interpreter_settings};
 use crate::harness::args::args;
 use crate::harness::manifest::entries;
+use crate::harness::report::Page;
 use crate::harness::runner::{Outcome, Test};
 use crate::harness::snapshot::{Suite, check, encode_png};
 use hayro::hayro_interpret::InterpreterSettings;
@@ -75,15 +76,15 @@ pub(crate) fn snapshot_test(
     name: String,
     file: &'static str,
     password: &'static str,
-    test: impl Fn(&Pdf) -> Outcome + Send + Sync + 'static,
+    test: impl Fn(&Pdf) -> (Outcome, Vec<Page>) + Send + Sync + 'static,
 ) -> Test {
     let files = std::iter::once(file.to_string())
         .chain(fallback_fonts())
         .collect();
 
-    Test::new(name, files, move || match try_load_pdf(file, password) {
+    Test::with_report(name, files, move || match try_load_pdf(file, password) {
         Ok(pdf) => test(&pdf),
-        Err(err) => Outcome::Failed(err),
+        Err(err) => (Outcome::Failed(err), vec![]),
     })
 }
 

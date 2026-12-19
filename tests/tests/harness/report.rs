@@ -1,10 +1,8 @@
 use crate::WORKSPACE_PATH;
 use crate::harness::args::args;
-use crate::harness::runner::{Outcome, TestResult, current_test};
+use crate::harness::runner::{Outcome, TestResult};
 use serde_json::{Value, json};
-use std::collections::HashMap;
-use std::path::PathBuf;
-use std::sync::{Mutex, PoisonError};
+use std::path::{Path, PathBuf};
 
 pub(crate) enum Page {
     Changed {
@@ -25,12 +23,6 @@ pub(crate) enum Page {
 }
 
 impl Page {
-    fn index(&self) -> Option<usize> {
-        match self {
-            Self::Changed { index, .. } | Self::Missing { index, .. } => *index,
-        }
-    }
-
     fn to_json(&self) -> Value {
         match self {
             Self::Changed {
@@ -72,37 +64,33 @@ pub(crate) fn clear() {
     let _ = std::fs::remove_dir_all(files_dir());
 }
 
-static PAGES: Mutex<Vec<(String, Page)>> = Mutex::new(vec![]);
+pub(crate) fn save(relative: &str, data: &[u8]) -> String {
+    let path = files_dir().join(relative);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(path, data).unwrap();
+    href(relative)
+}
 
-const TEMPLATE: &str = include_str!("report.html");
-
-pub(crate) fn add(page: Page) {
-    if let Some(test) = current_test() {
-        PAGES
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .push((test, page));
-    }
+pub(crate) fn copy(relative: &str, from: &Path) -> String {
+    let path = files_dir().join(relative);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::copy(from, path).unwrap();
+    href(relative)
 }
 
 pub(crate) fn write(results: &[TestResult]) -> Option<PathBuf> {
-    let mut pages: HashMap<String, Vec<Page>> = HashMap::new();
-    for (test, page) in std::mem::take(&mut *PAGES.lock().unwrap_or_else(PoisonError::into_inner)) {
-        pages.entry(test).or_default().push(page);
-    }
-
     let mut reported: Vec<_> = results
         .iter()
         .filter_map(|result| match &result.outcome {
-            Outcome::Failed(message) => Some((&result.name, Some(message))),
-            _ if pages.contains_key(&result.name) => Some((&result.name, None)),
+            Outcome::Failed(message) => Some((result, Some(message))),
+            _ if !result.pages.is_empty() => Some((result, None)),
             _ => None,
         })
         .collect();
     if reported.is_empty() {
         return None;
     }
-    reported.sort();
+    reported.sort_by(|(a, _), (b, _)| a.name.cmp(&b.name));
 
     let failed = reported
         .iter()
@@ -110,13 +98,11 @@ pub(crate) fn write(results: &[TestResult]) -> Option<PathBuf> {
         .count();
     let tests: Vec<Value> = reported
         .iter()
-        .map(|(name, message)| {
-            let mut test_pages = pages.remove(*name).unwrap_or_default();
-            test_pages.sort_by_key(Page::index);
+        .map(|(result, message)| {
             json!({
-                "name": name,
+                "name": result.name,
                 "message": message,
-                "pages": test_pages.iter().map(Page::to_json).collect::<Vec<_>>(),
+                "pages": result.pages.iter().map(Page::to_json).collect::<Vec<_>>(),
             })
         })
         .collect();
@@ -135,10 +121,16 @@ pub(crate) fn write(results: &[TestResult]) -> Option<PathBuf> {
     Some(path)
 }
 
-pub(crate) fn files_dir() -> PathBuf {
+const TEMPLATE: &str = include_str!("report.html");
+
+fn files_dir() -> PathBuf {
     WORKSPACE_PATH.join("report")
 }
 
 fn html_path() -> PathBuf {
     WORKSPACE_PATH.join("report.html")
+}
+
+fn href(relative: &str) -> String {
+    format!("report/{relative}")
 }
