@@ -81,15 +81,7 @@ impl OutlineFont {
 
         match self {
             Self::Type1(_) => None,
-            Self::TrueType(t) => Some(OutlineFontData {
-                data: t.font_data()?,
-                cache_key,
-                postscript_name: t.postscript_name().map(|s| s.to_string()),
-                weight: t.weight(),
-                is_italic: t.is_italic(),
-                is_serif: t.is_serif(),
-                is_monospace: t.is_monospace(),
-            }),
+            Self::TrueType(t) => t.font_data(cache_key),
             Self::Type0(t) => Some(OutlineFontData {
                 data: t.font_data()?,
                 cache_key,
