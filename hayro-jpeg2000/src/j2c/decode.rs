@@ -31,7 +31,6 @@ impl DecoderContext<'_> {
         initial_tile: &Tile<'_>,
         cancel: Cancel<'_>,
     ) -> Result<()> {
-        self.tile_decode_context.reset();
         self.storage.reset();
 
         self.channel_data.clear();
@@ -192,10 +191,6 @@ pub(crate) struct TileDecodeContext {
     pub(crate) idwt_scratch_buffer: Vec<f32>,
     pub(crate) bit_plane_decode_context: BitPlaneDecodeContext,
     pub(crate) bit_plane_decode_buffers: BitPlaneDecodeBuffers,
-}
-
-impl TileDecodeContext {
-    fn reset(&mut self) {}
 }
 
 fn decode_tile<'a, 'b>(
