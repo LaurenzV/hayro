@@ -8,7 +8,8 @@ use crate::device::Device;
 use crate::interpret::state::ActiveTransferFunction;
 use crate::{BlendMode, CacheKey, Image, ImageDrawProps, RasterImage, StencilImage};
 use hayro_syntax::object::dict::keys::*;
-use hayro_syntax::object::{Name, Object, Stream};
+use hayro_syntax::object::{Object, Stream};
+use hayro_syntax::page::Resources;
 use kurbo::Affine;
 
 #[derive(Clone)]
@@ -27,18 +28,39 @@ pub(crate) struct ImageXObject<'a> {
 impl<'a> ImageXObject<'a> {
     pub(crate) fn new(
         stream: &Stream<'a>,
-        resolve_cs: impl FnOnce(&Name<'_>) -> Option<ColorSpace>,
-        warning_sink: &WarningSinkFn,
-        cache: &Cache,
-        transfer_function: Option<ActiveTransferFunction>,
+        context: &Context<'_>,
+        resources: &Resources<'_>,
     ) -> Option<Self> {
+        let dict = stream.dict();
+        let cache = &context.interpreter_cache.object_cache;
+
+        let (kind, color_space) = if is_stencil_mask(stream) {
+            (ImageKind::StencilMask, Some(ColorSpace::device_gray()))
+        } else {
+            let cs_obj = dict
+                .get::<Object<'_>>(CS)
+                .or_else(|| dict.get::<Object<'_>>(COLORSPACE));
+
+            let color_space = cs_obj
+                .clone()
+                .and_then(|c| ColorSpace::new(c, cache))
+                // Against the spec, some producers name color spaces in image XObjects (#1311).
+                .or_else(|| {
+                    cs_obj
+                        .and_then(|c| c.into_name())
+                        .and_then(|n| context.get_color_space(resources, &n))
+                });
+
+            (ImageKind::Image, color_space)
+        };
+
         Self::new_inner(
             stream,
-            resolve_cs,
-            warning_sink,
+            kind,
+            color_space,
             cache,
-            ImageKind::Image,
-            transfer_function,
+            &context.settings.warning_sink,
+            context.compositing().transfer_function.clone(),
         )
     }
 
@@ -47,7 +69,20 @@ impl<'a> ImageXObject<'a> {
         warning_sink: &WarningSinkFn,
         cache: &Cache,
     ) -> Option<Self> {
-        Self::new_inner(stream, |_| None, warning_sink, cache, ImageKind::Mask, None)
+        let kind = if is_stencil_mask(stream) {
+            ImageKind::StencilMask
+        } else {
+            ImageKind::Mask
+        };
+
+        Self::new_inner(
+            stream,
+            kind,
+            Some(ColorSpace::device_gray()),
+            cache,
+            warning_sink,
+            None,
+        )
     }
 
     pub(crate) fn draw<'b>(&self, context: &mut Context<'b>, device: &mut impl Device<'b>) {
@@ -156,40 +191,13 @@ impl<'a> ImageXObject<'a> {
 
     fn new_inner(
         stream: &Stream<'a>,
-        resolve_cs: impl FnOnce(&Name<'_>) -> Option<ColorSpace>,
-        warning_sink: &WarningSinkFn,
+        kind: ImageKind,
+        color_space: Option<ColorSpace>,
         cache: &Cache,
-        mut kind: ImageKind,
+        warning_sink: &WarningSinkFn,
         transfer_function: Option<ActiveTransferFunction>,
     ) -> Option<Self> {
         let dict = stream.dict();
-
-        let is_stencil_mask = dict
-            .get::<bool>(IM)
-            .or_else(|| dict.get::<bool>(IMAGE_MASK))
-            .unwrap_or(false);
-
-        if is_stencil_mask {
-            kind = ImageKind::StencilMask;
-        }
-
-        let image_cs = if kind.is_mask() {
-            Some(ColorSpace::device_gray())
-        } else {
-            let cs_obj = dict
-                .get::<Object<'_>>(CS)
-                .or_else(|| dict.get::<Object<'_>>(COLORSPACE));
-
-            cs_obj
-                .clone()
-                .and_then(|c| ColorSpace::new(c, cache))
-                // Against the spec, some producers name color spaces in image XObjects (#1311).
-                .or_else(|| {
-                    cs_obj
-                        .and_then(|c| c.into_name())
-                        .and_then(|n| resolve_cs(&n))
-                })
-        };
 
         let interpolate = dict
             .get::<bool>(I)
@@ -207,7 +215,7 @@ impl<'a> ImageXObject<'a> {
             width,
             cache: cache.clone(),
             height,
-            color_space: image_cs,
+            color_space,
             warning_sink: warning_sink.clone(),
             transfer_function,
             interpolate,
@@ -240,4 +248,12 @@ impl ImageKind {
     fn is_mask(self) -> bool {
         self != Self::Image
     }
+}
+
+fn is_stencil_mask(stream: &Stream<'_>) -> bool {
+    let dict = stream.dict();
+
+    dict.get::<bool>(IM)
+        .or_else(|| dict.get::<bool>(IMAGE_MASK))
+        .unwrap_or(false)
 }
