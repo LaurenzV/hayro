@@ -1,6 +1,6 @@
 use crate::{Renderer, max_scale};
 use hayro_interpret::color::Color;
-use hayro_interpret::encode::{EncodedShadingPattern, EncodedShadingType, texture_dimensions};
+use hayro_interpret::encode::{EncodedShadingPattern, texture_dimensions};
 use hayro_interpret::gradient::{SvgGradient, SvgGradientKind};
 use hayro_interpret::pattern::{Pattern, ShadingPattern};
 use hayro_interpret::{FillRule, Paint};
@@ -90,13 +90,9 @@ pub(crate) fn convert_color(color: &Color) -> AlphaColor<Srgb> {
 }
 
 fn shading_paint(s: &ShadingPattern, area: Rect) -> (PaintType, Affine) {
-    const NATIVE_GRADIENT_TOLERANCE: f32 = 0.01;
-
     let encoded = s.encode();
 
-    if let EncodedShadingType::RadialAxial(gradient) = &encoded.shading_type
-        && let Some(native) = gradient.as_svg_gradient(&encoded, NATIVE_GRADIENT_TOLERANCE)
-    {
+    if let Some(native) = encoded.native_gradient() {
         (
             PaintType::Gradient(convert_gradient(&native)),
             native.transform,
