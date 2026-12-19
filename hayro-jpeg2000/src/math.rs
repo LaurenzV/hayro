@@ -785,8 +785,6 @@ mod inner {
         }
     }
 
-    /// Scalar fallback for SIMD dispatch.
-    #[macro_export]
     macro_rules! simd_dispatch {
         ($level:expr, $simd:ident => $body:expr) => {{
             let _ = $level;

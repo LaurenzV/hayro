@@ -300,22 +300,6 @@ impl ColorSpace {
     }
 }
 
-/// A bitmap storing the decoded result of the image.
-pub struct Bitmap {
-    /// The color space of the image.
-    pub color_space: ColorSpace,
-    /// The interleaved 8-bit samples, with the alpha channel last.
-    pub data: Vec<u8>,
-    /// Whether the image has an alpha channel.
-    pub has_alpha: bool,
-    /// The width of the image.
-    pub width: u32,
-    /// The height of the image.
-    pub height: u32,
-    /// The original bit depth of the image.
-    pub original_bit_depth: u8,
-}
-
 fn resolve_alpha_and_color_space(
     boxes: &ImageBoxes,
     header: &Header,
