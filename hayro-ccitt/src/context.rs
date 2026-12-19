@@ -11,9 +11,9 @@ pub(crate) struct DecoderContext<'a> {
     b1_idx: u32,
     coding_changes: Vec<u32>,
     pub(crate) pixels_decoded: u32,
-    pub(crate) line_width: u32,
-    pub(crate) color: Color,
-    pub(crate) decoded_rows: u32,
+    line_width: u32,
+    color: Color,
+    decoded_rows: u32,
     pub(crate) settings: &'a DecodeSettings,
     pub(crate) has_eols: bool,
 }
@@ -35,6 +35,30 @@ impl<'a> DecoderContext<'a> {
     }
 
     #[inline(always)]
+    pub(crate) fn check_cancelled(&self) -> Result<()> {
+        if self
+            .settings
+            .cancel
+            .as_ref()
+            .is_some_and(|cancel| cancel.is_cancelled())
+        {
+            return Err(DecodeError::Cancelled);
+        }
+
+        Ok(())
+    }
+
+    #[inline(always)]
+    pub(crate) fn all_rows_decoded(&self) -> bool {
+        self.settings.rows != 0 && self.decoded_rows == self.settings.rows
+    }
+
+    pub(crate) fn fill_line_white(&mut self) {
+        self.color = Color::White;
+        self.push_run(self.line_width - self.pixels_decoded);
+    }
+
+    #[inline(always)]
     pub(crate) fn push_pixels(&mut self, count: u32) -> Result<()> {
         let remaining = self.line_width - self.pixels_decoded;
 
@@ -42,17 +66,7 @@ impl<'a> DecoderContext<'a> {
             return Err(DecodeError::InvalidCode);
         }
 
-        let count = count.min(remaining);
-
-        if count > 0 {
-            let last_is_white = self.coding_changes.len().is_multiple_of(2);
-
-            if last_is_white != self.color.is_white() {
-                self.coding_changes.push(self.pixels_decoded);
-            }
-
-            self.pixels_decoded += count;
-        }
+        self.push_run(count.min(remaining));
 
         Ok(())
     }
@@ -117,6 +131,19 @@ impl<'a> DecoderContext<'a> {
     #[inline(always)]
     fn at_eol(&self) -> bool {
         self.a0().unwrap_or(0) == self.line_width
+    }
+
+    #[inline(always)]
+    fn push_run(&mut self, count: u32) {
+        if count > 0 {
+            let last_is_white = self.coding_changes.len().is_multiple_of(2);
+
+            if last_is_white != self.color.is_white() {
+                self.coding_changes.push(self.pixels_decoded);
+            }
+
+            self.pixels_decoded += count;
+        }
     }
 }
 
