@@ -17,7 +17,7 @@ use crate::decode::{generic, generic_refinement};
 use crate::error::{
     DecodeError, FormatError, HuffmanError, OverflowError, ParseError, Result, SymbolError, bail,
 };
-use crate::huffman_table::{HuffmanTable, StandardHuffmanTables};
+use crate::huffman_table::{HuffmanTable, TABLE_A, TABLE_B, TABLE_C, TABLE_D, TABLE_E, TABLE_O};
 use crate::integer_decoder::IntegerDecoder;
 use crate::memory::MemoryBudget;
 use crate::reader::Reader;
@@ -26,8 +26,7 @@ use crate::sync::Arc;
 pub(crate) fn decode(
     header: &SymbolDictionaryHeader<'_>,
     input_symbols: &[&Arc<Bitmap>],
-    referred_tables: &[HuffmanTable],
-    standard_tables: &StandardHuffmanTables,
+    referred_tables: &[&HuffmanTable],
     input_contexts: Option<&RetainedContexts>,
     budget: &mut MemoryBudget,
     cancel: Cancel<'_>,
@@ -37,7 +36,7 @@ pub(crate) fn decode(
 
     let mut ctx = SymbolDecodeContext {
         a_ctx: ArithmeticContext::new(header.data, header, input_contexts)?,
-        h_ctx: HuffmanContext::new(header.data, header, referred_tables, standard_tables)?,
+        h_ctx: HuffmanContext::new(header.data, header, referred_tables)?,
         symbols: Symbols::new(input_symbols, capacity),
         symbol_widths: Vec::with_capacity(capacity),
         height_class_first_symbol: 0,
@@ -45,7 +44,6 @@ pub(crate) fn decode(
         total_width: 0,
         height_class_height: 0,
         header,
-        standard_tables,
         budget,
         cancel,
     };
@@ -357,15 +355,11 @@ fn decode_refinement_bitmap(
             .read_bits(symbol_code_length as u8)
             .ok_or(ParseError::UnexpectedEof)? as usize;
 
-        let refinement_x_offset = ctx
-            .standard_tables
-            .table_o()
+        let refinement_x_offset = TABLE_O
             .decode(&mut ctx.h_ctx.reader)?
             .ok_or(HuffmanError::UnexpectedOob)?;
 
-        let refinement_y_offset = ctx
-            .standard_tables
-            .table_o()
+        let refinement_y_offset = TABLE_O
             .decode(&mut ctx.h_ctx.reader)?
             .ok_or(HuffmanError::UnexpectedOob)?;
 
@@ -396,9 +390,7 @@ fn decode_refinement_bitmap(
     let mut region = Bitmap::new(symbol_width, ctx.height_class_height, ctx.budget)?;
 
     if use_huffman {
-        let bitmap_size = ctx
-            .standard_tables
-            .table_a()
+        let bitmap_size = TABLE_A
             .decode(&mut ctx.h_ctx.reader)?
             .ok_or(HuffmanError::UnexpectedOob)? as usize;
         ctx.h_ctx.reader.align();
@@ -500,7 +492,6 @@ fn decode_aggregation_bitmap(
             &mut ctx.h_ctx.reader,
             &header,
             &[],
-            ctx.standard_tables,
             &mut ctx.a_ctx.refinement_region_contexts,
         )?
     } else {
@@ -690,7 +681,6 @@ struct SymbolDecodeContext<'a> {
     a_ctx: ArithmeticContext<'a>,
     h_ctx: HuffmanContext<'a>,
     symbols: Symbols<'a>,
-    standard_tables: &'a StandardHuffmanTables,
     budget: &'a mut MemoryBudget,
     cancel: Cancel<'a>,
     symbol_widths: Vec<u32>,
@@ -778,8 +768,7 @@ impl<'a> HuffmanContext<'a> {
     fn new(
         data: &'a [u8],
         header: &SymbolDictionaryHeader<'_>,
-        referred_tables: &'a [HuffmanTable],
-        standard_tables: &'a StandardHuffmanTables,
+        referred_tables: &'a [&'a HuffmanTable],
     ) -> Result<Self> {
         let reader = Reader::new(data);
 
@@ -799,18 +788,18 @@ impl<'a> HuffmanContext<'a> {
 
         let mut custom_table_idx = 0;
         let mut get_custom = || -> &HuffmanTable {
-            let table = &referred_tables[custom_table_idx];
+            let table = referred_tables[custom_table_idx];
             custom_table_idx += 1;
             table
         };
 
         let mut get_table = |selection: HuffmanTableSelection| -> &HuffmanTable {
             match selection {
-                HuffmanTableSelection::TableB1 => standard_tables.table_a(),
-                HuffmanTableSelection::TableB2 => standard_tables.table_b(),
-                HuffmanTableSelection::TableB3 => standard_tables.table_c(),
-                HuffmanTableSelection::TableB4 => standard_tables.table_d(),
-                HuffmanTableSelection::TableB5 => standard_tables.table_e(),
+                HuffmanTableSelection::TableB1 => &TABLE_A,
+                HuffmanTableSelection::TableB2 => &TABLE_B,
+                HuffmanTableSelection::TableB3 => &TABLE_C,
+                HuffmanTableSelection::TableB4 => &TABLE_D,
+                HuffmanTableSelection::TableB5 => &TABLE_E,
                 HuffmanTableSelection::UserSupplied => get_custom(),
             }
         };
