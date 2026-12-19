@@ -64,10 +64,7 @@ impl FallbackFontQuery {
         let post_script_name = dict
             .get::<Name<'_>>(BASE_FONT)
             .map(|n| strip_subset_prefix(n.as_str()).to_string());
-        let flags = descriptor
-            .get::<u32>(FLAGS)
-            .map(FontFlags::from_bits_truncate)
-            .unwrap_or(FontFlags::empty());
+        let flags = FontFlags::from_descriptor(descriptor);
         let (is_bold, is_italic) =
             style_from_name_and_descriptor(post_script_name.as_deref().unwrap_or(""), descriptor);
 
@@ -152,7 +149,7 @@ impl FontStretch {
 }
 
 bitflags! {
-    #[derive(Debug)]
+    #[derive(Debug, Clone, Copy)]
     pub(crate) struct FontFlags: u32 {
         const FIXED_PITCH = 1 << 0;
         const SERIF = 1 << 1;
@@ -163,6 +160,14 @@ bitflags! {
         const ALL_CAP = 1 << 16;
         const SMALL_CAP = 1 << 17;
         const FORCE_BOLD = 1 << 18;
+    }
+}
+
+impl FontFlags {
+    pub(crate) fn from_descriptor(descriptor: &Dict<'_>) -> Self {
+        descriptor
+            .get::<u32>(FLAGS)
+            .map_or(Self::empty(), Self::from_bits_truncate)
     }
 }
 

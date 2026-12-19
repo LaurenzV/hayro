@@ -56,18 +56,16 @@ impl TrueTypeFont {
         let Kind::Embedded(e) = &self.kind else {
             return None;
         };
-        let flags = e.font_flags.as_ref();
+        let flags = e.font_flags;
 
         Some(OutlineFontData {
             data: e.base_font.data().clone(),
             cache_key,
             postscript_name: e.postscript_name.clone(),
             weight: e.base_font.weight(),
-            is_italic: flags.is_some_and(|f| f.contains(FontFlags::ITALIC))
-                || e.base_font.is_italic(),
-            is_serif: flags.is_some_and(|f| f.contains(FontFlags::SERIF)),
-            is_monospace: flags.is_some_and(|f| f.contains(FontFlags::FIXED_PITCH))
-                || e.base_font.is_monospace(),
+            is_italic: flags.contains(FontFlags::ITALIC) || e.base_font.is_italic(),
+            is_serif: flags.contains(FontFlags::SERIF),
+            is_monospace: flags.contains(FontFlags::FIXED_PITCH) || e.base_font.is_monospace(),
         })
     }
 
@@ -106,7 +104,7 @@ enum Kind {
 struct EmbeddedKind {
     base_font: FontProgram,
     widths: Widths,
-    font_flags: Option<FontFlags>,
+    font_flags: FontFlags,
     encoding: SimpleEncoding,
     code_to_glyph: Box<[GlyphId; 256]>,
     postscript_name: Option<String>,
@@ -117,9 +115,7 @@ impl EmbeddedKind {
     fn new(dict: &Dict<'_>, loader: &FontLoader<'_>) -> Option<Self> {
         let descriptor = dict.get::<Dict<'_>>(FONT_DESC).unwrap_or_default();
 
-        let font_flags = descriptor
-            .get::<u32>(FLAGS)
-            .map(FontFlags::from_bits_truncate);
+        let font_flags = FontFlags::from_descriptor(&descriptor);
 
         let widths = Widths::new(dict, &descriptor)?;
         let encoding = SimpleEncoding::new(dict);
@@ -155,10 +151,7 @@ impl EmbeddedKind {
     }
 
     fn is_non_symbolic(&self) -> bool {
-        self.font_flags
-            .as_ref()
-            .map(|f| f.contains(FontFlags::NON_SYMBOLIC))
-            .unwrap_or(false)
+        self.font_flags.contains(FontFlags::NON_SYMBOLIC)
     }
 
     fn code_to_name(&self, code: u8) -> Option<&str> {

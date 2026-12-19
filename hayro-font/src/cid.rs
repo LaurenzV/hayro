@@ -31,7 +31,7 @@ pub(crate) struct Type0Font {
     widths2: Widths<[f32; 3]>,
     cid_to_gid_map: CidToGIdMap,
     postscript_name: Option<String>,
-    font_flags: Option<FontFlags>,
+    font_flags: FontFlags,
     fallback: bool,
 }
 
@@ -109,9 +109,7 @@ impl Type0Font {
             .get::<Name<'_>>(BASE_FONT)
             .map(|n| strip_subset_prefix(n.as_str()).to_string());
 
-        let font_flags = font_descriptor
-            .get::<u32>(FLAGS)
-            .map(FontFlags::from_bits_truncate);
+        let font_flags = FontFlags::from_descriptor(&font_descriptor);
 
         Some(Self {
             horizontal,
@@ -197,27 +195,15 @@ impl Type0Font {
     }
 
     pub(crate) fn is_italic(&self) -> bool {
-        if let Some(flags) = &self.font_flags
-            && flags.contains(FontFlags::ITALIC)
-        {
-            return true;
-        }
-        self.program.is_italic()
+        self.font_flags.contains(FontFlags::ITALIC) || self.program.is_italic()
     }
 
     pub(crate) fn is_serif(&self) -> bool {
-        self.font_flags
-            .as_ref()
-            .is_some_and(|f| f.contains(FontFlags::SERIF))
+        self.font_flags.contains(FontFlags::SERIF)
     }
 
     pub(crate) fn is_monospace(&self) -> bool {
-        if let Some(flags) = &self.font_flags
-            && flags.contains(FontFlags::FIXED_PITCH)
-        {
-            return true;
-        }
-        self.program.is_monospace()
+        self.font_flags.contains(FontFlags::FIXED_PITCH) || self.program.is_monospace()
     }
 
     pub(crate) fn code_advance(&self, code: CharCode) -> Vec2 {
