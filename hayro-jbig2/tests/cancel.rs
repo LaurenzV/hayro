@@ -8,10 +8,8 @@ use crate::read_stream;
 #[test]
 fn cancelled() {
     let data = read_stream("generic_template0");
-    let settings = DecodeSettings {
-        cancel: Some(CancelHandle::new(|| true)),
-        ..Default::default()
-    };
+    let mut settings = DecodeSettings::default();
+    settings.cancel = Some(CancelHandle::new(|| true));
     let file = File::new(&data, &settings).unwrap();
 
     assert_eq!(
@@ -25,10 +23,8 @@ fn data_u8() {
     let data = read_stream("generic_template0");
     let cancelled = Arc::new(AtomicBool::new(false));
     let flag = cancelled.clone();
-    let settings = DecodeSettings {
-        cancel: Some(CancelHandle::new(move || flag.load(Ordering::Relaxed))),
-        ..Default::default()
-    };
+    let mut settings = DecodeSettings::default();
+    settings.cancel = Some(CancelHandle::new(move || flag.load(Ordering::Relaxed)));
     let file = File::new(&data, &settings).unwrap();
     let bitmap = file.page(0).unwrap().decode().unwrap();
 

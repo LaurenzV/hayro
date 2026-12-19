@@ -89,6 +89,7 @@ use sync::{Arc, OnceLock};
 
 /// Settings for decoding JBIG2 images.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct DecodeSettings {
     /// Whether to reject data that violates the specification. Defaults to `false`.
     pub strict: bool,
