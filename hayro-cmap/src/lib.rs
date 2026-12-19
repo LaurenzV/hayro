@@ -22,15 +22,177 @@ mod parse;
 #[cfg(feature = "embed-cmaps")]
 pub use bcmap::load_embedded;
 
+use alloc::boxed::Box;
+use alloc::string::String;
+use alloc::vec::Vec;
+
 /// Look up an embedded binary cmap by name.
 #[cfg(not(feature = "embed-cmaps"))]
 pub fn load_embedded(_name: CMapName<'_>) -> Option<&'static [u8]> {
     None
 }
 
-use alloc::boxed::Box;
-use alloc::string::String;
-use alloc::vec::Vec;
+/// A parsed cmap.
+#[derive(Debug, Clone)]
+pub struct CMap {
+    metadata: Metadata,
+    codespace_ranges: Vec<CodespaceRange>,
+    cid_ranges: PartitionedRanges,
+    notdef_ranges: PartitionedRanges,
+    bf_entries: Vec<BfRange>,
+    base: Option<Box<Self>>,
+}
+
+impl CMap {
+    /// Parse a cmap, resolving `usecmap` references via `get_cmap`.
+    pub fn parse<'a>(
+        data: &[u8],
+        get_cmap: impl Fn(CMapName<'_>) -> Option<&'a [u8]> + Clone + 'a,
+    ) -> Option<Self> {
+        parse::parse_inner(data, get_cmap, 0)
+    }
+
+    /// Parse a cmap that is based on `base`, ignoring its own `usecmap`.
+    pub fn parse_with_base(data: &[u8], base: Self) -> Option<Self> {
+        parse::parse_text(data, Some(base), |_| None)
+    }
+
+    /// Create an Identity-H cmap.
+    pub fn identity_h() -> Self {
+        Self::identity(WritingMode::Horizontal, b"Identity-H")
+    }
+
+    /// Create an Identity-V cmap.
+    pub fn identity_v() -> Self {
+        Self::identity(WritingMode::Vertical, b"Identity-V")
+    }
+
+    /// Return the metadata of this cmap.
+    pub fn metadata(&self) -> &Metadata {
+        &self.metadata
+    }
+
+    /// Return the attached base cmap, if any.
+    pub fn base(&self) -> Option<&Self> {
+        self.base.as_deref()
+    }
+
+    /// Return the codespace ranges declared by this cmap.
+    pub fn codespace_ranges(&self) -> &[CodespaceRange] {
+        &self.codespace_ranges
+    }
+
+    /// Return the CID ranges declared by this cmap for codes of the given byte length.
+    pub fn cid_ranges(&self, byte_len: u8) -> &[CidRange] {
+        self.cid_ranges.get(byte_len).unwrap_or_default()
+    }
+
+    /// Return the `.notdef` ranges declared by this cmap for codes of the given byte length.
+    pub fn notdef_ranges(&self, byte_len: u8) -> &[CidRange] {
+        self.notdef_ranges.get(byte_len).unwrap_or_default()
+    }
+
+    /// Look up the CID of a character code.
+    pub fn lookup_cid_code(&self, code: u32, byte_len: u8) -> Option<Cid> {
+        // Codespace ranges are deliberately not checked first, matching Acrobat.
+        for cmap in self.chain() {
+            if let Some(entry) = find_in_ranges(cmap.cid_ranges.get(byte_len)?, code) {
+                return entry.cid_start.checked_add(code - entry.range.start);
+            }
+        }
+
+        for cmap in self.chain() {
+            if let Some(entry) = find_in_ranges(cmap.notdef_ranges.get(byte_len)?, code) {
+                return Some(entry.cid_start);
+            }
+        }
+
+        // Some files map text codes via bf chars (pdfjs_bug920426).
+        for cmap in self.chain() {
+            if let Some(BfString::Char(lookup)) = cmap.lookup_bf_string_inner(code, false) {
+                return Some(lookup as u32);
+            }
+        }
+
+        None
+    }
+
+    /// Look up the bf string of a character code.
+    pub fn lookup_bf_string(&self, code: u32) -> Option<BfString> {
+        self.lookup_bf_string_inner(code, true)
+    }
+
+    fn chain(&self) -> impl Iterator<Item = &Self> {
+        core::iter::successors(Some(self), |cmap| cmap.base())
+    }
+
+    fn identity(writing_mode: WritingMode, name: &[u8]) -> Self {
+        Self {
+            metadata: Metadata {
+                character_collection: Some(CharacterCollection {
+                    family: CidFamily::AdobeIdentity,
+                    supplement: 0,
+                }),
+                name: Some(Vec::from(name)),
+                writing_mode: Some(writing_mode),
+            },
+            codespace_ranges: alloc::vec![CodespaceRange {
+                number_bytes: 2,
+                low: 0x0000,
+                high: 0xFFFF,
+            }],
+            cid_ranges: {
+                let mut r = PartitionedRanges::new();
+                r.push(
+                    2,
+                    CidRange {
+                        range: Range {
+                            start: 0,
+                            end: 0xFFFF,
+                        },
+                        cid_start: 0,
+                    },
+                );
+                r
+            },
+            notdef_ranges: PartitionedRanges::new(),
+            bf_entries: Vec::new(),
+            base: None,
+        }
+    }
+
+    fn lookup_bf_string_inner(&self, code: u32, recurse: bool) -> Option<BfString> {
+        if let Some(entry) = find_in_ranges(&self.bf_entries, code) {
+            let offset = u16::try_from(code - entry.range.start).ok()?;
+
+            fn decode_utf16(units: &[u16]) -> Option<BfString> {
+                let mut iter = core::char::decode_utf16(units.iter().copied());
+                let first = iter.next()?.ok()?;
+
+                if iter.next().is_none() {
+                    Some(BfString::Char(first))
+                } else {
+                    let s = String::from_utf16(units).ok()?;
+                    Some(BfString::String(s))
+                }
+            }
+
+            return if offset == 0 {
+                Some(decode_utf16(&entry.dst_base)?)
+            } else {
+                let mut units = entry.dst_base.clone();
+                *units.last_mut()? = units.last()?.checked_add(offset)?;
+                Some(decode_utf16(&units)?)
+            };
+        }
+
+        if recurse {
+            self.base.as_ref()?.lookup_bf_string(code)
+        } else {
+            None
+        }
+    }
+}
 
 /// A CID (Character Identifier).
 pub type Cid = u32;
@@ -332,306 +494,6 @@ impl<'a> CMapName<'a> {
     }
 }
 
-const MAX_NESTING_DEPTH: u32 = 16;
-
-/// A parsed cmap.
-#[derive(Debug, Clone)]
-pub struct CMap {
-    metadata: Metadata,
-    codespace_ranges: Vec<CodespaceRange>,
-    cid_ranges: PartitionedRanges,
-    notdef_ranges: PartitionedRanges,
-    bf_entries: Vec<BfRange>,
-    base: Option<Box<Self>>,
-}
-
-impl CMap {
-    /// Parse a cmap, resolving `usecmap` references via `get_cmap`.
-    pub fn parse<'a>(
-        data: &[u8],
-        get_cmap: impl Fn(CMapName<'_>) -> Option<&'a [u8]> + Clone + 'a,
-    ) -> Option<Self> {
-        parse::parse_inner(data, get_cmap, 0)
-    }
-
-    /// Parse a cmap that is based on `base`, ignoring its own `usecmap`.
-    pub fn parse_with_base(data: &[u8], base: Self) -> Option<Self> {
-        parse::parse_text(data, Some(base), |_| None)
-    }
-
-    /// Create an Identity-H cmap.
-    pub fn identity_h() -> Self {
-        Self::identity(WritingMode::Horizontal, b"Identity-H")
-    }
-
-    /// Create an Identity-V cmap.
-    pub fn identity_v() -> Self {
-        Self::identity(WritingMode::Vertical, b"Identity-V")
-    }
-
-    fn identity(writing_mode: WritingMode, name: &[u8]) -> Self {
-        Self {
-            metadata: Metadata {
-                character_collection: Some(CharacterCollection {
-                    family: CidFamily::AdobeIdentity,
-                    supplement: 0,
-                }),
-                name: Some(Vec::from(name)),
-                writing_mode: Some(writing_mode),
-            },
-            codespace_ranges: alloc::vec![CodespaceRange {
-                number_bytes: 2,
-                low: 0x0000,
-                high: 0xFFFF,
-            }],
-            cid_ranges: {
-                let mut r = PartitionedRanges::new();
-                r.push(
-                    2,
-                    CidRange {
-                        range: Range {
-                            start: 0,
-                            end: 0xFFFF,
-                        },
-                        cid_start: 0,
-                    },
-                );
-                r
-            },
-            notdef_ranges: PartitionedRanges::new(),
-            bf_entries: Vec::new(),
-            base: None,
-        }
-    }
-
-    /// Return the metadata of this cmap.
-    pub fn metadata(&self) -> &Metadata {
-        &self.metadata
-    }
-
-    /// Return the attached base cmap, if any.
-    pub fn base(&self) -> Option<&Self> {
-        self.base.as_deref()
-    }
-
-    /// Return the codespace ranges declared by this cmap.
-    pub fn codespace_ranges(&self) -> &[CodespaceRange] {
-        &self.codespace_ranges
-    }
-
-    /// Return the CID ranges declared by this cmap for codes of the given byte length.
-    pub fn cid_ranges(&self, byte_len: u8) -> &[CidRange] {
-        self.cid_ranges.get(byte_len).unwrap_or_default()
-    }
-
-    /// Return the `.notdef` ranges declared by this cmap for codes of the given byte length.
-    pub fn notdef_ranges(&self, byte_len: u8) -> &[CidRange] {
-        self.notdef_ranges.get(byte_len).unwrap_or_default()
-    }
-
-    /// Look up the CID of a character code.
-    pub fn lookup_cid_code(&self, code: u32, byte_len: u8) -> Option<Cid> {
-        // Codespace ranges are deliberately not checked first, matching Acrobat.
-        for cmap in self.chain() {
-            if let Some(entry) = find_in_ranges(cmap.cid_ranges.get(byte_len)?, code) {
-                return entry.cid_start.checked_add(code - entry.range.start);
-            }
-        }
-
-        for cmap in self.chain() {
-            if let Some(entry) = find_in_ranges(cmap.notdef_ranges.get(byte_len)?, code) {
-                return Some(entry.cid_start);
-            }
-        }
-
-        // Some files map text codes via bf chars (pdfjs_bug920426).
-        for cmap in self.chain() {
-            if let Some(BfString::Char(lookup)) = cmap.lookup_bf_string_inner(code, false) {
-                return Some(lookup as u32);
-            }
-        }
-
-        None
-    }
-
-    /// Look up the bf string of a character code.
-    pub fn lookup_bf_string(&self, code: u32) -> Option<BfString> {
-        self.lookup_bf_string_inner(code, true)
-    }
-
-    fn chain(&self) -> impl Iterator<Item = &Self> {
-        core::iter::successors(Some(self), |cmap| cmap.base())
-    }
-
-    fn lookup_bf_string_inner(&self, code: u32, recurse: bool) -> Option<BfString> {
-        if let Some(entry) = find_in_ranges(&self.bf_entries, code) {
-            let offset = u16::try_from(code - entry.range.start).ok()?;
-
-            fn decode_utf16(units: &[u16]) -> Option<BfString> {
-                let mut iter = core::char::decode_utf16(units.iter().copied());
-                let first = iter.next()?.ok()?;
-
-                if iter.next().is_none() {
-                    Some(BfString::Char(first))
-                } else {
-                    let s = String::from_utf16(units).ok()?;
-                    Some(BfString::String(s))
-                }
-            }
-
-            return if offset == 0 {
-                Some(decode_utf16(&entry.dst_base)?)
-            } else {
-                let mut units = entry.dst_base.clone();
-                *units.last_mut()? = units.last()?.checked_add(offset)?;
-                Some(decode_utf16(&units)?)
-            };
-        }
-
-        if recurse {
-            self.base.as_ref()?.lookup_bf_string(code)
-        } else {
-            None
-        }
-    }
-}
-
-trait HasRange {
-    fn range(&self) -> &Range;
-}
-
-fn find_in_ranges<T: HasRange>(entries: &[T], code: u32) -> Option<&T> {
-    let idx = entries
-        .binary_search_by(|entry| {
-            let r = entry.range();
-            if code < r.start {
-                core::cmp::Ordering::Greater
-            } else if code > r.end {
-                core::cmp::Ordering::Less
-            } else {
-                core::cmp::Ordering::Equal
-            }
-        })
-        .ok()?;
-
-    Some(&entries[idx])
-}
-
-#[derive(Debug, Clone)]
-pub(crate) struct Range {
-    pub(crate) start: u32,
-    pub(crate) end: u32,
-}
-
-/// A range of character codes mapped to CIDs.
-#[derive(Debug, Clone)]
-pub struct CidRange {
-    pub(crate) range: Range,
-    pub(crate) cid_start: Cid,
-}
-
-impl CidRange {
-    /// Return the first character code of the range.
-    pub fn start(&self) -> u32 {
-        self.range.start
-    }
-
-    /// Return the last character code of the range (inclusive).
-    pub fn end(&self) -> u32 {
-        self.range.end
-    }
-
-    /// Return the CID that the first character code maps to.
-    pub fn cid_start(&self) -> Cid {
-        self.cid_start
-    }
-}
-
-impl HasRange for CidRange {
-    fn range(&self) -> &Range {
-        &self.range
-    }
-}
-
-#[derive(Debug, Clone)]
-pub(crate) struct PartitionedRanges {
-    buckets: [Vec<CidRange>; 4],
-}
-
-impl PartitionedRanges {
-    pub(crate) fn new() -> Self {
-        Self {
-            buckets: [Vec::new(), Vec::new(), Vec::new(), Vec::new()],
-        }
-    }
-
-    pub(crate) fn push(&mut self, byte_len: usize, range: CidRange) {
-        if let Some(bucket) = byte_len
-            .checked_sub(1)
-            .and_then(|i| self.buckets.get_mut(i))
-        {
-            bucket.push(range);
-        }
-    }
-
-    pub(crate) fn get(&self, byte_len: u8) -> Option<&[CidRange]> {
-        let idx = (byte_len as usize).checked_sub(1)?;
-        self.buckets.get(idx).map(|v| v.as_slice())
-    }
-
-    pub(crate) fn sort(&mut self) {
-        for bucket in &mut self.buckets {
-            bucket.sort_by_key(|a| a.range.start);
-        }
-    }
-}
-
-#[derive(Debug, Clone)]
-pub(crate) struct BfRange {
-    pub(crate) range: Range,
-    pub(crate) dst_base: Vec<u16>,
-}
-
-impl HasRange for BfRange {
-    fn range(&self) -> &Range {
-        &self.range
-    }
-}
-
-/// A codespace range defining valid character code byte sequences.
-#[derive(Debug, Clone)]
-pub struct CodespaceRange {
-    pub(crate) number_bytes: u8,
-    pub(crate) low: u32,
-    pub(crate) high: u32,
-}
-
-impl CodespaceRange {
-    /// Return the number of bytes of the character codes in this range.
-    pub fn byte_len(&self) -> u8 {
-        self.number_bytes
-    }
-
-    /// Return the lower bound of the range.
-    pub fn low(&self) -> u32 {
-        self.low
-    }
-
-    /// Return the upper bound of the range.
-    pub fn high(&self) -> u32 {
-        self.high
-    }
-}
-
-/// A Unicode value decoded from a cmap.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum BfString {
-    /// A single character.
-    Char(char),
-    /// A UTF-8 string.
-    String(String),
-}
-
 /// Metadata extracted from a cmap file.
 #[derive(Debug, Clone)]
 pub struct Metadata {
@@ -641,6 +503,15 @@ pub struct Metadata {
     pub name: Option<Vec<u8>>,
     /// The writing mode.
     pub writing_mode: Option<WritingMode>,
+}
+
+/// A CID character collection identifying the character set and ordering.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct CharacterCollection {
+    /// The registry+ordering family.
+    pub family: CidFamily,
+    /// The supplement number.
+    pub supplement: i32,
 }
 
 /// The registry+ordering family of a CID character collection.
@@ -711,15 +582,6 @@ impl CidFamily {
     }
 }
 
-/// A CID character collection identifying the character set and ordering.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct CharacterCollection {
-    /// The registry+ordering family.
-    pub family: CidFamily,
-    /// The supplement number.
-    pub supplement: i32,
-}
-
 /// The writing mode of a cmap.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum WritingMode {
@@ -728,6 +590,144 @@ pub enum WritingMode {
     Horizontal,
     /// Vertical writing mode.
     Vertical,
+}
+
+/// A codespace range defining valid character code byte sequences.
+#[derive(Debug, Clone)]
+pub struct CodespaceRange {
+    pub(crate) number_bytes: u8,
+    pub(crate) low: u32,
+    pub(crate) high: u32,
+}
+
+impl CodespaceRange {
+    /// Return the number of bytes of the character codes in this range.
+    pub fn byte_len(&self) -> u8 {
+        self.number_bytes
+    }
+
+    /// Return the lower bound of the range.
+    pub fn low(&self) -> u32 {
+        self.low
+    }
+
+    /// Return the upper bound of the range.
+    pub fn high(&self) -> u32 {
+        self.high
+    }
+}
+
+/// A range of character codes mapped to CIDs.
+#[derive(Debug, Clone)]
+pub struct CidRange {
+    pub(crate) range: Range,
+    pub(crate) cid_start: Cid,
+}
+
+impl CidRange {
+    /// Return the first character code of the range.
+    pub fn start(&self) -> u32 {
+        self.range.start
+    }
+
+    /// Return the last character code of the range (inclusive).
+    pub fn end(&self) -> u32 {
+        self.range.end
+    }
+
+    /// Return the CID that the first character code maps to.
+    pub fn cid_start(&self) -> Cid {
+        self.cid_start
+    }
+}
+
+impl HasRange for CidRange {
+    fn range(&self) -> &Range {
+        &self.range
+    }
+}
+
+/// A Unicode value decoded from a cmap.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BfString {
+    /// A single character.
+    Char(char),
+    /// A UTF-8 string.
+    String(String),
+}
+
+#[derive(Debug, Clone)]
+struct Range {
+    pub(crate) start: u32,
+    pub(crate) end: u32,
+}
+
+#[derive(Debug, Clone)]
+struct PartitionedRanges {
+    buckets: [Vec<CidRange>; 4],
+}
+
+impl PartitionedRanges {
+    fn new() -> Self {
+        Self {
+            buckets: [Vec::new(), Vec::new(), Vec::new(), Vec::new()],
+        }
+    }
+
+    fn push(&mut self, byte_len: usize, range: CidRange) {
+        if let Some(bucket) = byte_len
+            .checked_sub(1)
+            .and_then(|i| self.buckets.get_mut(i))
+        {
+            bucket.push(range);
+        }
+    }
+
+    fn sort(&mut self) {
+        for bucket in &mut self.buckets {
+            bucket.sort_by_key(|a| a.range.start);
+        }
+    }
+
+    fn get(&self, byte_len: u8) -> Option<&[CidRange]> {
+        let idx = (byte_len as usize).checked_sub(1)?;
+        self.buckets.get(idx).map(|v| v.as_slice())
+    }
+}
+
+#[derive(Debug, Clone)]
+struct BfRange {
+    pub(crate) range: Range,
+    pub(crate) dst_base: Vec<u16>,
+}
+
+impl HasRange for BfRange {
+    fn range(&self) -> &Range {
+        &self.range
+    }
+}
+
+const MAX_NESTING_DEPTH: u32 = 16;
+
+trait HasRange {
+    fn range(&self) -> &Range;
+}
+
+fn find_in_ranges<T: HasRange>(entries: &[T], code: u32) -> Option<&T> {
+    let idx = entries
+        .binary_search_by(|entry| {
+            let r = entry.range();
+            if code < r.start {
+                core::cmp::Ordering::Greater
+            } else if code > r.end {
+                core::cmp::Ordering::Less
+            } else {
+                core::cmp::Ordering::Equal
+            }
+        })
+        .ok()?;
+
+    Some(&entries[idx])
 }
 
 #[cfg(test)]

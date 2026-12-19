@@ -10,11 +10,6 @@ use crate::{
     MAX_NESTING_DEPTH, Metadata, PartitionedRanges, Range, WritingMode,
 };
 
-struct Context<F> {
-    buf: Vec<u8>,
-    get_cmap: F,
-}
-
 pub(crate) fn parse_inner<'a>(
     data: &[u8],
     get_cmap: impl Fn(CMapName<'_>) -> Option<&'a [u8]> + Clone + 'a,
@@ -158,10 +153,15 @@ pub(crate) fn parse_text(
     })
 }
 
-fn parse_writing_mode(scanner: &mut Scanner<'_>) -> Option<WritingMode> {
-    match parse_integer(scanner)? {
-        0 => Some(WritingMode::Horizontal),
-        1 => Some(WritingMode::Vertical),
+struct Context<F> {
+    buf: Vec<u8>,
+    get_cmap: F,
+}
+
+fn parse_string_or_name(scanner: &mut Scanner<'_>) -> Option<Vec<u8>> {
+    match scanner.parse_token().ok()? {
+        Token::String(s) => s.decode().ok(),
+        Token::Name(n) => Some(n.as_bytes().to_vec()),
         _ => None,
     }
 }
@@ -173,10 +173,10 @@ fn parse_integer(scanner: &mut Scanner<'_>) -> Option<i64> {
     }
 }
 
-fn parse_string_or_name(scanner: &mut Scanner<'_>) -> Option<Vec<u8>> {
-    match scanner.parse_token().ok()? {
-        Token::String(s) => s.decode().ok(),
-        Token::Name(n) => Some(n.as_bytes().to_vec()),
+fn parse_writing_mode(scanner: &mut Scanner<'_>) -> Option<WritingMode> {
+    match parse_integer(scanner)? {
+        0 => Some(WritingMode::Horizontal),
+        1 => Some(WritingMode::Vertical),
         _ => None,
     }
 }
@@ -351,6 +351,24 @@ fn parse_bf_range<F>(
     }
 }
 
+fn name_matches(obj: &Token<'_>, expected: &str) -> bool {
+    matches!(obj, Token::Name(name) if !name.is_literal() && name.as_str() == Some(expected))
+}
+
+#[inline]
+fn extract_u32_code(obj: &Token<'_>, buf: &mut Vec<u8>) -> Option<u32> {
+    let Token::String(s) = obj else { return None };
+    s.decode_into(buf).ok()?;
+    bytes_to_u32(buf)
+}
+
+#[inline]
+fn read_u32_code(scanner: &mut Scanner<'_>, buf: &mut Vec<u8>) -> Option<u32> {
+    let s = scanner.parse_string().ok()?;
+    s.decode_into(buf).ok()?;
+    bytes_to_u32(buf)
+}
+
 fn decode_be(bytes: &[u8]) -> Option<Vec<u16>> {
     if bytes.is_empty() {
         return None;
@@ -374,20 +392,6 @@ fn decode_be(bytes: &[u8]) -> Option<Vec<u16>> {
 }
 
 #[inline]
-fn read_u32_code(scanner: &mut Scanner<'_>, buf: &mut Vec<u8>) -> Option<u32> {
-    let s = scanner.parse_string().ok()?;
-    s.decode_into(buf).ok()?;
-    bytes_to_u32(buf)
-}
-
-#[inline]
-fn extract_u32_code(obj: &Token<'_>, buf: &mut Vec<u8>) -> Option<u32> {
-    let Token::String(s) = obj else { return None };
-    s.decode_into(buf).ok()?;
-    bytes_to_u32(buf)
-}
-
-#[inline]
 fn bytes_to_u32(bytes: &[u8]) -> Option<u32> {
     if bytes.is_empty() || bytes.len() > 4 {
         return None;
@@ -399,8 +403,4 @@ fn bytes_to_u32(bytes: &[u8]) -> Option<u32> {
     }
 
     Some(val)
-}
-
-fn name_matches(obj: &Token<'_>, expected: &str) -> bool {
-    matches!(obj, Token::Name(name) if !name.is_literal() && name.as_str() == Some(expected))
 }

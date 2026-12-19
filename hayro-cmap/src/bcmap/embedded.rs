@@ -40,13 +40,6 @@ pub(super) static BUNDLE: LazyLock<Bundle> = LazyLock::new(|| {
     }
 });
 
-pub(super) struct Bundle {
-    data: Vec<u8>,
-    pub(super) delta_table: HuffmanTable,
-    pub(super) count_table: HuffmanTable,
-    entries: Vec<Range<usize>>,
-}
-
 /// Look up an embedded binary cmap by name.
 pub fn load_embedded(name: CMapName<'_>) -> Option<&'static [u8]> {
     // Indices follow the alphabetical order of the cmaps in the bundle.
@@ -122,4 +115,11 @@ pub fn load_embedded(name: CMapName<'_>) -> Option<&'static [u8]> {
     let range = BUNDLE.entries.get(idx)?;
 
     Some(&BUNDLE.data[range.clone()])
+}
+
+pub(super) struct Bundle {
+    data: Vec<u8>,
+    pub(super) delta_table: HuffmanTable,
+    pub(super) count_table: HuffmanTable,
+    entries: Vec<Range<usize>>,
 }

@@ -1,8 +1,8 @@
 //! Format: <https://github.com/LaurenzV/cmap-resources/tree/hayro>.
 
-pub(crate) mod embedded;
-pub(crate) mod huffman;
-pub(crate) mod reader;
+mod embedded;
+mod huffman;
+mod reader;
 
 use alloc::boxed::Box;
 use alloc::vec::Vec;

@@ -4,15 +4,6 @@ use core::num::NonZeroU32;
 
 use super::reader::Reader;
 
-#[derive(Debug, Clone, Copy)]
-pub(super) enum HuffmanNode {
-    Intermediate {
-        zero: Option<NonZeroU32>,
-        one: Option<NonZeroU32>,
-    },
-    Leaf(u32),
-}
-
 #[derive(Debug)]
 pub(super) struct HuffmanTable {
     nodes: Vec<HuffmanNode>,
@@ -32,6 +23,49 @@ impl HuffmanTable {
                 HuffmanNode::Leaf(symbol) => return Some(symbol),
             }
         }
+    }
+
+    fn build(code_lengths: &[u8], symbols: &[u32]) -> Self {
+        debug_assert_eq!(code_lengths.len(), symbols.len());
+
+        if symbols.is_empty() {
+            return Self {
+                nodes: vec![HuffmanNode::Intermediate {
+                    zero: None,
+                    one: None,
+                }],
+            };
+        }
+
+        let max_length = *code_lengths.iter().max().unwrap_or(&0) as usize;
+
+        let mut codes = vec![0_u32; symbols.len()];
+        let mut code = 0_u32;
+
+        for length in 1..=max_length {
+            for (i, &cl) in code_lengths.iter().enumerate() {
+                if cl as usize == length {
+                    codes[i] = code;
+                    code += 1;
+                }
+            }
+            code <<= 1;
+        }
+
+        let mut nodes = vec![HuffmanNode::Intermediate {
+            zero: None,
+            one: None,
+        }];
+
+        for (i, &symbol) in symbols.iter().enumerate() {
+            if code_lengths[i] == 0 {
+                continue;
+            }
+
+            Self::insert_code(&mut nodes, 0, codes[i], code_lengths[i], symbol);
+        }
+
+        Self { nodes }
     }
 
     fn insert_code(
@@ -81,49 +115,6 @@ impl HuffmanTable {
 
         Self::insert_code(nodes, child_index.get(), remaining, length - 1, symbol);
     }
-
-    fn build(code_lengths: &[u8], symbols: &[u32]) -> Self {
-        debug_assert_eq!(code_lengths.len(), symbols.len());
-
-        if symbols.is_empty() {
-            return Self {
-                nodes: vec![HuffmanNode::Intermediate {
-                    zero: None,
-                    one: None,
-                }],
-            };
-        }
-
-        let max_length = *code_lengths.iter().max().unwrap_or(&0) as usize;
-
-        let mut codes = vec![0_u32; symbols.len()];
-        let mut code = 0_u32;
-
-        for length in 1..=max_length {
-            for (i, &cl) in code_lengths.iter().enumerate() {
-                if cl as usize == length {
-                    codes[i] = code;
-                    code += 1;
-                }
-            }
-            code <<= 1;
-        }
-
-        let mut nodes = vec![HuffmanNode::Intermediate {
-            zero: None,
-            one: None,
-        }];
-
-        for (i, &symbol) in symbols.iter().enumerate() {
-            if code_lengths[i] == 0 {
-                continue;
-            }
-
-            Self::insert_code(&mut nodes, 0, codes[i], code_lengths[i], symbol);
-        }
-
-        Self { nodes }
-    }
 }
 
 pub(super) fn decode_tables(data: &[u8]) -> Option<(HuffmanTable, HuffmanTable)> {
@@ -132,6 +123,15 @@ pub(super) fn decode_tables(data: &[u8]) -> Option<(HuffmanTable, HuffmanTable)>
     let count = decode_single_table(&mut reader, |r| r.read_u8().map(u32::from))?;
 
     Some((delta, count))
+}
+
+#[derive(Debug, Clone, Copy)]
+enum HuffmanNode {
+    Intermediate {
+        zero: Option<NonZeroU32>,
+        one: Option<NonZeroU32>,
+    },
+    Leaf(u32),
 }
 
 fn decode_single_table(
