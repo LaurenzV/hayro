@@ -3,8 +3,8 @@ use core::iter;
 
 use super::generic_refinement;
 use super::{
-    AdaptiveTemplatePixel, CombinationOperator, RefinementTemplate, RegionSegmentInfo,
-    parse_refinement_at_pixels, parse_region_segment_info,
+    CombinationOperator, RefinementConfig, RefinementTemplate, RegionSegmentInfo, ceil_log2,
+    parse_region_segment_info,
 };
 use crate::DecodeState;
 use crate::arithmetic_decoder::{ArithmeticDecoder, ArithmeticDecoderContext};
@@ -52,8 +52,7 @@ pub(crate) fn decode(
         let mut decoder = ArithmeticDecoder::new(header.data);
 
         let num_symbols = symbols.len() as u32;
-        let symbol_code_length = 32 - num_symbols.saturating_sub(1).leading_zeros();
-        let mut contexts = TextRegionContexts::new(symbol_code_length);
+        let mut contexts = TextRegionContexts::new(ceil_log2(num_symbols));
 
         let ctx = DecodeContext::new_arithmetic(&mut decoder, &mut contexts, scratch.contexts);
         decode_with(
@@ -503,8 +502,7 @@ impl<'a, 'b> DecodeContext<'a, 'b> {
         reference_bitmap: &Bitmap,
         reference_x_offset: i32,
         reference_y_offset: i32,
-        refinement_template: RefinementTemplate,
-        refinement_at_pixels: &[AdaptiveTemplatePixel],
+        refinement: &RefinementConfig,
         cancel: Cancel<'_>,
     ) -> Result<()> {
         match self {
@@ -530,8 +528,7 @@ impl<'a, 'b> DecodeContext<'a, 'b> {
                     reference_bitmap,
                     reference_x_offset,
                     reference_y_offset,
-                    refinement_template,
-                    refinement_at_pixels,
+                    refinement,
                     false,
                     cancel,
                 )
@@ -547,8 +544,7 @@ impl<'a, 'b> DecodeContext<'a, 'b> {
                 reference_bitmap,
                 reference_x_offset,
                 reference_y_offset,
-                refinement_template,
-                refinement_at_pixels,
+                refinement,
                 false,
                 cancel,
             ),
@@ -572,7 +568,7 @@ pub(crate) struct TextRegionHeader<'a> {
     pub(crate) region_info: RegionSegmentInfo,
     pub(crate) flags: TextRegionFlags,
     pub(crate) huffman_flags: Option<TextRegionHuffmanFlags>,
-    pub(crate) refinement_at_pixels: Vec<AdaptiveTemplatePixel>,
+    pub(crate) refinement: Option<RefinementConfig>,
     pub(crate) num_instances: u32,
     pub(crate) symbol_id_table: Option<SymbolIdCodes>,
     pub(crate) data: &'a [u8],
@@ -649,12 +645,11 @@ pub(crate) fn parse<'a>(
         None
     };
 
-    let refinement_at_pixels =
-        if flags.use_refinement && flags.refinement_template == RefinementTemplate::Template0 {
-            parse_refinement_at_pixels(reader)?
-        } else {
-            Vec::new()
-        };
+    let refinement = if flags.use_refinement {
+        Some(RefinementConfig::parse(reader, flags.refinement_template)?)
+    } else {
+        None
+    };
 
     let num_instances = reader.read_u32().ok_or(ParseError::UnexpectedEof)?;
 
@@ -673,7 +668,7 @@ pub(crate) fn parse<'a>(
         region_info,
         flags,
         huffman_flags,
-        refinement_at_pixels,
+        refinement,
         num_instances,
         symbol_id_table,
         data,
@@ -689,7 +684,11 @@ fn decode_symbol_instance_bitmap(
     budget: &mut MemoryBudget,
     cancel: Cancel<'_>,
 ) -> Result<SymbolBitmap> {
-    if !header.flags.use_refinement || ctx.read_refinement_flag()? == 0 {
+    let Some(refinement) = &header.refinement else {
+        return Ok(SymbolBitmap::Reference(symbol_id));
+    };
+
+    if ctx.read_refinement_flag()? == 0 {
         return Ok(SymbolBitmap::Reference(symbol_id));
     }
 
@@ -724,8 +723,7 @@ fn decode_symbol_instance_bitmap(
         reference_bitmap,
         reference_x_offset,
         reference_y_offset,
-        header.flags.refinement_template,
-        &header.refinement_at_pixels,
+        refinement,
         cancel,
     )?;
 

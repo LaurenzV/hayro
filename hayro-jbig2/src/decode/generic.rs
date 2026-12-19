@@ -126,8 +126,6 @@ const DEFAULT_TEMPLATE3_FAST_PARAMS: DefaultTemplateFastParams = DefaultTemplate
     full_context: 0x03ff,
 };
 
-const TEMPLATE0_DEFAULT: [(i16, i8); 4] = [(3, -1), (-3, -1), (2, -2), (-2, -2)];
-
 const EXTENDED_TEMPLATE_NOMINAL: [(i16, i8); 12] = [
     (-2, 0),
     (0, -2),
@@ -176,9 +174,7 @@ pub(crate) fn parse<'a>(
             .all(|(pixel, (x, y))| pixel.x == x && pixel.y == y);
 
         if nominal {
-            GenericTemplatePixels::Regular(
-                TEMPLATE0_DEFAULT.map(|(x, y)| AdaptiveTemplatePixel { x, y }),
-            )
+            GenericTemplatePixels::Regular(Template::Template0.nominal_at_pixels())
         } else {
             GenericTemplatePixels::Extended(pixels)
         }
@@ -217,7 +213,7 @@ pub(crate) fn parse_adaptive_template_pixels(
     reader: &mut Reader<'_>,
     template: Template,
 ) -> Result<[AdaptiveTemplatePixel; 4]> {
-    let num_pixels = template.adaptive_template_pixels() as usize;
+    let num_pixels = template.adaptive_template_pixels();
 
     let mut pixels = [AdaptiveTemplatePixel::default(); 4];
 
@@ -937,8 +933,8 @@ fn decode_bitmap_extended_template(
     at_pixels: &[AdaptiveTemplatePixel; 12],
     cancel: Cancel<'_>,
 ) -> Result<()> {
-    let default_at_pixels = TEMPLATE0_DEFAULT.map(|(x, y)| AdaptiveTemplatePixel { x, y });
-    let mut ctx_gatherer = ContextGatherer::new(Template::Template0, &default_at_pixels);
+    let nominal_at_pixels = Template::Template0.nominal_at_pixels();
+    let mut ctx_gatherer = ContextGatherer::new(Template::Template0, &nominal_at_pixels);
 
     let gather = |gatherer: &mut ContextGatherer<'_>, bitmap: &Bitmap, x: u32| {
         let y = gatherer.cur_y;
@@ -1018,21 +1014,8 @@ fn sltp_context(template: Template) -> u16 {
 }
 
 fn has_default_at_pixels(template: Template, at_pixels: &[AdaptiveTemplatePixel; 4]) -> bool {
-    match template {
-        Template::Template0 => {
-            at_pixels[0].x == 3
-                && at_pixels[0].y == -1
-                && at_pixels[1].x == -3
-                && at_pixels[1].y == -1
-                && at_pixels[2].x == 2
-                && at_pixels[2].y == -2
-                && at_pixels[3].x == -2
-                && at_pixels[3].y == -2
-        }
-        Template::Template1 => at_pixels[0].x == 3 && at_pixels[0].y == -1,
-        Template::Template2 => at_pixels[0].x == 2 && at_pixels[0].y == -1,
-        Template::Template3 => at_pixels[0].x == 2 && at_pixels[0].y == -1,
-    }
+    let count = template.adaptive_template_pixels();
+    at_pixels[..count] == template.nominal_at_pixels()[..count]
 }
 
 #[derive(Clone, Copy)]

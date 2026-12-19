@@ -32,25 +32,10 @@ pub(crate) fn decode(
             scratch.cancel,
         )?;
     } else {
-        let at_pixels = match header.template {
-            Template::Template0 => [
-                AdaptiveTemplatePixel {
-                    x: -(pattern_width as i16),
-                    y: 0,
-                },
-                AdaptiveTemplatePixel { x: -3, y: -1 },
-                AdaptiveTemplatePixel { x: 2, y: -2 },
-                AdaptiveTemplatePixel { x: -2, y: -2 },
-            ],
-            Template::Template1 | Template::Template2 | Template::Template3 => [
-                AdaptiveTemplatePixel {
-                    x: -(pattern_width as i16),
-                    y: 0,
-                },
-                AdaptiveTemplatePixel::default(),
-                AdaptiveTemplatePixel::default(),
-                AdaptiveTemplatePixel::default(),
-            ],
+        let mut at_pixels = header.template.nominal_at_pixels();
+        at_pixels[0] = AdaptiveTemplatePixel {
+            x: -(pattern_width as i16),
+            y: 0,
         };
 
         let mut decoder = ArithmeticDecoder::new(header.data);

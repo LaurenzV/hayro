@@ -5,11 +5,8 @@ pub(crate) mod pattern;
 pub(crate) mod symbol;
 pub(crate) mod text;
 
-use crate::decode::RefinementTemplate::{Template0, Template1};
 use crate::error::{DecodeError, FormatError, ParseError, RegionError, Result, bail, err};
 use crate::reader::Reader;
-use alloc::vec;
-use alloc::vec::Vec;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(crate) enum CombinationOperator {
@@ -36,10 +33,10 @@ impl CombinationOperator {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Template {
-    Template0 = 0,
-    Template1 = 1,
-    Template2 = 2,
-    Template3 = 3,
+    Template0,
+    Template1,
+    Template2,
+    Template3,
 }
 
 impl Template {
@@ -48,6 +45,17 @@ impl Template {
             Self::Template0 => 16,
             Self::Template1 => 13,
             Self::Template2 | Self::Template3 => 10,
+        }
+    }
+
+    pub(crate) fn nominal_at_pixels(self) -> [AdaptiveTemplatePixel; 4] {
+        let pixel = |x, y| AdaptiveTemplatePixel { x, y };
+        let none = AdaptiveTemplatePixel::default();
+
+        match self {
+            Self::Template0 => [pixel(3, -1), pixel(-3, -1), pixel(2, -2), pixel(-2, -2)],
+            Self::Template1 => [pixel(3, -1), none, none, none],
+            Self::Template2 | Self::Template3 => [pixel(2, -1), none, none, none],
         }
     }
 
@@ -61,7 +69,7 @@ impl Template {
         }
     }
 
-    fn adaptive_template_pixels(&self) -> u8 {
+    fn adaptive_template_pixels(self) -> usize {
         match self {
             Self::Template0 => 4,
             Self::Template1 | Self::Template2 | Self::Template3 => 1,
@@ -78,7 +86,7 @@ pub(crate) struct RegionSegmentInfo {
     pub(crate) combination_operator: CombinationOperator,
 }
 
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct AdaptiveTemplatePixel {
     pub(crate) x: i16,
     pub(crate) y: i8,
@@ -86,16 +94,16 @@ pub(crate) struct AdaptiveTemplatePixel {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum RefinementTemplate {
-    Template0 = 0,
-    Template1 = 1,
+    Template0,
+    Template1,
 }
 
 impl RefinementTemplate {
     fn from_byte(value: u8) -> Self {
         if value & 0x01 == 0 {
-            Template0
+            Self::Template0
         } else {
-            Template1
+            Self::Template1
         }
     }
 
@@ -105,6 +113,35 @@ impl RefinementTemplate {
             Self::Template1 => 10,
         }
     }
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct RefinementConfig {
+    pub(crate) template: RefinementTemplate,
+    pub(crate) at_pixels: [AdaptiveTemplatePixel; 2],
+}
+
+impl RefinementConfig {
+    fn parse(reader: &mut Reader<'_>, template: RefinementTemplate) -> Result<Self> {
+        let mut at_pixels = [AdaptiveTemplatePixel::default(); 2];
+
+        if template == RefinementTemplate::Template0 {
+            for pixel in &mut at_pixels {
+                let x = reader.read_byte().ok_or(ParseError::UnexpectedEof)? as i8;
+                let y = reader.read_byte().ok_or(ParseError::UnexpectedEof)? as i8;
+                *pixel = AdaptiveTemplatePixel { x: i16::from(x), y };
+            }
+        }
+
+        Ok(Self {
+            template,
+            at_pixels,
+        })
+    }
+}
+
+pub(crate) fn ceil_log2(n: u32) -> u32 {
+    u32::BITS - n.saturating_sub(1).leading_zeros()
 }
 
 fn parse_region_segment_info(reader: &mut Reader<'_>, strict: bool) -> Result<RegionSegmentInfo> {
@@ -132,23 +169,4 @@ fn parse_region_segment_info(reader: &mut Reader<'_>, strict: bool) -> Result<Re
         y_location,
         combination_operator,
     })
-}
-
-fn parse_refinement_at_pixels(reader: &mut Reader<'_>) -> Result<Vec<AdaptiveTemplatePixel>> {
-    let x1 = reader.read_byte().ok_or(ParseError::UnexpectedEof)? as i8;
-    let y1 = reader.read_byte().ok_or(ParseError::UnexpectedEof)? as i8;
-
-    let x2 = reader.read_byte().ok_or(ParseError::UnexpectedEof)? as i8;
-    let y2 = reader.read_byte().ok_or(ParseError::UnexpectedEof)? as i8;
-
-    Ok(vec![
-        AdaptiveTemplatePixel {
-            x: i16::from(x1),
-            y: y1,
-        },
-        AdaptiveTemplatePixel {
-            x: i16::from(x2),
-            y: y2,
-        },
-    ])
 }
