@@ -1,8 +1,9 @@
-use super::{ColorSpace, ToRgb, U8Lookup, u8_to_f32};
+use super::{ColorSpace, ToRgb, U8Lookup, convert_with_lookup, u8_to_f32};
 use crate::cache::Cache;
 use crate::function::{Function, MAX_COMPONENTS};
 use hayro_syntax::object::array::FlexArrayIter;
 use hayro_syntax::object::{Name, Object};
+use std::ops::Deref;
 
 #[derive(Debug, Clone)]
 pub(crate) struct Separation {
@@ -18,7 +19,7 @@ impl Separation {
         let alternate_space = ColorSpace::new_nested(iter.next::<Object<'_>>()?, cache, depth)?;
         let tint_transform = Function::new(&iter.next::<Object<'_>>()?)?;
         // `All` is deliberately not special-cased, matching other viewers.
-        let is_none_separation = name.as_str() == "None";
+        let is_none_separation = name.deref() == b"None";
 
         Some(Self {
             alternate_space,
@@ -26,6 +27,10 @@ impl Separation {
             is_none_separation,
             lookup: U8Lookup::default(),
         })
+    }
+
+    pub(super) fn is_none(&self) -> bool {
+        self.is_none_separation
     }
 
     fn convert_inner(&self, input: &[u8], output: &mut [u8]) -> Option<()> {
@@ -55,15 +60,8 @@ impl Separation {
 
 impl ToRgb for Separation {
     fn convert(&self, input: &[u8], output: &mut [u8]) -> Option<()> {
-        let lookup = self.u8_lookup()?;
-        for (input, output) in input.iter().zip(output.as_chunks_mut::<3>().0) {
-            output.copy_from_slice(&lookup[*input as usize]);
-        }
+        convert_with_lookup(self.u8_lookup()?, input, output);
 
         Some(())
-    }
-
-    fn is_none(&self) -> bool {
-        self.is_none_separation
     }
 }
