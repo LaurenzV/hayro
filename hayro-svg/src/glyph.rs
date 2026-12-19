@@ -3,7 +3,7 @@ use crate::hash128;
 use crate::path::BezPathExt;
 use hayro_interpret::font::{Glyph, GlyphRun, Type3Glyph};
 use hayro_interpret::{CacheKey, DrawMode, DrawProps, Paint};
-use kurbo::{Affine, BezPath, Shape};
+use kurbo::{Affine, Shape};
 
 impl<'a> SvgRenderer<'a> {
     pub(crate) fn draw_glyph_run(
@@ -25,7 +25,7 @@ impl<'a> SvgRenderer<'a> {
             for (id, glyph) in self.outline_glyphs.iter() {
                 self.xml.start_element("path");
                 self.xml.write_attribute("id", &id);
-                self.xml.write_attribute("d", &glyph.path.to_svg_f32());
+                self.xml.write_attribute("d", &glyph.to_svg_f32());
                 self.xml.end_element();
             }
 
@@ -79,9 +79,7 @@ impl<'a> SvgRenderer<'a> {
                     }
                 };
 
-                let id = self
-                    .outline_glyphs
-                    .insert_with(cache_key, || CachedOutlineGlyph { path: glyph_path });
+                let id = self.outline_glyphs.insert_with(cache_key, || glyph_path);
 
                 self.xml.start_element("use");
                 self.xml
@@ -127,10 +125,6 @@ impl<'a> SvgRenderer<'a> {
             }
         }
     }
-}
-
-pub(crate) struct CachedOutlineGlyph {
-    path: BezPath,
 }
 
 #[derive(Clone)]

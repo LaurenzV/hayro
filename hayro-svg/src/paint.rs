@@ -6,7 +6,7 @@ use hayro_interpret::gradient::{SvgGradient, SvgGradientKind};
 use hayro_interpret::pattern::{Pattern, ShadingPattern, TilingPattern};
 use hayro_interpret::{CacheKey, DrawMode, FillRule, Paint, StrokeProps};
 use image::{DynamicImage, ImageBuffer};
-use kurbo::{Affine, Rect, Shape};
+use kurbo::{Affine, Rect};
 
 impl<'a> SvgRenderer<'a> {
     pub(crate) fn write_mode_paint(
@@ -89,7 +89,7 @@ impl<'a> SvgRenderer<'a> {
         self.xml.write_attribute("id", "gradient");
 
         for (id, gradient) in self.gradients.iter() {
-            write_gradient(&mut self.xml, &id.to_string(), &gradient.gradient);
+            write_gradient(&mut self.xml, &id.to_string(), gradient);
         }
 
         self.xml.end_element();
@@ -222,14 +222,8 @@ impl<'a> SvgRenderer<'a> {
                                 basic_bbox.inflate(stroke_width as f64, stroke_width as f64);
                         }
 
-                        let bbox = (path_transform * basic_bbox.to_path(0.0)).bounding_box();
-                        let shading_key = hash128(&(
-                            s.cache_key(),
-                            bbox.x0.to_bits(),
-                            bbox.x1.to_bits(),
-                            bbox.y0.to_bits(),
-                            bbox.y1.to_bits(),
-                        ));
+                        let bbox = path_transform.transform_rect_bbox(basic_bbox);
+                        let shading_key = (s.cache_key(), bbox).cache_key();
 
                         let encoded = s.encode();
                         let shading_paint = if let EncodedShadingType::RadialAxial(gradient) =
@@ -237,12 +231,8 @@ impl<'a> SvgRenderer<'a> {
                             && let Some(native) =
                                 gradient.as_svg_gradient(&encoded, NATIVE_GRADIENT_TOLERANCE)
                         {
-                            let gradient_key = gradient_key(&native);
                             let gradient_id =
-                                self.gradients
-                                    .insert_with(gradient_key, || CachedNativeGradient {
-                                        gradient: native,
-                                    });
+                                self.gradients.insert_with(gradient_key(&native), || native);
 
                             CachedShadingPaint::NativeGradient {
                                 gradient: gradient_id,
@@ -323,10 +313,6 @@ pub(crate) struct CachedShadingPattern {
 pub(crate) enum CachedShadingPaint {
     Raster { shading: Id },
     NativeGradient { gradient: Id },
-}
-
-pub(crate) struct CachedNativeGradient {
-    pub(crate) gradient: SvgGradient,
 }
 
 pub(crate) struct CachedShading {
