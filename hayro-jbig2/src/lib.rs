@@ -108,6 +108,28 @@ impl Default for DecodeSettings {
     }
 }
 
+/// Options for decoding a single [`Page`].
+#[derive(Debug, Clone, Default)]
+#[non_exhaustive]
+pub struct DecodeOptions {
+    /// Overrides the page size. The page stays anchored at the top-left and is clipped or padded
+    /// with its default pixel at the right and bottom. Defaults to `None`, which keeps the page size.
+    pub size: Option<(u32, u32)>,
+}
+
+impl DecodeOptions {
+    /// Create the default options.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Override the page size, anchoring the page at the top-left.
+    pub fn with_size(mut self, width: u32, height: u32) -> Self {
+        self.size = Some((width, height));
+        self
+    }
+}
+
 /// A standalone JBIG2 file.
 pub struct File<'a> {
     pages: Vec<FilePage<'a>>,
@@ -338,27 +360,28 @@ impl<'a> Page<'a> {
 
     /// Decode the page.
     pub fn decode(&self) -> Result<PageBitmap> {
-        self.decode_with_page_size(self.size)
+        self.decode_with(&DecodeOptions::default())
     }
 
-    /// Decode the page into a bitmap of size `(width, height)`, clipping or
-    /// padding decoded regions with the page default pixel when the target
-    /// dimensions differ from the JBIG2 `PageInformation` segment.
-    pub fn decode_with_size(&self, width: u32, height: u32) -> Result<PageBitmap> {
-        if width == 0 || height == 0 {
-            bail!(FormatError::EmptyPage);
-        }
+    /// Decode the page with the given options.
+    pub fn decode_with(&self, options: &DecodeOptions) -> Result<PageBitmap> {
+        let size = match options.size {
+            Some((width, height)) => {
+                if width == 0 || height == 0 {
+                    bail!(FormatError::EmptyPage);
+                }
 
-        bitmap::check_size(width, height)?;
+                bitmap::check_size(width, height)?;
 
-        self.decode_with_page_size(PageSize {
-            width,
-            height,
-            default_pixel: self.size.default_pixel,
-        })
-    }
+                PageSize {
+                    width,
+                    height,
+                    default_pixel: self.size.default_pixel,
+                }
+            }
+            None => self.size,
+        };
 
-    fn decode_with_page_size(&self, size: PageSize) -> Result<PageBitmap> {
         let segments = match &self.segments {
             PageSegments::Owned(segments) => segments,
             PageSegments::Borrowed(segments) => *segments,
