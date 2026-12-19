@@ -117,8 +117,8 @@ impl<'a> Type3Glyph<'a> {
     }
 
     /// Return the advance width of the glyph.
-    pub fn advance_width(&self) -> Option<f32> {
-        Some(self.glyph.advance_width())
+    pub fn advance_width(&self) -> f32 {
+        self.glyph.advance_width()
     }
 }
 

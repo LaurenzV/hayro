@@ -120,10 +120,7 @@ pub(crate) struct TextState<'a> {
 
 impl<'a> TextState<'a> {
     pub(crate) fn font_horizontal(&self) -> bool {
-        self.font
-            .as_ref()
-            .map(|f| f.is_horizontal())
-            .unwrap_or(false)
+        self.font.as_ref().is_some_and(|f| f.is_horizontal())
     }
 
     pub(crate) fn apply_adjustment(&mut self, adjustment: f32) {

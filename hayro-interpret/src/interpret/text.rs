@@ -38,15 +38,12 @@ pub(crate) fn show_texts<'a>(
 }
 
 pub(crate) fn end_text<'a>(ctx: &mut Context<'a>, device: &mut impl Device<'a>) {
-    let has_outline = ctx.text_state().clip_paths.segments().next().is_some();
+    let clip_paths = std::mem::take(&mut ctx.text_state_mut().clip_paths);
 
-    if has_outline {
-        let clip_path = ctx.ctm() * ctx.text_state().clip_paths.clone();
-
+    if clip_paths.segments().next().is_some() {
+        let clip_path = ctx.ctm() * clip_paths;
         ctx.push_clip_path(clip_path, FillRule::NonZero, device);
     }
-
-    ctx.text_state_mut().clip_paths.truncate(0);
 }
 
 pub(crate) fn next_line_using_leading(ctx: &mut Context<'_>) {

@@ -62,30 +62,6 @@ impl<'a> Context<'a> {
         Self::from_seed(seed, State::new(initial_transform), bbox)
     }
 
-    fn from_seed(seed: NestedContext<'a>, state: State<'a>, bbox: Rect) -> Self {
-        let NestedContext {
-            cache,
-            settings,
-            xref,
-            ocg_config,
-            depth,
-        } = seed;
-
-        Self {
-            root_transforms: vec![state.ctm],
-            stack: StateStack::new(state),
-            settings,
-            xref,
-            bbox: vec![bbox],
-            path: CurrentPath::default(),
-            interpreter_cache: cache,
-            ocg_state: OcgState::new(ocg_config),
-            nesting_depth: depth,
-            shape_paints: None,
-            glyph_scratch: Vec::new(),
-        }
-    }
-
     pub(crate) fn nested(&self) -> NestedContext<'a> {
         NestedContext {
             cache: self.interpreter_cache.clone(),
@@ -322,6 +298,30 @@ impl<'a> Context<'a> {
         }
     }
 
+    fn from_seed(seed: NestedContext<'a>, state: State<'a>, bbox: Rect) -> Self {
+        let NestedContext {
+            cache,
+            settings,
+            xref,
+            ocg_config,
+            depth,
+        } = seed;
+
+        Self {
+            root_transforms: vec![state.ctm],
+            stack: StateStack::new(state),
+            settings,
+            xref,
+            bbox: vec![bbox],
+            path: CurrentPath::default(),
+            interpreter_cache: cache,
+            ocg_state: OcgState::new(ocg_config),
+            nesting_depth: depth,
+            shape_paints: None,
+            glyph_scratch: Vec::new(),
+        }
+    }
+
     fn pop_clip(&mut self, device: &mut impl Device<'a>) {
         if let Some(ClipType::Real) = self.stack.pop_clip() {
             device.pop_clip();
@@ -394,8 +394,6 @@ impl<'a> NestedContext<'a> {
     }
 }
 
-const MAX_NESTED_INTERPRETATION_DEPTH: u32 = 50;
-
 pub(crate) fn path_as_rect(path: &BezPath) -> Option<Rect> {
     let points = match path.elements() {
         [
@@ -429,3 +427,5 @@ pub(crate) fn path_as_rect(path: &BezPath) -> Option<Rect> {
 
     Some(path.fast_bounding_box())
 }
+
+const MAX_NESTED_INTERPRETATION_DEPTH: u32 = 50;
