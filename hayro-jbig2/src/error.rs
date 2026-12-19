@@ -258,8 +258,6 @@ impl core::error::Error for RegionError {}
 /// Errors related to template configuration.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TemplateError {
-    /// An invalid template value was used.
-    Invalid,
     /// Invalid adaptive template pixel location.
     InvalidAtPixel,
 }
@@ -267,7 +265,6 @@ pub enum TemplateError {
 impl fmt::Display for TemplateError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Invalid => write!(f, "invalid template value"),
             Self::InvalidAtPixel => write!(f, "invalid adaptive template pixel location"),
         }
     }
