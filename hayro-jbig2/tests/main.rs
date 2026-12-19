@@ -42,17 +42,20 @@ fn decode_with(
     page: &hayro_jbig2::Page<'_>,
     options: &hayro_jbig2::DecodeOptions,
 ) -> hayro_jbig2::Result<Bitmap> {
-    let bitmap = page.decode_with(options)?;
+    Ok(unpack(&page.decode_with(options)?))
+}
+
+fn unpack(bitmap: &hayro_jbig2::PageBitmap) -> Bitmap {
     let width = bitmap.width() as usize;
 
-    Ok(bitmap
+    bitmap
         .rows()
         .map(|row| {
             (0..width)
                 .map(|x| row[x / 32] & (0x8000_0000 >> (x % 32)) != 0)
                 .collect()
         })
-        .collect())
+        .collect()
 }
 
 fn check(stream: &str, reference: &str) {
@@ -139,6 +142,31 @@ fn check_size(stream: &str, reference: &str, (width, height): (usize, usize)) {
     let rows =
         decode_with(&page, &options).unwrap_or_else(|e| panic!("{stream}: decoding failed: {e}"));
     compare_rows(stream, &rows, &reference);
+}
+
+fn check_progressive(stream: &str, reference: &str) -> usize {
+    let data = read_stream(stream);
+    let file = hayro_jbig2::File::new(&data, &hayro_jbig2::DecodeSettings::default())
+        .unwrap_or_else(|e| panic!("{stream}: parsing failed: {e}"));
+    let page = file.page(0).unwrap_or_else(|| panic!("{stream}: no pages"));
+    let mut decoder = page
+        .decode_progressive(&hayro_jbig2::DecodeOptions::new())
+        .unwrap_or_else(|e| panic!("{stream}: decoding failed: {e}"));
+
+    let mut steps = 1;
+    while decoder
+        .step()
+        .unwrap_or_else(|e| panic!("{stream}: decoding failed: {e}"))
+    {
+        steps += 1;
+    }
+
+    let bitmap = decoder
+        .finish()
+        .unwrap_or_else(|e| panic!("{stream}: decoding failed: {e}"));
+    compare_rows(stream, &unpack(&bitmap), &load_reference(reference));
+
+    steps
 }
 
 fn compare(stream: &str, reference: Bitmap, strict: bool) {
