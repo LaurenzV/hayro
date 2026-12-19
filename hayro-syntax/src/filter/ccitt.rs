@@ -6,7 +6,7 @@ use crate::object::stream::{FilterResult, ImageColorSpace, ImageData, ImageDecod
 use alloc::borrow::Cow;
 use alloc::vec;
 use alloc::vec::Vec;
-use hayro_ccitt::{DecodeSettings, Decoder, EncodingMode};
+use hayro_ccitt::{DecodeSettings, EncodingMode, RowSink};
 
 pub(crate) fn decode(
     data: &[u8],
@@ -57,7 +57,7 @@ pub(crate) fn decode(
             decoded_rows: u32,
         }
 
-        impl Decoder for BitPackDecoder {
+        impl RowSink for BitPackDecoder {
             fn push_row(&mut self, changes: &[u32]) {
                 let start = self.decoded_rows as usize * self.stride;
                 let end = start + self.stride;
@@ -120,7 +120,7 @@ pub(crate) fn decode(
             decoded_rows: u32,
         }
 
-        impl Decoder for Luma8Decoder {
+        impl RowSink for Luma8Decoder {
             fn push_row(&mut self, changes: &[u32]) {
                 let start = self.decoded_rows as usize * self.columns as usize;
                 let end = start + self.columns as usize;

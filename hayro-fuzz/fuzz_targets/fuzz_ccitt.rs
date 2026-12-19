@@ -5,7 +5,7 @@ use libfuzzer_sys::fuzz_target;
 /// A decoder that simply discards all output.
 struct Decoder;
 
-impl hayro_ccitt::Decoder for Decoder {
+impl hayro_ccitt::RowSink for Decoder {
     fn push_row(&mut self, _changes: &[u32]) {}
 }
 

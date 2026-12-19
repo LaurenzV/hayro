@@ -11,7 +11,7 @@ mod modes;
 mod recovery;
 mod settings;
 
-use hayro_ccitt::{DecodeSettings, Decoder, EncodingMode, decode};
+use hayro_ccitt::{DecodeSettings, EncodingMode, RowSink, decode};
 use std::path::PathBuf;
 
 const G3_1D: EncodingMode = EncodingMode::Group3_1D;
@@ -50,7 +50,7 @@ impl Collector {
     }
 }
 
-impl Decoder for Collector {
+impl RowSink for Collector {
     fn push_row(&mut self, changes: &[u32]) {
         assert!(changes.windows(2).all(|w| w[0] < w[1]));
         assert!(changes.iter().all(|&c| c < self.columns));
