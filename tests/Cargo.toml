@@ -10,11 +10,6 @@ license.workspace = true
 publish = false
 autotests = false
 
-[[bin]]
-name = "experiment"
-path = "src/experiment.rs"
-test = false
-
 [[test]]
 name = "tests"
 path = "tests/main.rs"
@@ -22,7 +17,6 @@ harness = false
 
 [dependencies]
 hayro = { workspace = true, features = ["embed-cmaps"] }
-hayro-cmap = { workspace = true }
 hayro-write = { workspace = true }
 hayro-svg = { workspace = true }
 hayro-syntax = { workspace = true, features = ["std", "unsafe"] }
@@ -31,9 +25,6 @@ hayro-jpeg2000 = { workspace = true, features = ["image"] }
 pdf-writer = { workspace = true }
 image = { workspace = true, default-features = false}
 resvg = { workspace = true }
-walkdir = "3"
-rayon = "1.11"
-memchr = { version = "2.7.6"}
 
 
 [dev-dependencies]
