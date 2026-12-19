@@ -1,6 +1,7 @@
 use crate::harness::report::Page;
 use crate::harness::ui::Ui;
 use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::panic::{AssertUnwindSafe, PanicHookInfo};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::RecvTimeoutError;
@@ -64,7 +65,12 @@ pub(crate) struct TestResult {
     pub(crate) duration: Duration,
 }
 
-pub(crate) fn run(tests: Vec<Test>, jobs: usize, ui: &mut Ui) -> Vec<TestResult> {
+pub(crate) fn run(
+    tests: Vec<Test>,
+    unavailable: &HashMap<String, Outcome>,
+    jobs: usize,
+    ui: &mut Ui,
+) -> Vec<TestResult> {
     let total = tests.len();
     let jobs = jobs.min(total).max(1);
     let next = AtomicUsize::new(0);
@@ -95,7 +101,10 @@ pub(crate) fn run(tests: Vec<Test>, jobs: usize, ui: &mut Ui) -> Vec<TestResult>
 
                     let start = Instant::now();
                     *lock(slot) = Some((test.name.clone(), start));
-                    let (outcome, pages) = run_one(test);
+                    let (outcome, pages) = match unavailable.get(&test.name) {
+                        Some(outcome) => (outcome.clone(), vec![]),
+                        None => run_one(test),
+                    };
                     *lock(slot) = None;
 
                     let result = TestResult {
