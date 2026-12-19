@@ -22,7 +22,6 @@ use hayro_syntax::page::{Page, Resources, Rotation};
 use pdf_writer::{Chunk, Content, Filter, Finish, Name, Rect, Ref};
 use rustc_hash::FxHashMap;
 use std::ops::Deref;
-use std::ops::DerefMut;
 
 pub use hayro_syntax;
 use hayro_syntax::Pdf;
@@ -30,9 +29,9 @@ pub use pdf_writer;
 pub use pdf_writer::Settings as ChunkSettings;
 
 /// Apply the extraction queries to the given PDF and return the results.
-pub fn extract<'a>(
+pub fn extract(
     pdf: &Pdf,
-    new_ref: Box<dyn FnMut() -> Ref + 'a>,
+    new_ref: &mut dyn FnMut() -> Ref,
     chunk_settings: ChunkSettings,
     queries: &[ExtractionQuery],
 ) -> Result<ExtractionResult, ExtractionError> {
@@ -116,7 +115,7 @@ pub fn extract_pages_to_pdf(hayro_pdf: &Pdf, page_indices: &[usize]) -> Vec<u8> 
 
     let extracted = extract(
         hayro_pdf,
-        Box::new(|| next_ref.bump()),
+        &mut || next_ref.bump(),
         ChunkSettings::default(),
         &requests,
     )
@@ -149,7 +148,7 @@ pub fn extract_pages_as_xobject_to_pdf(hayro_pdf: &Pdf, page_indices: &[usize]) 
 
     let extracted = extract(
         hayro_pdf,
-        Box::new(|| next_ref.bump()),
+        &mut || next_ref.bump(),
         ChunkSettings::default(),
         &requests,
     )
@@ -202,7 +201,7 @@ struct ExtractionContext<'a> {
     to_visit_refs: Vec<ObjRef>,
     root_refs: Vec<Ref>,
     pdf: &'a Pdf,
-    new_ref: Box<dyn FnMut() -> Ref + 'a>,
+    new_ref: &'a mut dyn FnMut() -> Ref,
     ref_map: FxHashMap<ObjRef, Option<Ref>>,
     cached_content_streams: FxHashMap<usize, Ref>,
     page_tree_parent_ref: Ref,
@@ -225,7 +224,7 @@ impl<'a> ExtractionContext<'a> {
         mapped
     }
 
-    fn new(mut new_ref: Box<dyn FnMut() -> Ref + 'a>, pdf: &'a Pdf) -> Self {
+    fn new(new_ref: &'a mut dyn FnMut() -> Ref, pdf: &'a Pdf) -> Self {
         let page_tree_parent_ref = new_ref();
         Self {
             to_visit_refs: Vec::new(),
@@ -251,27 +250,13 @@ fn write_xobject(
 ) {
     let encoded_stream = deflate_encode(page.page_stream().unwrap_or(b""));
     let mut x_object = chunk.form_xobject(xobj_ref, &encoded_stream);
-    x_object.deref_mut().filter(Filter::FlateDecode);
-
-    let bbox = page.crop_box();
-    let initial_transform = page.initial_transform(false);
-
-    x_object.bbox(Rect::new(
-        bbox.x0 as f32,
-        bbox.y0 as f32,
-        bbox.x1 as f32,
-        bbox.y1 as f32,
-    ));
-
-    let i = initial_transform.as_coeffs();
-    x_object.matrix([
-        i[0] as f32,
-        i[1] as f32,
-        i[2] as f32,
-        i[3] as f32,
-        i[4] as f32,
-        i[5] as f32,
-    ]);
+    x_object.filter(Filter::FlateDecode);
+    x_object.bbox(convert_rect(&page.crop_box()));
+    x_object.matrix(
+        page.initial_transform(false)
+            .as_coeffs()
+            .map(|coeff| coeff as f32),
+    );
 
     serialize_resources(page.resources(), ctx, x_object.resources());
 
@@ -346,8 +331,7 @@ fn write_dependencies(chunk: &mut Chunk, ctx: &mut ExtractionContext<'_>) {
 fn deflate_encode(data: &[u8]) -> Vec<u8> {
     use std::io::Write;
 
-    const COMPRESSION_LEVEL: u8 = 6;
-    let mut e = ZlibEncoder::new(Vec::new(), Compression::new(COMPRESSION_LEVEL as u32));
+    let mut e = ZlibEncoder::new(Vec::new(), Compression::default());
     e.write_all(data).unwrap();
     e.finish().unwrap()
 }
