@@ -1429,6 +1429,13 @@ mod bcmap_tests {
     }
 
     #[test]
+    fn bcmap_usecmap_cycle() {
+        let data: &[u8] = b"bcmap\x01\x00\x00\x00\x12\x09\x00\x00\x00\x08Foo";
+
+        assert!(CMap::parse(data, |_| Some(data)).is_none());
+    }
+
+    #[test]
     fn embedded_h_cmap() {
         let data = load_embedded(CMapName::H).expect("embedded H cmap not found");
         let cmap = CMap::parse(data, get_embedded_cmap).expect("failed to parse H cmap");
