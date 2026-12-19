@@ -473,9 +473,9 @@ impl<T> Deduplicator<T> {
     }
 }
 
-impl<T> Default for Deduplicator<T> {
-    fn default() -> Self {
-        Self::new('-')
+impl<T: Clone> Deduplicator<T> {
+    fn entries(&self) -> Vec<(Id, T)> {
+        self.iter().map(|(id, value)| (id, value.clone())).collect()
     }
 }
 

@@ -35,9 +35,7 @@ impl<'a> SvgRenderer<'a> {
         if !self.type3_glyphs.is_empty() {
             self.xml.start_element("defs");
             self.xml.write_attribute("id", "type3-glyph");
-            let type3_glyphs = self.type3_glyphs.clone();
-
-            for (id, glyph) in type3_glyphs.iter() {
+            for (id, glyph) in self.type3_glyphs.entries() {
                 self.xml.start_element("g");
                 self.xml.write_attribute("id", &id);
                 glyph

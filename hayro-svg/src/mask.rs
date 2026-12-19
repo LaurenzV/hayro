@@ -42,10 +42,8 @@ impl<'a> SvgRenderer<'a> {
         self.xml.start_element("defs");
         self.xml.write_attribute("id", "mask");
 
-        let masks = self.masks.clone();
-
-        for (id, mask) in masks.iter() {
-            if let MaskKind::SoftMask(mask) = mask
+        for (id, mask) in self.masks.entries() {
+            if let MaskKind::SoftMask(mask) = &mask
                 && let Some(transfer_function) = mask.transfer_function()
             {
                 self.write_transfer_function_filter(
