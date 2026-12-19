@@ -1,11 +1,11 @@
 use alloc::vec::Vec;
 use core::iter;
 
+use super::generic_refinement;
 use super::{
     AdaptiveTemplatePixel, CombinationOperator, RefinementTemplate, RegionSegmentInfo,
     parse_refinement_at_pixels, parse_region_segment_info,
 };
-use super::{RegionBitmap, generic_refinement};
 use crate::DecodeState;
 use crate::arithmetic_decoder::{ArithmeticDecoder, ArithmeticDecoderContext};
 use crate::bitmap::Bitmap;
@@ -24,29 +24,6 @@ use crate::symbol_id_decoder::SymbolIdDecoder;
 use crate::sync::Arc;
 
 pub(crate) fn decode(
-    header: &TextRegionHeader<'_>,
-    symbols: &[&Arc<Bitmap>],
-    referred_tables: &[&HuffmanTable],
-    scratch: &mut DecodeState<'_>,
-) -> Result<RegionBitmap> {
-    let mut bitmap = Bitmap::new_with(
-        header.region_info.width,
-        header.region_info.height,
-        header.region_info.x_location,
-        header.region_info.y_location,
-        header.flags.default_pixel,
-        scratch.budget,
-    )?;
-
-    decode_into(header, symbols, referred_tables, &mut bitmap, scratch)?;
-
-    Ok(RegionBitmap {
-        bitmap,
-        combination_operator: header.region_info.combination_operator,
-    })
-}
-
-pub(crate) fn decode_into(
     header: &TextRegionHeader<'_>,
     symbols: &[&Arc<Bitmap>],
     referred_tables: &[&HuffmanTable],

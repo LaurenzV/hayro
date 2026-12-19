@@ -1,7 +1,6 @@
 use alloc::vec;
 use alloc::vec::Vec;
 
-use super::RegionBitmap;
 use super::pattern::PatternDictionary;
 use super::{CombinationOperator, RegionSegmentInfo, Template, parse_region_segment_info};
 use crate::DecodeState;
@@ -13,30 +12,6 @@ use crate::memory::MemoryBudget;
 use crate::reader::Reader;
 
 pub(crate) fn decode(
-    header: &HalftoneRegionHeader<'_>,
-    pattern_dict: &PatternDictionary,
-    ctx: &mut DecodeState<'_>,
-) -> Result<RegionBitmap> {
-    let region = &header.region_info;
-
-    let mut htreg = Bitmap::new_with(
-        region.width,
-        region.height,
-        region.x_location,
-        region.y_location,
-        header.flags.initial_pixel_color,
-        ctx.budget,
-    )?;
-
-    decode_into(header, pattern_dict, &mut htreg, ctx)?;
-
-    Ok(RegionBitmap {
-        bitmap: htreg,
-        combination_operator: region.combination_operator,
-    })
-}
-
-pub(crate) fn decode_into(
     header: &HalftoneRegionHeader<'_>,
     pattern_dict: &PatternDictionary,
     htreg: &mut Bitmap,

@@ -54,7 +54,6 @@ use crate::file::parse_segments_sequential;
 use bitmap::Bitmap;
 use cancel::{Cancel, FILL_CHUNK, copy_work, row_mask};
 pub use cancel::{CancelCheck, CancelHandle};
-use decode::CombinationOperator;
 use decode::generic;
 use decode::generic_refinement;
 use decode::halftone;
@@ -63,11 +62,12 @@ use decode::pattern::PatternDictionary;
 use decode::symbol;
 use decode::symbol::{MAX_SYMBOLS, SymbolDictionary};
 use decode::text;
+use decode::{CombinationOperator, RegionSegmentInfo};
 use file::parse_file;
 use huffman_table::HuffmanTable;
 use page_info::parse_page_information;
 use reader::Reader;
-use segment::{Segment, SegmentType};
+use segment::{RegionKind, Segment, SegmentType};
 use sync::{Arc, OnceLock};
 
 /// Settings for decoding JBIG2 images.
@@ -629,7 +629,7 @@ impl PageState {
     fn can_decode_directly(
         &self,
         page_bitmap: &Bitmap,
-        region_info: &decode::RegionSegmentInfo,
+        region_info: &RegionSegmentInfo,
         region_default_pixel: bool,
     ) -> bool {
         if !self.page_pristine {
@@ -827,32 +827,28 @@ fn decode_segment(
     state: &mut DecodeState<'_>,
     strict: bool,
 ) -> Result<ControlFlow<()>> {
-    let mut reader = Reader::new(seg.data);
-
     match seg.header.segment_type {
-        SegmentType::PageInformation => {}
-        SegmentType::ImmediateGenericRegion | SegmentType::ImmediateLosslessGenericRegion => {
-            let had_unknown_length = seg.header.data_length.is_none();
-            let header = generic::parse(&mut reader, had_unknown_length, strict)?;
+        SegmentType::Region {
+            kind, immediate, ..
+        } => {
+            let region = decode_region_segment(
+                seg,
+                kind,
+                immediate,
+                page_bitmap,
+                page_state,
+                globals,
+                state,
+                strict,
+            )?;
 
-            if page_state.can_decode_directly(page_bitmap, &header.region_info, false) {
-                generic::decode_into(&header, page_bitmap, state)?;
-            } else {
-                let region = generic::decode(&header, state)?;
-                page_bitmap.combine(
-                    &region.bitmap,
-                    region.bitmap.x_location as i32,
-                    region.bitmap.y_location as i32,
-                    region.combination_operator,
-                    state.cancel,
-                )?;
+            if let Some(region) = region {
+                page_state.store_region(seg.header.segment_number, region, state.budget);
             }
-            page_state.page_pristine = false;
-        }
-        SegmentType::IntermediateGenericRegion => {
-            let header = generic::parse(&mut reader, false, strict)?;
-            let region = generic::decode(&header, state)?;
-            page_state.store_region(seg.header.segment_number, region.bitmap, state.budget);
+
+            if immediate {
+                page_state.page_pristine = false;
+            }
         }
         SegmentType::PatternDictionary
         | SegmentType::SymbolDictionary
@@ -860,94 +856,91 @@ fn decode_segment(
         | SegmentType::Extension => {
             decode_dictionary_segment(seg, &mut page_state.dictionaries, globals, state, strict)?;
         }
-        SegmentType::ImmediateTextRegion | SegmentType::ImmediateLosslessTextRegion => {
+        SegmentType::EndOfPage | SegmentType::EndOfFile => {
+            return Ok(ControlFlow::Break(()));
+        }
+        _ => {}
+    }
+
+    Ok(ControlFlow::Continue(()))
+}
+
+fn decode_region_segment(
+    seg: &Segment<'_>,
+    kind: RegionKind,
+    immediate: bool,
+    page_bitmap: &mut Bitmap,
+    page_state: &PageState,
+    globals: Option<&Globals>,
+    state: &mut DecodeState<'_>,
+    strict: bool,
+) -> Result<Option<Bitmap>> {
+    let mut reader = Reader::new(seg.data);
+    let referred_segments = &seg.header.referred_to_segments;
+
+    match kind {
+        RegionKind::Generic => {
+            let had_unknown_length = immediate && seg.header.data_length.is_none();
+            let header = generic::parse(&mut reader, had_unknown_length, strict)?;
+
+            decode_region(
+                page_bitmap,
+                page_state,
+                immediate,
+                true,
+                &header.region_info,
+                false,
+                state,
+                |bitmap, state| generic::decode(&header, bitmap, state),
+            )
+        }
+        RegionKind::Text => {
             let (symbols, referred_tables) = page_state.dictionaries.get_symbols_and_tables(
-                &seg.header.referred_to_segments,
+                referred_segments,
                 globals,
                 strict,
             )?;
-
             let header = text::parse(&mut reader, symbols.len() as u32, strict)?;
 
-            if page_state.can_decode_directly(
+            decode_region(
                 page_bitmap,
+                page_state,
+                immediate,
+                true,
                 &header.region_info,
                 header.flags.default_pixel,
-            ) {
-                text::decode_into(&header, &symbols, &referred_tables, page_bitmap, state)?;
-            } else {
-                let region = text::decode(&header, &symbols, &referred_tables, state)?;
-                page_bitmap.combine(
-                    &region.bitmap,
-                    region.bitmap.x_location as i32,
-                    region.bitmap.y_location as i32,
-                    region.combination_operator,
-                    state.cancel,
-                )?;
-            }
-            page_state.page_pristine = false;
+                state,
+                |bitmap, state| text::decode(&header, &symbols, &referred_tables, bitmap, state),
+            )
         }
-        SegmentType::IntermediateTextRegion => {
-            let (symbols, referred_tables) = page_state.dictionaries.get_symbols_and_tables(
-                &seg.header.referred_to_segments,
-                globals,
-                strict,
-            )?;
-
-            let header = text::parse(&mut reader, symbols.len() as u32, strict)?;
-            let region = text::decode(&header, &symbols, &referred_tables, state)?;
-            page_state.store_region(seg.header.segment_number, region.bitmap, state.budget);
-        }
-        SegmentType::ImmediateHalftoneRegion | SegmentType::ImmediateLosslessHalftoneRegion => {
-            let pattern_dict = seg
-                .header
-                .referred_to_segments
+        RegionKind::Halftone => {
+            let pattern_dict = referred_segments
                 .first()
                 .and_then(|&num| page_state.dictionaries.get_pattern_dictionary(num, globals))
                 .ok_or(SegmentError::MissingPatternDictionary)?;
-
             let header = halftone::parse(&mut reader, strict)?;
 
-            if page_state.can_decode_directly(
+            decode_region(
                 page_bitmap,
+                page_state,
+                immediate,
+                true,
                 &header.region_info,
                 header.flags.initial_pixel_color,
-            ) {
-                halftone::decode_into(&header, pattern_dict, page_bitmap, state)?;
-            } else {
-                let region = halftone::decode(&header, pattern_dict, state)?;
-                page_bitmap.combine(
-                    &region.bitmap,
-                    region.bitmap.x_location as i32,
-                    region.bitmap.y_location as i32,
-                    region.combination_operator,
-                    state.cancel,
-                )?;
-            }
-            page_state.page_pristine = false;
+                state,
+                |bitmap, state| halftone::decode(&header, pattern_dict, bitmap, state),
+            )
         }
-        SegmentType::IntermediateHalftoneRegion => {
-            let pattern_dict = seg
-                .header
-                .referred_to_segments
-                .first()
-                .and_then(|&num| page_state.dictionaries.get_pattern_dictionary(num, globals))
-                .ok_or(SegmentError::MissingPatternDictionary)?;
+        RegionKind::Refinement => {
+            let referred_segment = page_state.get_refined_region(referred_segments, strict)?;
 
-            let header = halftone::parse(&mut reader, strict)?;
-            let region = halftone::decode(&header, pattern_dict, state)?;
-            page_state.store_region(seg.header.segment_number, region.bitmap, state.budget);
-        }
-        SegmentType::IntermediateGenericRefinementRegion => {
-            let referred_segment =
-                page_state.get_refined_region(&seg.header.referred_to_segments, strict)?;
-
-            if strict && referred_segment.is_none() {
+            if strict && !immediate && referred_segment.is_none() {
                 bail!(SegmentError::InvalidReference);
             }
 
             let header = generic_refinement::parse(&mut reader, strict)?;
 
+            let has_reference = referred_segment.is_some();
             let page_area;
             let reference = match referred_segment {
                 Some(referred_segment) => referred_segment,
@@ -961,54 +954,62 @@ fn decode_segment(
                     &page_area
                 }
             };
-            let region = generic_refinement::decode(&header, reference, state)?;
 
-            page_state.store_region(seg.header.segment_number, region.bitmap, state.budget);
+            decode_region(
+                page_bitmap,
+                page_state,
+                immediate,
+                has_reference,
+                &header.region_info,
+                false,
+                state,
+                |bitmap, state| generic_refinement::decode(&header, reference, bitmap, state),
+            )
         }
-        SegmentType::ImmediateGenericRefinementRegion
-        | SegmentType::ImmediateLosslessGenericRefinementRegion => {
-            let referred_segment =
-                page_state.get_refined_region(&seg.header.referred_to_segments, strict)?;
+    }
+}
 
-            let header = generic_refinement::parse(&mut reader, strict)?;
-
-            if let Some(referred_segment) = referred_segment
-                && page_state.can_decode_directly(page_bitmap, &header.region_info, false)
-            {
-                generic_refinement::decode_into(&header, referred_segment, page_bitmap, state)?;
-            } else {
-                let page_area;
-                let reference = match referred_segment {
-                    Some(referred_segment) => referred_segment,
-                    None => {
-                        page_area = page_bitmap_area(
-                            page_bitmap,
-                            &header.region_info,
-                            state.budget,
-                            state.cancel,
-                        )?;
-                        &page_area
-                    }
-                };
-                let region = generic_refinement::decode(&header, reference, state)?;
-                page_bitmap.combine(
-                    &region.bitmap,
-                    region.bitmap.x_location as i32,
-                    region.bitmap.y_location as i32,
-                    region.combination_operator,
-                    state.cancel,
-                )?;
-            }
-
-            page_state.page_pristine = false;
-        }
-        SegmentType::EndOfPage | SegmentType::EndOfFile => {
-            return Ok(ControlFlow::Break(()));
-        }
-        _ => {}
+fn decode_region(
+    page_bitmap: &mut Bitmap,
+    page_state: &PageState,
+    immediate: bool,
+    allow_direct: bool,
+    region_info: &RegionSegmentInfo,
+    default_pixel: bool,
+    state: &mut DecodeState<'_>,
+    decode: impl FnOnce(&mut Bitmap, &mut DecodeState<'_>) -> Result<()>,
+) -> Result<Option<Bitmap>> {
+    if immediate
+        && allow_direct
+        && page_state.can_decode_directly(page_bitmap, region_info, default_pixel)
+    {
+        decode(page_bitmap, state)?;
+        return Ok(None);
     }
 
-    Ok(ControlFlow::Continue(()))
+    let mut region = Bitmap::new_with(
+        region_info.width,
+        region_info.height,
+        region_info.x_location,
+        region_info.y_location,
+        default_pixel,
+        state.budget,
+    )?;
+    decode(&mut region, state)?;
+
+    if !immediate {
+        return Ok(Some(region));
+    }
+
+    page_bitmap.combine(
+        &region,
+        region.x_location as i32,
+        region.y_location as i32,
+        region_info.combination_operator,
+        state.cancel,
+    )?;
+
+    Ok(None)
 }
 
 fn decode_dictionary_segment(
@@ -1073,7 +1074,7 @@ fn decode_dictionary_segment(
 
 fn page_bitmap_area(
     page: &Bitmap,
-    region_info: &decode::RegionSegmentInfo,
+    region_info: &RegionSegmentInfo,
     budget: &mut MemoryBudget,
     cancel: Cancel<'_>,
 ) -> Result<Bitmap> {

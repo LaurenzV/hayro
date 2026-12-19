@@ -5,18 +5,11 @@ pub(crate) mod pattern;
 pub(crate) mod symbol;
 pub(crate) mod text;
 
-use crate::bitmap::Bitmap;
 use crate::decode::RefinementTemplate::{Template0, Template1};
 use crate::error::{DecodeError, FormatError, ParseError, RegionError, Result, bail, err};
 use crate::reader::Reader;
 use alloc::vec;
 use alloc::vec::Vec;
-
-#[derive(Debug, Clone)]
-pub(crate) struct RegionBitmap {
-    pub(crate) bitmap: Bitmap,
-    pub(crate) combination_operator: CombinationOperator,
-}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(crate) enum CombinationOperator {
