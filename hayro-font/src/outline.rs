@@ -79,10 +79,10 @@ impl OutlineFont {
         }
     }
 
-    pub(crate) fn read_code(&self, bytes: &[u8], offset: usize) -> CharCode {
+    pub(crate) fn read_code(&self, bytes: &[u8]) -> Option<CharCode> {
         match self {
-            Self::Type0(t) => t.read_code(bytes, offset),
-            Self::Type1(_) | Self::TrueType(_) => CharCode::single_byte(bytes[offset]),
+            Self::Type0(t) => t.read_code(bytes),
+            Self::Type1(_) | Self::TrueType(_) => bytes.first().copied().map(CharCode::single_byte),
         }
     }
 

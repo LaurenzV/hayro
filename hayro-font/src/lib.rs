@@ -147,11 +147,11 @@ impl<'a> Font<'a> {
         }
     }
 
-    /// Read the next character code from a string.
-    pub fn read_code(&self, bytes: &[u8], offset: usize) -> CharCode {
+    /// Read the character code at the start of a string, or `None` if the string is empty.
+    pub fn read_code(&self, bytes: &[u8]) -> Option<CharCode> {
         match &self.0 {
-            FontType::Outline(f) => f.read_code(bytes, offset),
-            FontType::Type3(_) => CharCode::single_byte(bytes[offset]),
+            FontType::Outline(f) => f.read_code(bytes),
+            FontType::Type3(_) => bytes.first().copied().map(CharCode::single_byte),
         }
     }
 

@@ -41,10 +41,9 @@ pub(crate) fn append_text_string<'a>(
     let show_glyphs = matches!(font, TextStateFont::Font(_))
         || (matches!(font, TextStateFont::Fallback(_)) && bytes.is_ascii());
 
-    let mut cur_idx = 0;
-    while cur_idx < bytes.len() {
-        let code = font.read_code(bytes, cur_idx);
-        cur_idx += code.len as usize;
+    let mut rest = bytes;
+    while let Some(code) = font.read_code(rest) {
+        rest = &rest[code.len as usize..];
 
         if show_glyphs && ctx.ocg_state.is_visible() {
             let origin_displacement = font.origin_displacement(code);

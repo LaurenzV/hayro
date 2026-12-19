@@ -221,18 +221,18 @@ impl Type0Font {
         self.horizontal
     }
 
-    pub(crate) fn read_code(&self, bytes: &[u8], offset: usize) -> CharCode {
+    pub(crate) fn read_code(&self, bytes: &[u8]) -> Option<CharCode> {
         let mut value = 0_u32;
 
-        for (len, byte) in (1..=4).zip(&bytes[offset..]) {
+        for (len, byte) in (1..=4).zip(bytes) {
             value = (value << 8) | *byte as u32;
 
             if self.encoding.lookup_cid_code(value, len).is_some() {
-                return CharCode { value, len };
+                return Some(CharCode { value, len });
             }
         }
 
-        CharCode::single_byte(bytes[offset])
+        bytes.first().copied().map(CharCode::single_byte)
     }
 
     pub(crate) fn origin_displacement(&self, code: CharCode) -> Vec2 {
