@@ -1,6 +1,7 @@
 use super::{ColorSpace, ToRgb, U8Lookup, u8_to_f32};
 use crate::cache::Cache;
 use crate::function::{Function, MAX_COMPONENTS};
+use hayro_syntax::object::array::FlexArrayIter;
 use hayro_syntax::object::{Array, Name, Object};
 use rustc_hash::FxHashMap;
 
@@ -16,9 +17,7 @@ pub(crate) struct DeviceN {
 }
 
 impl DeviceN {
-    pub(super) fn new(array: &Array<'_>, cache: &Cache, depth: u8) -> Option<Self> {
-        let mut iter = array.flex_iter();
-        let _ = iter.next::<Name<'_>>()?;
+    pub(super) fn new(mut iter: FlexArrayIter<'_>, cache: &Cache, depth: u8) -> Option<Self> {
         let names = iter
             .next::<Array<'_>>()?
             .iter::<Name<'_>>()

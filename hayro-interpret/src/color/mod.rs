@@ -468,94 +468,63 @@ impl ColorSpaceType {
             return None;
         }
 
-        Self::new_inner(object, cache, depth)
-    }
+        let array = match object {
+            Object::Name(name) => return Self::new_from_name(&name),
+            Object::Array(array) => array,
+            _ => return None,
+        };
 
-    fn new_inner(object: Object<'_>, cache: &Cache, depth: u8) -> Option<Self> {
-        if let Object::Name(name) = object {
-            return Self::new_from_name(&name);
-        } else if let Object::Array(color_array) = object {
-            let mut iter = color_array.flex_iter();
-            let name = iter.next::<Name<'_>>()?;
+        let mut iter = array.flex_iter();
+        let family = iter.next::<Name<'_>>()?;
 
-            match name.deref() {
-                ICC_BASED => {
-                    let icc_stream = iter.next::<Stream<'_>>()?;
-                    let dict = icc_stream.dict();
-                    let num_components = dict.get::<usize>(N)?;
+        match family.deref() {
+            ICC_BASED => {
+                let icc_stream = iter.next::<Stream<'_>>()?;
+                let dict = icc_stream.dict();
+                let num_components = dict.get::<usize>(N)?;
 
-                    return cache.get_or_insert_with(icc_stream.cache_key(), || {
-                        if let Some(decoded) = icc_stream.decoded_data().ok().as_ref() {
-                            ICCProfile::new(decoded, num_components)
-                                .map(|icc| {
-                                    // TODO: For SVG and PNG we can assume that the output color space is
-                                    // sRGB. If we ever implement PDF-to-PDF, we probably want to
-                                    // let the user pass the native color type and don't make this optimization
-                                    // if it's not sRGB.
-                                    if icc.is_srgb() {
-                                        Self::DeviceRgb(DeviceRgb)
-                                    } else {
-                                        Self::ICCBased(icc)
-                                    }
-                                })
-                                .or_else(|| {
-                                    dict.get::<Object<'_>>(ALTERNATE)
-                                        .and_then(|o| Self::new(o, cache, depth + 1))
-                                })
-                                .or_else(|| match dict.get::<u8>(N) {
-                                    Some(1) => Some(Self::DeviceGray(DeviceGray)),
-                                    Some(3) => Some(Self::DeviceRgb(DeviceRgb)),
-                                    Some(4) => Some(Self::DeviceCmyk(DeviceCmyk)),
-                                    _ => None,
-                                })
-                        } else {
-                            None
-                        }
-                    });
-                }
-                CALCMYK => return Some(Self::DeviceCmyk(DeviceCmyk)),
-                CALGRAY => {
-                    let cal_dict = iter.next::<Dict<'_>>()?;
-                    return Some(Self::CalGray(CalGray::new(&cal_dict)?));
-                }
-                CALRGB => {
-                    let cal_dict = iter.next::<Dict<'_>>()?;
-                    return Some(Self::CalRgb(CalRgb::new(&cal_dict)?));
-                }
-                DEVICE_RGB | RGB => return Some(Self::DeviceRgb(DeviceRgb)),
-                DEVICE_GRAY | G => return Some(Self::DeviceGray(DeviceGray)),
-                DEVICE_CMYK | CMYK => return Some(Self::DeviceCmyk(DeviceCmyk)),
-                LAB => {
-                    let lab_dict = iter.next::<Dict<'_>>()?;
-                    return Some(Self::Lab(Lab::new(&lab_dict)?));
-                }
-                INDEXED | I => {
-                    return Some(Self::Indexed(Indexed::new(&color_array, cache, depth + 1)?));
-                }
-                SEPARATION => {
-                    return Some(Self::Separation(Separation::new(
-                        &color_array,
-                        cache,
-                        depth + 1,
-                    )?));
-                }
-                DEVICE_N => {
-                    return Some(Self::DeviceN(DeviceN::new(&color_array, cache, depth + 1)?));
-                }
-                PATTERN => {
-                    let cs = iter
-                        .next::<Object<'_>>()
-                        .and_then(|o| ColorSpace::new_nested(o, cache, depth + 1))
-                        .unwrap_or(ColorSpace::device_rgb());
-                    return Some(Self::Pattern(Pattern::new(cs)));
-                }
-                _ => {
-                    return None;
-                }
+                cache.get_or_insert_with(icc_stream.cache_key(), || {
+                    let decoded = icc_stream.decoded_data().ok()?;
+
+                    ICCProfile::new(&decoded, num_components)
+                        .map(|icc| {
+                            // TODO: For SVG and PNG we can assume that the output color space is
+                            // sRGB. If we ever implement PDF-to-PDF, we probably want to
+                            // let the user pass the native color type and don't make this optimization
+                            // if it's not sRGB.
+                            if icc.is_srgb() {
+                                Self::DeviceRgb(DeviceRgb)
+                            } else {
+                                Self::ICCBased(icc)
+                            }
+                        })
+                        .or_else(|| {
+                            dict.get::<Object<'_>>(ALTERNATE)
+                                .and_then(|o| Self::new(o, cache, depth + 1))
+                        })
+                        .or_else(|| match num_components {
+                            1 => Some(Self::DeviceGray(DeviceGray)),
+                            3 => Some(Self::DeviceRgb(DeviceRgb)),
+                            4 => Some(Self::DeviceCmyk(DeviceCmyk)),
+                            _ => None,
+                        })
+                })
             }
+            CALGRAY => Some(Self::CalGray(CalGray::new(&iter.next::<Dict<'_>>()?)?)),
+            CALRGB => Some(Self::CalRgb(CalRgb::new(&iter.next::<Dict<'_>>()?)?)),
+            LAB => Some(Self::Lab(Lab::new(&iter.next::<Dict<'_>>()?)?)),
+            INDEXED | I => Some(Self::Indexed(Indexed::new(iter, cache, depth + 1)?)),
+            SEPARATION => Some(Self::Separation(Separation::new(iter, cache, depth + 1)?)),
+            DEVICE_N => Some(Self::DeviceN(DeviceN::new(iter, cache, depth + 1)?)),
+            PATTERN => {
+                let cs = iter
+                    .next::<Object<'_>>()
+                    .and_then(|o| ColorSpace::new_nested(o, cache, depth + 1))
+                    .unwrap_or(ColorSpace::device_rgb());
+                Some(Self::Pattern(Pattern::new(cs)))
+            }
+            _ => Self::new_from_name(&family),
         }
-
-        None
     }
 
     fn new_from_name(name: &Name<'_>) -> Option<Self> {

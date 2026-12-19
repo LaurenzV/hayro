@@ -1,7 +1,8 @@
 use super::{ColorSpace, ToRgb, U8Lookup, u8_to_f32};
 use crate::cache::Cache;
 use crate::function::{Function, MAX_COMPONENTS};
-use hayro_syntax::object::{Array, Name, Object};
+use hayro_syntax::object::array::FlexArrayIter;
+use hayro_syntax::object::{Name, Object};
 
 #[derive(Debug, Clone)]
 pub(crate) struct Separation {
@@ -12,9 +13,7 @@ pub(crate) struct Separation {
 }
 
 impl Separation {
-    pub(super) fn new(array: &Array<'_>, cache: &Cache, depth: u8) -> Option<Self> {
-        let mut iter = array.flex_iter();
-        let _ = iter.next::<Name<'_>>()?;
+    pub(super) fn new(mut iter: FlexArrayIter<'_>, cache: &Cache, depth: u8) -> Option<Self> {
         let name = iter.next::<Name<'_>>()?;
         let alternate_space = ColorSpace::new_nested(iter.next::<Object<'_>>()?, cache, depth)?;
         let tint_transform = Function::new(&iter.next::<Object<'_>>()?)?;
