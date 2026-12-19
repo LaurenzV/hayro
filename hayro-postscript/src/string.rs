@@ -187,6 +187,11 @@ mod tests {
     }
 
     #[test]
+    fn literal_octal_overflow() {
+        assert_eq!(decode_literal(b"(\\777\\400)").unwrap(), b"\xFF\x00");
+    }
+
+    #[test]
     fn literal_line_continuation_lf() {
         assert_eq!(decode_literal(b"(Hi \\\nthere)").unwrap(), b"Hi there");
     }
