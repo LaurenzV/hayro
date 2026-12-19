@@ -47,22 +47,16 @@ impl Renderer<'_> {
     fn render_tiling(&self, t: &TilingPattern<'_>, x: &TileAxis, y: &TileAxis) -> Pixmap {
         let to_texture =
             Affine::scale_non_uniform(x.scale, y.scale) * Affine::translate((-x.start, -y.start));
-        let mut ctx = self.child_context(x.size, y.size);
-        let mut renderer = Renderer::new(&mut ctx, self.global);
-        renderer.inside_pattern = true;
+        self.render_offscreen(x.size, y.size, |renderer| {
+            renderer.inside_pattern = true;
 
-        for j in y.copies.clone() {
-            for i in x.copies.clone() {
-                let offset = Affine::translate((f64::from(i) * x.step, f64::from(j) * y.step));
-                t.interpret(&mut renderer, to_texture * offset);
+            for j in y.copies.clone() {
+                for i in x.copies.clone() {
+                    let offset = Affine::translate((f64::from(i) * x.step, f64::from(j) * y.step));
+                    t.interpret(renderer, to_texture * offset);
+                }
             }
-        }
-
-        let mut pixmap = Pixmap::new(x.size, y.size);
-        ctx.flush();
-        ctx.render(&mut pixmap, &mut vello_cpu::Resources::default());
-
-        pixmap
+        })
     }
 }
 

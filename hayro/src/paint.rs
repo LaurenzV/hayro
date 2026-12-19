@@ -1,9 +1,9 @@
 use crate::Renderer;
-use hayro_interpret::Paint;
 use hayro_interpret::encode::{EncodedShadingType, texture_dimensions};
 use hayro_interpret::gradient::SvgGradientKind;
 use hayro_interpret::pattern::Pattern;
 use hayro_interpret::util::x_y_advances;
+use hayro_interpret::{FillRule, Paint};
 use kurbo::{Affine, BezPath, Rect};
 use std::sync::Arc;
 use vello_cpu::color::{AlphaColor, DynamicColor, Srgb};
@@ -11,8 +11,26 @@ use vello_cpu::peniko::{ColorStop, Gradient, ImageQuality, ImageSampler};
 use vello_cpu::{Image, ImageSource, PaintType, PixelMetadata, Pixmap, peniko};
 
 impl Renderer<'_> {
-    #[must_use]
-    pub(super) fn set_paint(
+    pub(super) fn with_paint(
+        &mut self,
+        paint: &Paint<'_>,
+        path_bbox: impl Fn() -> Rect,
+        is_stroke: bool,
+        draw: impl FnOnce(&mut Self),
+    ) {
+        let clip_path = self.set_paint(paint, path_bbox, is_stroke);
+        if let Some(clip_path) = &clip_path {
+            self.push_clip_path_inner(clip_path, FillRule::NonZero);
+        }
+
+        draw(self);
+
+        if clip_path.is_some() {
+            self.ctx.pop_clip();
+        }
+    }
+
+    fn set_paint(
         &mut self,
         paint: &Paint<'_>,
         path_bbox: impl Fn() -> Rect,

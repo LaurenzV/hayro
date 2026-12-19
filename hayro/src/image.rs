@@ -1,7 +1,7 @@
 use crate::Renderer;
 use fearless_simd::{Level, Select, Simd, SimdBase, SimdInto, mask8x32, u8x32, u16x16};
 use hayro_interpret::util::x_y_advances;
-use hayro_interpret::{FillRule, ImageData, ImageDrawProps, LumaData, Paint};
+use hayro_interpret::{ImageData, ImageDrawProps, LumaData, Paint};
 use kurbo::{Affine, Rect};
 use pic_scale::{
     ImageSize, ImageStore, ImageStoreMut, PicScaleError, Resampling, ResamplingFunction, Scaler,
@@ -76,17 +76,10 @@ impl Renderer<'_> {
                                     stencil.width as f64,
                                     stencil.height as f64,
                                 );
-                                let mask_pix = {
-                                    let mut ctx = self.child_context(width, height);
-                                    let mut sub_renderer = Renderer::new(&mut ctx, self.global);
-                                    let mut sub_pix = Pixmap::new(width, height);
-                                    sub_renderer.ctx.set_transform(transform);
-                                    sub_renderer.draw_colored_alpha([255; 3], stencil);
-                                    sub_renderer.ctx.flush();
-                                    let mut resources = vello_cpu::Resources::default();
-                                    sub_renderer.ctx.render(&mut sub_pix, &mut resources);
-                                    sub_pix
-                                };
+                                let mask_pix = self.render_offscreen(width, height, |r| {
+                                    r.ctx.set_transform(transform);
+                                    r.draw_colored_alpha([255; 3], stencil);
+                                });
 
                                 self.ctx.push_layer(
                                     None,
@@ -96,15 +89,10 @@ impl Renderer<'_> {
                                     None,
                                 );
                                 self.ctx.set_transform(transform);
-
-                                let clip_path = self.set_paint(paint, || stencil_rect, false);
-                                if let Some(clip_path) = clip_path.as_ref() {
-                                    self.push_clip_path_inner(clip_path, FillRule::NonZero);
-                                }
-                                self.ctx.fill_rect(&stencil_rect);
-                                if clip_path.is_some() {
-                                    self.ctx.pop_clip();
-                                }
+                                let bbox = || stencil_rect;
+                                self.with_paint(paint, bbox, false, |r| {
+                                    r.ctx.fill_rect(&stencil_rect);
+                                });
 
                                 self.ctx.pop_layer();
                             }

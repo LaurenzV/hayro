@@ -3,6 +3,7 @@ use hayro_interpret::util::x_y_advances;
 use hayro_interpret::{DrawMode, DrawProps, FillRule, StrokeProps};
 use kurbo::{Affine, BezPath, Rect, Shape};
 use std::f64::consts::SQRT_2;
+use vello_cpu::RenderContext;
 
 const MIN_DASH_PERIOD: f32 = 0.1;
 
@@ -69,35 +70,34 @@ impl Renderer<'_> {
             return;
         }
 
-        let clip_path = self.set_paint(&props.paint, || path.bounding_box(), true);
-        if let Some(clip_path) = clip_path.as_ref() {
-            self.push_clip_path_inner(clip_path, FillRule::NonZero);
-        }
-        if let Some(outline) = single_segment_outline(path, self.ctx.stroke()) {
-            self.ctx.set_fill_rule(convert_fill_rule(FillRule::NonZero));
-            self.ctx.fill_path(&outline);
-        } else {
-            self.ctx.stroke_path(path);
-        }
-        if clip_path.is_some() {
-            self.ctx.pop_clip();
-        }
+        let bbox = || path.bounding_box();
+        self.with_paint(&props.paint, bbox, true, |r| {
+            if let Some(outline) = single_segment_outline(path, r.ctx.stroke()) {
+                r.ctx.set_fill_rule(convert_fill_rule(FillRule::NonZero));
+                r.ctx.fill_path(&outline);
+            } else {
+                r.ctx.stroke_path(path);
+            }
+        });
     }
 
     pub(super) fn fill_path(&mut self, path: &BezPath, props: DrawProps<'_>, fill_rule: FillRule) {
-        self.ctx.set_fill_rule(convert_fill_rule(fill_rule));
-        self.apply_draw_props(&props);
+        let bbox = || path.bounding_box();
+        self.fill(&props, fill_rule, bbox, |ctx| ctx.fill_path(path));
+    }
 
-        let clip_path = self.set_paint(&props.paint, || path.bounding_box(), false);
-        if let Some(clip_path) = clip_path.as_ref() {
-            self.push_clip_path_inner(clip_path, fill_rule);
-        }
-
-        self.ctx.fill_path(path);
-
-        if clip_path.is_some() {
-            self.ctx.pop_clip();
-        }
+    fn fill(
+        &mut self,
+        props: &DrawProps<'_>,
+        fill_rule: FillRule,
+        bbox: impl Fn() -> Rect,
+        draw: impl FnOnce(&mut RenderContext),
+    ) {
+        self.apply_draw_props(props);
+        self.with_paint(&props.paint, bbox, false, |r| {
+            r.ctx.set_fill_rule(convert_fill_rule(fill_rule));
+            draw(r.ctx);
+        });
     }
 
     pub(super) fn draw_path<'a>(
@@ -125,19 +125,7 @@ impl Renderer<'_> {
     ) {
         match draw_mode {
             DrawMode::Fill(fill_rule) => {
-                self.ctx.set_fill_rule(convert_fill_rule(*fill_rule));
-                self.apply_draw_props(&props);
-
-                let clip_path = self.set_paint(&props.paint, || *rect, false);
-                if let Some(clip_path) = clip_path.as_ref() {
-                    self.push_clip_path_inner(clip_path, *fill_rule);
-                }
-
-                self.ctx.fill_rect(rect);
-
-                if clip_path.is_some() {
-                    self.ctx.pop_clip();
-                }
+                self.fill(&props, *fill_rule, || *rect, |ctx| ctx.fill_rect(rect));
             }
             DrawMode::Stroke(s) => {
                 let path = rect.to_path(0.1);
