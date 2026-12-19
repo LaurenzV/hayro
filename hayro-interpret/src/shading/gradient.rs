@@ -1,8 +1,8 @@
 //! SVG-like gradient approximations of encoded shadings.
 
-use crate::color::{color_error, lerp_color};
-use crate::encode::{EncodedRadialAxialShading, EncodedShadingPattern, RadialAxialParams};
 use crate::shading::ShadingFunction;
+use crate::shading::encode::{EncodedRadialAxialShading, EncodedShadingPattern, RadialAxialParams};
+use crate::shading::{color_error, lerp_color};
 use kurbo::{Affine, Point};
 
 const MAX_GRADIENT_SUBDIVISION_DEPTH: u8 = 10;

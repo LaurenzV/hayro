@@ -1,13 +1,13 @@
 //! Encoding shading patterns for easy sampling.
 
-use crate::canvas::Canvas;
 use crate::color::{AlphaColor, ColorSpace};
 use crate::function::MAX_COMPONENTS;
-use crate::function_shading::draw_function;
-use crate::gradient::function_lut;
 use crate::interpret::state::ActiveTransferFunction;
-use crate::mesh::draw_mesh;
 use crate::pattern::ShadingPattern;
+use crate::shading::gradient::function_lut;
+use crate::shading::raster::canvas::Canvas;
+use crate::shading::raster::function::draw_function;
+use crate::shading::raster::mesh::draw_mesh;
 use crate::shading::{ShadingFunction, ShadingType};
 use crate::util::x_y_advances;
 use kurbo::{Affine, Point, Rect};

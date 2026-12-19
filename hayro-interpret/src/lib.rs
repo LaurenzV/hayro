@@ -31,22 +31,17 @@ This crate has two default features:
 #![deny(missing_docs)]
 
 mod cache;
-mod canvas;
 mod context;
 mod convert;
 mod device;
 mod function;
-mod function_shading;
 mod interpret;
-mod mesh;
 mod ocg;
 mod types;
 mod x_object;
 
 pub mod color;
-pub mod encode;
 pub mod font;
-pub mod gradient;
 pub mod pattern;
 pub mod shading;
 pub mod util;
@@ -59,6 +54,7 @@ pub use hayro_cmap;
 pub use hayro_syntax;
 pub use interpret::*;
 pub use kurbo;
+pub use shading::{encode, gradient};
 pub use types::*;
 pub use util::{RectExt, TransformExt};
 pub use x_object::soft_mask::*;
