@@ -7,31 +7,7 @@ pub struct Name<'a> {
     kind: Kind,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Kind {
-    Executable,
-    Literal,
-    Immediate,
-}
-
 impl<'a> Name<'a> {
-    pub(crate) fn new(data: &'a [u8], literal: bool) -> Self {
-        let kind = if literal {
-            Kind::Literal
-        } else {
-            Kind::Executable
-        };
-
-        Self { data, kind }
-    }
-
-    pub(crate) fn new_immediate(data: &'a [u8]) -> Self {
-        Self {
-            data,
-            kind: Kind::Immediate,
-        }
-    }
-
     /// Returns `true` if this is a literal name.
     pub fn is_literal(&self) -> bool {
         self.kind == Kind::Literal
@@ -50,6 +26,23 @@ impl<'a> Name<'a> {
     /// Returns the raw bytes of the name.
     pub fn as_bytes(&self) -> &'a [u8] {
         self.data
+    }
+
+    pub(crate) fn new(data: &'a [u8], literal: bool) -> Self {
+        let kind = if literal {
+            Kind::Literal
+        } else {
+            Kind::Executable
+        };
+
+        Self { data, kind }
+    }
+
+    pub(crate) fn new_immediate(data: &'a [u8]) -> Self {
+        Self {
+            data,
+            kind: Kind::Immediate,
+        }
     }
 }
 
@@ -72,6 +65,13 @@ pub(crate) fn parse_executable<'a>(r: &mut Reader<'a>) -> Option<&'a [u8]> {
         return None;
     }
     r.range(start..r.offset())
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    Executable,
+    Literal,
+    Immediate,
 }
 
 #[cfg(test)]

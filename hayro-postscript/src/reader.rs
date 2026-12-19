@@ -86,7 +86,18 @@ impl<'a> Reader<'a> {
     }
 
     #[inline]
-    pub(crate) fn peek_tag(&self, tag: &[u8]) -> Option<()> {
+    pub(crate) fn skip_eol(&mut self) {
+        while let Some(b) = self.peek_byte() {
+            if is_eol(b) {
+                self.forward();
+            } else {
+                return;
+            }
+        }
+    }
+
+    #[inline]
+    fn peek_tag(&self, tag: &[u8]) -> Option<()> {
         let mut cloned = self.clone();
 
         for b in tag.iter().copied() {
@@ -99,30 +110,11 @@ impl<'a> Reader<'a> {
 
         Some(())
     }
-
-    #[inline]
-    pub(crate) fn skip_eol(&mut self) {
-        while let Some(b) = self.peek_byte() {
-            if is_eol(b) {
-                self.forward();
-            } else {
-                return;
-            }
-        }
-    }
 }
 
 #[inline(always)]
 pub(crate) fn is_whitespace(b: u8) -> bool {
     matches!(b, 0x00 | 0x09 | 0x0a | 0x0c | 0x0d | 0x20)
-}
-
-#[inline(always)]
-pub(crate) fn is_delimiter(b: u8) -> bool {
-    matches!(
-        b,
-        b'(' | b')' | b'<' | b'>' | b'[' | b']' | b'{' | b'}' | b'/' | b'%'
-    )
 }
 
 #[inline(always)]
@@ -133,4 +125,12 @@ pub(crate) fn is_regular(b: u8) -> bool {
 #[inline(always)]
 pub(crate) fn is_eol(b: u8) -> bool {
     matches!(b, 0x0a | 0x0d)
+}
+
+#[inline(always)]
+fn is_delimiter(b: u8) -> bool {
+    matches!(
+        b,
+        b'(' | b')' | b'<' | b'>' | b'[' | b']' | b'{' | b'}' | b'/' | b'%'
+    )
 }

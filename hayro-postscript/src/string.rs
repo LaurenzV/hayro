@@ -1,18 +1,11 @@
 mod ascii_85;
-pub(crate) mod ascii_hex;
+mod ascii_hex;
 mod literal;
 
 use alloc::vec::Vec;
 
 use crate::error::{Error, Result};
 use crate::reader::Reader;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum StringInner<'a> {
-    Literal(&'a [u8]),
-    Hex(&'a [u8]),
-    Ascii85(&'a [u8]),
-}
 
 /// A PostScript string object.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -21,24 +14,6 @@ pub struct String<'a> {
 }
 
 impl<'a> String<'a> {
-    pub(crate) const fn from_literal(data: &'a [u8]) -> Self {
-        Self {
-            inner: StringInner::Literal(data),
-        }
-    }
-
-    pub(crate) const fn from_hex(data: &'a [u8]) -> Self {
-        Self {
-            inner: StringInner::Hex(data),
-        }
-    }
-
-    pub(crate) const fn from_ascii85(data: &'a [u8]) -> Self {
-        Self {
-            inner: StringInner::Ascii85(data),
-        }
-    }
-
     /// Decode the string content into `out`, replacing any previous contents.
     pub fn decode_into(&self, out: &mut Vec<u8>) -> Result<()> {
         out.clear();
@@ -55,6 +30,24 @@ impl<'a> String<'a> {
         let mut out = Vec::new();
         self.decode_into(&mut out)?;
         Ok(out)
+    }
+
+    pub(crate) const fn from_literal(data: &'a [u8]) -> Self {
+        Self {
+            inner: StringInner::Literal(data),
+        }
+    }
+
+    pub(crate) const fn from_hex(data: &'a [u8]) -> Self {
+        Self {
+            inner: StringInner::Hex(data),
+        }
+    }
+
+    pub(crate) const fn from_ascii85(data: &'a [u8]) -> Self {
+        Self {
+            inner: StringInner::Ascii85(data),
+        }
     }
 }
 
@@ -87,6 +80,13 @@ pub(crate) fn parse_ascii85<'a>(r: &mut Reader<'a>) -> Option<&'a [u8]> {
             return r.range(start..end);
         }
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum StringInner<'a> {
+    Literal(&'a [u8]),
+    Hex(&'a [u8]),
+    Ascii85(&'a [u8]),
 }
 
 fn skip_literal(r: &mut Reader<'_>) -> Option<()> {
