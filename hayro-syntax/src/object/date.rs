@@ -18,8 +18,8 @@ pub struct DateTime {
     pub second: u8,
     /// The offset in hours from UTC.
     pub utc_offset_hour: i8,
-    /// The offset in minutes from UTC.
-    pub utc_offset_minute: u8,
+    /// The offset in minutes from UTC, with the same sign as the hours.
+    pub utc_offset_minute: i8,
 }
 
 impl DateTime {
@@ -71,9 +71,10 @@ impl DateTime {
                     .map(|n| n as i8)
                     .unwrap_or(0);
             reader.forward_tag(b"\'");
-            let minute = read_num(&mut reader, 2, 0, 59)
-                .map(|n| n as u8)
-                .unwrap_or(0);
+            let minute = multiplier
+                * read_num(&mut reader, 2, 0, 59)
+                    .map(|n| n as i8)
+                    .unwrap_or(0);
 
             (hour, minute)
         } else {
@@ -106,7 +107,7 @@ mod tests {
         minute: u8,
         second: u8,
         utc_hour: i8,
-        utc_minute: u8,
+        utc_minute: i8,
     ) -> DateTime {
         DateTime {
             year,
@@ -190,7 +191,7 @@ mod tests {
     fn negative_offset_with_minutes() {
         assert_eq!(
             parse("D:20230701120000-03'15"),
-            dt(2023, 7, 1, 12, 0, 0, -3, 15)
+            dt(2023, 7, 1, 12, 0, 0, -3, -15)
         );
     }
 
@@ -224,7 +225,7 @@ mod tests {
     fn offset_negative_zero_hour() {
         assert_eq!(
             parse("D:202307011200-00'45"),
-            dt(2023, 7, 1, 12, 0, 0, 0, 45)
+            dt(2023, 7, 1, 12, 0, 0, 0, -45)
         );
     }
 }
