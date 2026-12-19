@@ -128,7 +128,7 @@ impl Type0Font {
 
         let font_flags = font_descriptor
             .get::<u32>(FLAGS)
-            .and_then(FontFlags::from_bits);
+            .map(FontFlags::from_bits_truncate);
 
         Some(Self {
             horizontal,
