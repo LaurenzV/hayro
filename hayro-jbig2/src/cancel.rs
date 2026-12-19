@@ -54,11 +54,11 @@ impl Cancel<'_> {
     }
 }
 
-// The amount of work between two checks, in units of about one decoded pixel.
-const CHECK_INTERVAL: u32 = 1 << 16;
-
 // Copying or combining a word of pixels costs about as much as decoding four pixels.
 pub(crate) const WORD_WORK: u32 = 4;
+
+// The amount of work between two checks, in units of about one decoded pixel.
+const CHECK_INTERVAL: u32 = 1 << 16;
 
 // Filling a byte costs about 1/64 of decoding a pixel.
 pub(crate) const FILL_CHUNK: usize = 64 * CHECK_INTERVAL as usize;

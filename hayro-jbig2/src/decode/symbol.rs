@@ -23,8 +23,6 @@ use crate::memory::MemoryBudget;
 use crate::reader::Reader;
 use crate::sync::Arc;
 
-pub(crate) const MAX_SYMBOLS: u32 = 1 << 20;
-
 pub(crate) fn decode(
     header: &SymbolDictionaryHeader<'_>,
     input_symbols: &[&Arc<Bitmap>],
@@ -180,6 +178,12 @@ pub(crate) fn decode(
 }
 
 #[derive(Debug, Clone)]
+pub(crate) struct SymbolDictionary {
+    pub(crate) exported_symbols: Vec<Arc<Bitmap>>,
+    pub(crate) retained_contexts: Option<RetainedContexts>,
+}
+
+#[derive(Debug, Clone)]
 pub(crate) struct RetainedContexts {
     pub(crate) template: Template,
     pub(crate) refinement_template: RefinementTemplate,
@@ -188,9 +192,129 @@ pub(crate) struct RetainedContexts {
 }
 
 #[derive(Debug, Clone)]
-pub(crate) struct SymbolDictionary {
-    pub(crate) exported_symbols: Vec<Arc<Bitmap>>,
-    pub(crate) retained_contexts: Option<RetainedContexts>,
+pub(crate) struct SymbolDictionaryHeader<'a> {
+    pub(crate) flags: SymbolDictionaryFlags,
+    pub(crate) adaptive_template_pixels: [AdaptiveTemplatePixel; 4],
+    pub(crate) refinement_at_pixels: Vec<AdaptiveTemplatePixel>,
+    pub(crate) num_exported_symbols: u32,
+    pub(crate) num_new_symbols: u32,
+    pub(crate) data: &'a [u8],
+    pub(crate) strict: bool,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct SymbolDictionaryFlags {
+    pub(crate) use_huffman: bool,
+    pub(crate) use_refagg: bool,
+    pub(crate) delta_height_table: HuffmanTableSelection,
+    pub(crate) delta_width_table: HuffmanTableSelection,
+    pub(crate) collective_bitmap_size_table: HuffmanTableSelection,
+    pub(crate) aggregate_instance_table: HuffmanTableSelection,
+    pub(crate) bitmap_context_used: bool,
+    pub(crate) bitmap_context_retained: bool,
+    pub(crate) template: Template,
+    pub(crate) refinement_template: RefinementTemplate,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum HuffmanTableSelection {
+    TableB1,
+    TableB2,
+    TableB3,
+    TableB4,
+    TableB5,
+    UserSupplied,
+}
+
+pub(crate) const MAX_SYMBOLS: u32 = 1 << 20;
+
+pub(crate) fn parse<'a>(
+    reader: &mut Reader<'a>,
+    strict: bool,
+) -> Result<SymbolDictionaryHeader<'a>> {
+    let flags_word = reader.read_u16().ok_or(ParseError::UnexpectedEof)?;
+
+    if strict && flags_word & 0xE000 != 0 {
+        bail!(FormatError::ReservedBits);
+    }
+
+    let use_huffman = flags_word & 0x0001 != 0;
+    let use_refagg = flags_word & 0x0002 != 0;
+
+    let delta_height_table = match (flags_word >> 2) & 0x03 {
+        0 => HuffmanTableSelection::TableB4,
+        1 => HuffmanTableSelection::TableB5,
+        3 => HuffmanTableSelection::UserSupplied,
+        _ => bail!(HuffmanError::InvalidSelection),
+    };
+
+    let delta_width_table = match (flags_word >> 4) & 0x03 {
+        0 => HuffmanTableSelection::TableB2,
+        1 => HuffmanTableSelection::TableB3,
+        3 => HuffmanTableSelection::UserSupplied,
+        _ => bail!(HuffmanError::InvalidSelection),
+    };
+
+    let collective_bitmap_size_table = if flags_word & 0x0040 != 0 {
+        HuffmanTableSelection::UserSupplied
+    } else {
+        HuffmanTableSelection::TableB1
+    };
+
+    let aggregate_instance_table = if flags_word & 0x0080 != 0 {
+        HuffmanTableSelection::UserSupplied
+    } else {
+        HuffmanTableSelection::TableB1
+    };
+
+    let bitmap_context_used = flags_word & 0x0100 != 0;
+    let bitmap_context_retained = flags_word & 0x0200 != 0;
+    let template = Template::from_byte((flags_word >> 10) as u8);
+    let refinement_template = RefinementTemplate::from_byte((flags_word >> 12) as u8);
+
+    let flags = SymbolDictionaryFlags {
+        use_huffman,
+        use_refagg,
+        delta_height_table,
+        delta_width_table,
+        collective_bitmap_size_table,
+        aggregate_instance_table,
+        bitmap_context_used,
+        bitmap_context_retained,
+        template,
+        refinement_template,
+    };
+
+    let at_pixels = if !use_huffman {
+        parse_adaptive_template_pixels(reader, template)?
+    } else {
+        [AdaptiveTemplatePixel::default(); 4]
+    };
+
+    let refinement_at_pixels = if use_refagg && refinement_template == RefinementTemplate::Template0
+    {
+        parse_refinement_at_pixels(reader)?
+    } else {
+        Vec::new()
+    };
+    let num_exported_symbols = reader.read_u32().ok_or(ParseError::UnexpectedEof)?;
+    let num_new_symbols = reader.read_u32().ok_or(ParseError::UnexpectedEof)?;
+
+    if num_exported_symbols > MAX_SYMBOLS || num_new_symbols > MAX_SYMBOLS {
+        bail!(OverflowError::SymbolCount)
+    }
+
+    let data = reader.tail().ok_or(ParseError::UnexpectedEof)?;
+
+    Ok(SymbolDictionaryHeader {
+        flags,
+        adaptive_template_pixels: at_pixels,
+        refinement_at_pixels,
+        num_exported_symbols,
+        num_new_symbols,
+        data,
+        strict,
+    })
 }
 
 fn decode_refinement_aggregation_bitmap(
@@ -421,30 +545,154 @@ fn decode_aggregation_bitmap(
     Ok(bitmap)
 }
 
-struct Symbols<'a> {
-    input: &'a [&'a Arc<Bitmap>],
-    new: Vec<Arc<Bitmap>>,
+fn decode_height_class_collective_bitmap(ctx: &mut SymbolDecodeContext<'_>) -> Result<()> {
+    let bitmap_size = ctx
+        .h_ctx
+        .collective_bitmap_size_table
+        .decode(&mut ctx.h_ctx.reader)?
+        .ok_or(HuffmanError::UnexpectedOob)?;
+    let bitmap_size = u32::try_from(bitmap_size).map_err(|_| OverflowError::BitmapDimension)?;
+
+    ctx.h_ctx.reader.align();
+
+    let collective_bitmap = if bitmap_size == 0 {
+        let row_bytes = ctx.total_width.div_ceil(8) as usize;
+        let data = row_bytes
+            .checked_mul(ctx.height_class_height as usize)
+            .and_then(|len| ctx.h_ctx.reader.read_bytes(len))
+            .ok_or(ParseError::UnexpectedEof)?;
+
+        let mut bitmap = Bitmap::new(ctx.total_width, ctx.height_class_height, ctx.budget)?;
+        let check_mask = row_mask(ctx.total_width);
+
+        for y in 0..ctx.height_class_height {
+            if y & check_mask == check_mask {
+                ctx.cancel.check()?;
+            }
+
+            let row = &data[y as usize * row_bytes..][..row_bytes];
+            for (byte_x, byte) in row.iter().enumerate() {
+                for bit in 0..8 {
+                    let x = byte_x as u32 * 8 + bit;
+                    if x < ctx.total_width {
+                        let pixel = (byte >> (7 - bit)) & 1;
+                        bitmap.set_pixel(x, y, pixel);
+                    }
+                }
+            }
+        }
+        bitmap
+    } else {
+        let bitmap_data = ctx
+            .h_ctx
+            .reader
+            .read_bytes(bitmap_size as usize)
+            .ok_or(ParseError::UnexpectedEof)?;
+
+        let mut bitmap = Bitmap::new(ctx.total_width, ctx.height_class_height, ctx.budget)?;
+        decode_bitmap_mmr(&mut bitmap, bitmap_data, ctx.header.strict, ctx.cancel)?;
+        bitmap
+    };
+
+    let mut x_offset: u32 = 0;
+    let mut work = WorkCounter::new();
+
+    for symbol_idx in ctx.height_class_first_symbol..ctx.symbols_decoded_count {
+        let symbol_width = ctx.symbol_widths[symbol_idx as usize];
+        work.add(
+            u64::from(copy_work(symbol_width).max(1)) * u64::from(ctx.height_class_height),
+            ctx.cancel,
+        )?;
+        let mut symbol = Bitmap::new(symbol_width, ctx.height_class_height, ctx.budget)?;
+
+        for y in 0..ctx.height_class_height {
+            let src_bit_offset = x_offset % WORD_BITS;
+            let src_word_start = x_offset / WORD_BITS;
+            let dest_row = (y * symbol.stride) as usize;
+
+            for w in 0..symbol.stride {
+                let sw = src_word_start + w;
+                let src1 = collective_bitmap.get_word(y, sw);
+                let word = if src_bit_offset == 0 {
+                    src1
+                } else {
+                    let src2 = collective_bitmap.get_word(y, sw + 1);
+                    (src1 << src_bit_offset) | (src2 >> (WORD_BITS - src_bit_offset))
+                };
+                symbol.data[dest_row + w as usize] = word;
+            }
+
+            let trailing = symbol_width % WORD_BITS;
+            if trailing != 0 && symbol.stride > 0 {
+                let last = dest_row + (symbol.stride - 1) as usize;
+                symbol.data[last] &= !0 << (WORD_BITS - trailing);
+            }
+        }
+
+        ctx.symbols.new.push(Arc::new(symbol));
+        x_offset = x_offset
+            .checked_add(symbol_width)
+            .ok_or(OverflowError::Index)?;
+    }
+
+    Ok(())
 }
 
-impl<'a> Symbols<'a> {
-    fn new(input: &'a [&'a Arc<Bitmap>], capacity: usize) -> Self {
-        Self {
-            input,
-            new: Vec::with_capacity(capacity),
-        }
-    }
+fn export_symbols(ctx: &mut SymbolDecodeContext<'_>) -> Result<Vec<Arc<Bitmap>>> {
+    let total_symbols = ctx.total_symbols();
 
-    fn input_count(&self) -> u32 {
-        self.input.len() as u32
-    }
-
-    fn get(&self, index: usize) -> Option<&Arc<Bitmap>> {
-        if index < self.input.len() {
-            Some(self.input[index])
+    let mut read_run_length = || -> Result<u32> {
+        let value = if ctx.header.flags.use_huffman {
+            ctx.h_ctx
+                .export_run_length_table
+                .decode(&mut ctx.h_ctx.reader)?
         } else {
-            self.new.get(index - self.input.len())
+            ctx.a_ctx
+                .export_run_length_decoder
+                .decode(&mut ctx.a_ctx.decoder)
         }
+        .ok_or(HuffmanError::UnexpectedOob)?;
+
+        u32::try_from(value).map_err(|_| HuffmanError::InvalidCode.into())
+    };
+    let mut exported =
+        Vec::with_capacity(ctx.header.num_exported_symbols.min(total_symbols) as usize);
+    let mut index: u32 = 0;
+    let mut should_export = false;
+    let mut remaining_runs = total_symbols.saturating_mul(2).saturating_add(2);
+
+    while index < total_symbols {
+        remaining_runs = remaining_runs.checked_sub(1).ok_or(SymbolError::Invalid)?;
+        let run_length = read_run_length()?;
+
+        let end_index = index.checked_add(run_length).ok_or(OverflowError::Index)?;
+        if end_index > total_symbols {
+            bail!(SymbolError::OutOfRange);
+        }
+
+        if should_export {
+            for symbol_idx in index..end_index {
+                let symbol = ctx
+                    .symbols
+                    .get(symbol_idx as usize)
+                    .ok_or(SymbolError::OutOfRange)?;
+                if symbol_idx >= ctx.symbols.input_count() {
+                    ctx.budget.retain(symbol.memory_size());
+                }
+
+                exported.push(Arc::clone(symbol));
+            }
+        }
+
+        index = end_index;
+        should_export = !should_export;
     }
+
+    if exported.len() != ctx.header.num_exported_symbols as usize {
+        bail!(SymbolError::NoSymbols);
+    }
+
+    Ok(exported)
 }
 
 struct SymbolDecodeContext<'a> {
@@ -596,276 +844,28 @@ impl<'a> HuffmanContext<'a> {
     }
 }
 
-fn decode_height_class_collective_bitmap(ctx: &mut SymbolDecodeContext<'_>) -> Result<()> {
-    let bitmap_size = ctx
-        .h_ctx
-        .collective_bitmap_size_table
-        .decode(&mut ctx.h_ctx.reader)?
-        .ok_or(HuffmanError::UnexpectedOob)?;
-    let bitmap_size = u32::try_from(bitmap_size).map_err(|_| OverflowError::BitmapDimension)?;
-
-    ctx.h_ctx.reader.align();
-
-    let collective_bitmap = if bitmap_size == 0 {
-        let row_bytes = ctx.total_width.div_ceil(8) as usize;
-        let data = row_bytes
-            .checked_mul(ctx.height_class_height as usize)
-            .and_then(|len| ctx.h_ctx.reader.read_bytes(len))
-            .ok_or(ParseError::UnexpectedEof)?;
-
-        let mut bitmap = Bitmap::new(ctx.total_width, ctx.height_class_height, ctx.budget)?;
-        let check_mask = row_mask(ctx.total_width);
-
-        for y in 0..ctx.height_class_height {
-            if y & check_mask == check_mask {
-                ctx.cancel.check()?;
-            }
-
-            let row = &data[y as usize * row_bytes..][..row_bytes];
-            for (byte_x, byte) in row.iter().enumerate() {
-                for bit in 0..8 {
-                    let x = byte_x as u32 * 8 + bit;
-                    if x < ctx.total_width {
-                        let pixel = (byte >> (7 - bit)) & 1;
-                        bitmap.set_pixel(x, y, pixel);
-                    }
-                }
-            }
-        }
-        bitmap
-    } else {
-        let bitmap_data = ctx
-            .h_ctx
-            .reader
-            .read_bytes(bitmap_size as usize)
-            .ok_or(ParseError::UnexpectedEof)?;
-
-        let mut bitmap = Bitmap::new(ctx.total_width, ctx.height_class_height, ctx.budget)?;
-        decode_bitmap_mmr(&mut bitmap, bitmap_data, ctx.header.strict, ctx.cancel)?;
-        bitmap
-    };
-
-    let mut x_offset: u32 = 0;
-    let mut work = WorkCounter::new();
-
-    for symbol_idx in ctx.height_class_first_symbol..ctx.symbols_decoded_count {
-        let symbol_width = ctx.symbol_widths[symbol_idx as usize];
-        work.add(
-            u64::from(copy_work(symbol_width).max(1)) * u64::from(ctx.height_class_height),
-            ctx.cancel,
-        )?;
-        let mut symbol = Bitmap::new(symbol_width, ctx.height_class_height, ctx.budget)?;
-
-        for y in 0..ctx.height_class_height {
-            let src_bit_offset = x_offset % WORD_BITS;
-            let src_word_start = x_offset / WORD_BITS;
-            let dest_row = (y * symbol.stride) as usize;
-
-            for w in 0..symbol.stride {
-                let sw = src_word_start + w;
-                let src1 = collective_bitmap.get_word(y, sw);
-                let word = if src_bit_offset == 0 {
-                    src1
-                } else {
-                    let src2 = collective_bitmap.get_word(y, sw + 1);
-                    (src1 << src_bit_offset) | (src2 >> (WORD_BITS - src_bit_offset))
-                };
-                symbol.data[dest_row + w as usize] = word;
-            }
-
-            let trailing = symbol_width % WORD_BITS;
-            if trailing != 0 && symbol.stride > 0 {
-                let last = dest_row + (symbol.stride - 1) as usize;
-                symbol.data[last] &= !0 << (WORD_BITS - trailing);
-            }
-        }
-
-        ctx.symbols.new.push(Arc::new(symbol));
-        x_offset = x_offset
-            .checked_add(symbol_width)
-            .ok_or(OverflowError::Index)?;
-    }
-
-    Ok(())
+struct Symbols<'a> {
+    input: &'a [&'a Arc<Bitmap>],
+    new: Vec<Arc<Bitmap>>,
 }
 
-fn export_symbols(ctx: &mut SymbolDecodeContext<'_>) -> Result<Vec<Arc<Bitmap>>> {
-    let total_symbols = ctx.total_symbols();
+impl<'a> Symbols<'a> {
+    fn new(input: &'a [&'a Arc<Bitmap>], capacity: usize) -> Self {
+        Self {
+            input,
+            new: Vec::with_capacity(capacity),
+        }
+    }
 
-    let mut read_run_length = || -> Result<u32> {
-        let value = if ctx.header.flags.use_huffman {
-            ctx.h_ctx
-                .export_run_length_table
-                .decode(&mut ctx.h_ctx.reader)?
+    fn input_count(&self) -> u32 {
+        self.input.len() as u32
+    }
+
+    fn get(&self, index: usize) -> Option<&Arc<Bitmap>> {
+        if index < self.input.len() {
+            Some(self.input[index])
         } else {
-            ctx.a_ctx
-                .export_run_length_decoder
-                .decode(&mut ctx.a_ctx.decoder)
+            self.new.get(index - self.input.len())
         }
-        .ok_or(HuffmanError::UnexpectedOob)?;
-
-        u32::try_from(value).map_err(|_| HuffmanError::InvalidCode.into())
-    };
-    let mut exported =
-        Vec::with_capacity(ctx.header.num_exported_symbols.min(total_symbols) as usize);
-    let mut index: u32 = 0;
-    let mut should_export = false;
-    let mut remaining_runs = total_symbols.saturating_mul(2).saturating_add(2);
-
-    while index < total_symbols {
-        remaining_runs = remaining_runs.checked_sub(1).ok_or(SymbolError::Invalid)?;
-        let run_length = read_run_length()?;
-
-        let end_index = index.checked_add(run_length).ok_or(OverflowError::Index)?;
-        if end_index > total_symbols {
-            bail!(SymbolError::OutOfRange);
-        }
-
-        if should_export {
-            for symbol_idx in index..end_index {
-                let symbol = ctx
-                    .symbols
-                    .get(symbol_idx as usize)
-                    .ok_or(SymbolError::OutOfRange)?;
-                if symbol_idx >= ctx.symbols.input_count() {
-                    ctx.budget.retain(symbol.memory_size());
-                }
-
-                exported.push(Arc::clone(symbol));
-            }
-        }
-
-        index = end_index;
-        should_export = !should_export;
     }
-
-    if exported.len() != ctx.header.num_exported_symbols as usize {
-        bail!(SymbolError::NoSymbols);
-    }
-
-    Ok(exported)
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum HuffmanTableSelection {
-    TableB1,
-    TableB2,
-    TableB3,
-    TableB4,
-    TableB5,
-    UserSupplied,
-}
-
-#[derive(Debug, Clone)]
-pub(crate) struct SymbolDictionaryFlags {
-    pub(crate) use_huffman: bool,
-    pub(crate) use_refagg: bool,
-    pub(crate) delta_height_table: HuffmanTableSelection,
-    pub(crate) delta_width_table: HuffmanTableSelection,
-    pub(crate) collective_bitmap_size_table: HuffmanTableSelection,
-    pub(crate) aggregate_instance_table: HuffmanTableSelection,
-    pub(crate) bitmap_context_used: bool,
-    pub(crate) bitmap_context_retained: bool,
-    pub(crate) template: Template,
-    pub(crate) refinement_template: RefinementTemplate,
-}
-
-#[derive(Debug, Clone)]
-pub(crate) struct SymbolDictionaryHeader<'a> {
-    pub(crate) flags: SymbolDictionaryFlags,
-    pub(crate) adaptive_template_pixels: [AdaptiveTemplatePixel; 4],
-    pub(crate) refinement_at_pixels: Vec<AdaptiveTemplatePixel>,
-    pub(crate) num_exported_symbols: u32,
-    pub(crate) num_new_symbols: u32,
-    pub(crate) data: &'a [u8],
-    pub(crate) strict: bool,
-}
-
-pub(crate) fn parse<'a>(
-    reader: &mut Reader<'a>,
-    strict: bool,
-) -> Result<SymbolDictionaryHeader<'a>> {
-    let flags_word = reader.read_u16().ok_or(ParseError::UnexpectedEof)?;
-
-    if strict && flags_word & 0xE000 != 0 {
-        bail!(FormatError::ReservedBits);
-    }
-
-    let use_huffman = flags_word & 0x0001 != 0;
-    let use_refagg = flags_word & 0x0002 != 0;
-
-    let delta_height_table = match (flags_word >> 2) & 0x03 {
-        0 => HuffmanTableSelection::TableB4,
-        1 => HuffmanTableSelection::TableB5,
-        3 => HuffmanTableSelection::UserSupplied,
-        _ => bail!(HuffmanError::InvalidSelection),
-    };
-
-    let delta_width_table = match (flags_word >> 4) & 0x03 {
-        0 => HuffmanTableSelection::TableB2,
-        1 => HuffmanTableSelection::TableB3,
-        3 => HuffmanTableSelection::UserSupplied,
-        _ => bail!(HuffmanError::InvalidSelection),
-    };
-
-    let collective_bitmap_size_table = if flags_word & 0x0040 != 0 {
-        HuffmanTableSelection::UserSupplied
-    } else {
-        HuffmanTableSelection::TableB1
-    };
-
-    let aggregate_instance_table = if flags_word & 0x0080 != 0 {
-        HuffmanTableSelection::UserSupplied
-    } else {
-        HuffmanTableSelection::TableB1
-    };
-
-    let bitmap_context_used = flags_word & 0x0100 != 0;
-    let bitmap_context_retained = flags_word & 0x0200 != 0;
-    let template = Template::from_byte((flags_word >> 10) as u8);
-    let refinement_template = RefinementTemplate::from_byte((flags_word >> 12) as u8);
-
-    let flags = SymbolDictionaryFlags {
-        use_huffman,
-        use_refagg,
-        delta_height_table,
-        delta_width_table,
-        collective_bitmap_size_table,
-        aggregate_instance_table,
-        bitmap_context_used,
-        bitmap_context_retained,
-        template,
-        refinement_template,
-    };
-
-    let at_pixels = if !use_huffman {
-        parse_adaptive_template_pixels(reader, template)?
-    } else {
-        [AdaptiveTemplatePixel::default(); 4]
-    };
-
-    let refinement_at_pixels = if use_refagg && refinement_template == RefinementTemplate::Template0
-    {
-        parse_refinement_at_pixels(reader)?
-    } else {
-        Vec::new()
-    };
-    let num_exported_symbols = reader.read_u32().ok_or(ParseError::UnexpectedEof)?;
-    let num_new_symbols = reader.read_u32().ok_or(ParseError::UnexpectedEof)?;
-
-    if num_exported_symbols > MAX_SYMBOLS || num_new_symbols > MAX_SYMBOLS {
-        bail!(OverflowError::SymbolCount)
-    }
-
-    let data = reader.tail().ok_or(ParseError::UnexpectedEof)?;
-
-    Ok(SymbolDictionaryHeader {
-        flags,
-        adaptive_template_pixels: at_pixels,
-        refinement_at_pixels,
-        num_exported_symbols,
-        num_new_symbols,
-        data,
-        strict,
-    })
 }

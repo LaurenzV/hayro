@@ -24,12 +24,6 @@ use core::ops::ControlFlow;
 use crate::arithmetic_decoder::ArithmeticDecoderContext;
 use crate::memory::MemoryBudget;
 
-pub(crate) struct DecodeState<'a> {
-    pub(crate) contexts: &'a mut Vec<ArithmeticDecoderContext>,
-    pub(crate) budget: &'a mut MemoryBudget,
-    pub(crate) cancel: Cancel<'a>,
-}
-
 #[cfg(feature = "image")]
 pub mod integration;
 
@@ -151,35 +145,6 @@ pub struct File<'a> {
     pages: Vec<FilePage<'a>>,
     globals: Option<LazyGlobals<'a>>,
     settings: DecodeSettings,
-}
-
-struct FilePage<'a> {
-    number: u32,
-    segments: Vec<Segment<'a>>,
-    size: PageSize,
-}
-
-struct LazyGlobals<'a> {
-    segments: Vec<Segment<'a>>,
-    decoded: OnceLock<Result<Globals>>,
-}
-
-impl LazyGlobals<'_> {
-    fn get(&self, settings: &DecodeSettings) -> Result<&Globals> {
-        if let Some(decoded) = self.decoded.get() {
-            return decoded.as_ref().map_err(|e| *e);
-        }
-
-        let decoded = Globals::from_segments(&self.segments, settings);
-        if matches!(decoded, Err(DecodeError::Cancelled)) {
-            return Err(DecodeError::Cancelled);
-        }
-
-        self.decoded
-            .get_or_init(|| decoded)
-            .as_ref()
-            .map_err(|e| *e)
-    }
 }
 
 impl<'a> File<'a> {
@@ -327,16 +292,6 @@ pub struct Page<'a> {
     settings: DecodeSettings,
 }
 
-enum PageSegments<'a> {
-    Owned(Vec<Segment<'a>>),
-    Borrowed(&'a [Segment<'a>]),
-}
-
-enum GlobalsRef<'a> {
-    Decoded(&'a Globals),
-    Lazy(&'a LazyGlobals<'a>),
-}
-
 impl<'a> Page<'a> {
     /// Parse an embedded page, with optional globals.
     pub fn new_embedded(
@@ -422,6 +377,27 @@ impl<'a> Page<'a> {
         })
     }
 }
+
+static U8_PIXELS: [[u8; 8]; 256] = {
+    let mut table = [[0xFF; 8]; 256];
+    let mut byte = 0;
+
+    while byte < 256 {
+        let mut bit = 0;
+
+        while bit < 8 {
+            if byte & (0x80 >> bit) != 0 {
+                table[byte][bit] = 0x00;
+            }
+
+            bit += 1;
+        }
+
+        byte += 1;
+    }
+
+    table
+};
 
 /// Decoded page pixels as rows of `u32` words, first pixel in the MSB, black as 1.
 pub struct PageBitmap {
@@ -554,26 +530,50 @@ impl PageBitmap {
     }
 }
 
-static U8_PIXELS: [[u8; 8]; 256] = {
-    let mut table = [[0xFF; 8]; 256];
-    let mut byte = 0;
+struct DecodeState<'a> {
+    pub(crate) contexts: &'a mut Vec<ArithmeticDecoderContext>,
+    pub(crate) budget: &'a mut MemoryBudget,
+    pub(crate) cancel: Cancel<'a>,
+}
 
-    while byte < 256 {
-        let mut bit = 0;
+struct FilePage<'a> {
+    number: u32,
+    segments: Vec<Segment<'a>>,
+    size: PageSize,
+}
 
-        while bit < 8 {
-            if byte & (0x80 >> bit) != 0 {
-                table[byte][bit] = 0x00;
-            }
+struct LazyGlobals<'a> {
+    segments: Vec<Segment<'a>>,
+    decoded: OnceLock<Result<Globals>>,
+}
 
-            bit += 1;
+impl LazyGlobals<'_> {
+    fn get(&self, settings: &DecodeSettings) -> Result<&Globals> {
+        if let Some(decoded) = self.decoded.get() {
+            return decoded.as_ref().map_err(|e| *e);
         }
 
-        byte += 1;
-    }
+        let decoded = Globals::from_segments(&self.segments, settings);
+        if matches!(decoded, Err(DecodeError::Cancelled)) {
+            return Err(DecodeError::Cancelled);
+        }
 
-    table
-};
+        self.decoded
+            .get_or_init(|| decoded)
+            .as_ref()
+            .map_err(|e| *e)
+    }
+}
+
+enum PageSegments<'a> {
+    Owned(Vec<Segment<'a>>),
+    Borrowed(&'a [Segment<'a>]),
+}
+
+enum GlobalsRef<'a> {
+    Decoded(&'a Globals),
+    Lazy(&'a LazyGlobals<'a>),
+}
 
 #[derive(Debug, Clone, Copy, Default)]
 struct PageSize {
@@ -615,6 +615,158 @@ impl PageSize {
             height,
             default_pixel: page_info.flags.default_pixel != 0,
         })
+    }
+}
+
+struct PageState {
+    pub(crate) default_pixel: bool,
+    pub(crate) page_pristine: bool,
+    pub(crate) referred_segments: Vec<(u32, Bitmap)>,
+    pub(crate) dictionaries: Dictionaries,
+}
+
+impl PageState {
+    fn new(default_pixel: bool) -> Self {
+        Self {
+            default_pixel,
+            page_pristine: true,
+            referred_segments: Vec::new(),
+            dictionaries: Dictionaries::default(),
+        }
+    }
+
+    fn can_decode_directly(
+        &self,
+        page_bitmap: &Bitmap,
+        region_info: &decode::RegionSegmentInfo,
+        region_default_pixel: bool,
+    ) -> bool {
+        if !self.page_pristine {
+            return false;
+        }
+
+        let covers_page = region_info.x_location == 0
+            && region_info.y_location == 0
+            && region_info.width == page_bitmap.width
+            && region_info.height == page_bitmap.height;
+
+        if !covers_page {
+            return false;
+        }
+
+        let page_default_is_zero = !self.default_pixel;
+
+        if region_default_pixel == page_default_is_zero {
+            return false;
+        }
+
+        let op = region_info.combination_operator;
+        match op {
+            CombinationOperator::Replace => true,
+            CombinationOperator::Or | CombinationOperator::Xor => page_default_is_zero,
+            CombinationOperator::And | CombinationOperator::Xnor => !page_default_is_zero,
+        }
+    }
+
+    fn store_region(&mut self, segment_number: u32, region: Bitmap, budget: &mut MemoryBudget) {
+        budget.retain(region.memory_size());
+        self.referred_segments.push((segment_number, region));
+    }
+
+    fn get_referred_segment(&self, segment_number: u32) -> Option<&Bitmap> {
+        self.referred_segments
+            .binary_search_by_key(&segment_number, |(num, _)| *num)
+            .ok()
+            .map(|idx| &self.referred_segments[idx].1)
+    }
+
+    fn get_refined_region(
+        &self,
+        referred_segments: &[u32],
+        strict: bool,
+    ) -> Result<Option<&Bitmap>> {
+        let Some(&num) = referred_segments.first() else {
+            return Ok(None);
+        };
+
+        match self.get_referred_segment(num) {
+            None if strict => bail!(SegmentError::InvalidReference),
+            region => Ok(region),
+        }
+    }
+}
+
+#[derive(Default)]
+struct Dictionaries {
+    pattern_dictionaries: Vec<(u32, PatternDictionary)>,
+    symbol_dictionaries: Vec<(u32, SymbolDictionary)>,
+    huffman_tables: Vec<(u32, HuffmanTable)>,
+}
+
+impl Dictionaries {
+    fn store_pattern_dictionary(&mut self, segment_number: u32, dictionary: PatternDictionary) {
+        self.pattern_dictionaries.push((segment_number, dictionary));
+    }
+
+    fn store_symbol_dictionary(&mut self, segment_number: u32, dictionary: SymbolDictionary) {
+        self.symbol_dictionaries.push((segment_number, dictionary));
+    }
+
+    fn store_huffman_table(&mut self, segment_number: u32, table: HuffmanTable) {
+        self.huffman_tables.push((segment_number, table));
+    }
+
+    fn get_pattern_dictionary<'a>(
+        &'a self,
+        segment_number: u32,
+        globals: Option<&'a Globals>,
+    ) -> Option<&'a PatternDictionary> {
+        find(&self.pattern_dictionaries, segment_number)
+            .or_else(|| find(&globals?.dictionaries.pattern_dictionaries, segment_number))
+    }
+
+    fn get_symbol_dictionary<'a>(
+        &'a self,
+        segment_number: u32,
+        globals: Option<&'a Globals>,
+    ) -> Option<&'a SymbolDictionary> {
+        find(&self.symbol_dictionaries, segment_number)
+            .or_else(|| find(&globals?.dictionaries.symbol_dictionaries, segment_number))
+    }
+
+    fn get_huffman_table<'a>(
+        &'a self,
+        segment_number: u32,
+        globals: Option<&'a Globals>,
+    ) -> Option<&'a HuffmanTable> {
+        find(&self.huffman_tables, segment_number)
+            .or_else(|| find(&globals?.dictionaries.huffman_tables, segment_number))
+    }
+
+    fn get_symbols_and_tables<'a>(
+        &'a self,
+        referred_segments: &[u32],
+        globals: Option<&'a Globals>,
+        strict: bool,
+    ) -> Result<(Vec<&'a Arc<Bitmap>>, Vec<HuffmanTable>)> {
+        let mut symbols = Vec::new();
+        let mut tables = Vec::new();
+
+        for &num in referred_segments {
+            if let Some(dictionary) = self.get_symbol_dictionary(num, globals) {
+                if symbols.len() + dictionary.exported_symbols.len() > MAX_SYMBOLS as usize {
+                    bail!(OverflowError::SymbolCount);
+                }
+
+                symbols.extend(dictionary.exported_symbols.iter());
+            } else if let Some(table) = self.get_huffman_table(num, globals) {
+                tables.push(table.clone());
+            } else if strict {
+                bail!(SegmentError::InvalidReference);
+            }
+        }
+
+        Ok((symbols, tables))
     }
 }
 
@@ -946,165 +1098,6 @@ fn decode_dictionary_segment(
     Ok(())
 }
 
-pub(crate) struct PageState {
-    pub(crate) default_pixel: bool,
-    pub(crate) page_pristine: bool,
-    pub(crate) referred_segments: Vec<(u32, Bitmap)>,
-    pub(crate) dictionaries: Dictionaries,
-}
-
-impl PageState {
-    fn new(default_pixel: bool) -> Self {
-        Self {
-            default_pixel,
-            page_pristine: true,
-            referred_segments: Vec::new(),
-            dictionaries: Dictionaries::default(),
-        }
-    }
-
-    fn can_decode_directly(
-        &self,
-        page_bitmap: &Bitmap,
-        region_info: &decode::RegionSegmentInfo,
-        region_default_pixel: bool,
-    ) -> bool {
-        if !self.page_pristine {
-            return false;
-        }
-
-        let covers_page = region_info.x_location == 0
-            && region_info.y_location == 0
-            && region_info.width == page_bitmap.width
-            && region_info.height == page_bitmap.height;
-
-        if !covers_page {
-            return false;
-        }
-
-        let page_default_is_zero = !self.default_pixel;
-
-        if region_default_pixel == page_default_is_zero {
-            return false;
-        }
-
-        let op = region_info.combination_operator;
-        match op {
-            CombinationOperator::Replace => true,
-            CombinationOperator::Or | CombinationOperator::Xor => page_default_is_zero,
-            CombinationOperator::And | CombinationOperator::Xnor => !page_default_is_zero,
-        }
-    }
-
-    fn store_region(&mut self, segment_number: u32, region: Bitmap, budget: &mut MemoryBudget) {
-        budget.retain(region.memory_size());
-        self.referred_segments.push((segment_number, region));
-    }
-
-    fn get_referred_segment(&self, segment_number: u32) -> Option<&Bitmap> {
-        self.referred_segments
-            .binary_search_by_key(&segment_number, |(num, _)| *num)
-            .ok()
-            .map(|idx| &self.referred_segments[idx].1)
-    }
-
-    fn get_refined_region(
-        &self,
-        referred_segments: &[u32],
-        strict: bool,
-    ) -> Result<Option<&Bitmap>> {
-        let Some(&num) = referred_segments.first() else {
-            return Ok(None);
-        };
-
-        match self.get_referred_segment(num) {
-            None if strict => bail!(SegmentError::InvalidReference),
-            region => Ok(region),
-        }
-    }
-}
-
-#[derive(Default)]
-pub(crate) struct Dictionaries {
-    pattern_dictionaries: Vec<(u32, PatternDictionary)>,
-    symbol_dictionaries: Vec<(u32, SymbolDictionary)>,
-    huffman_tables: Vec<(u32, HuffmanTable)>,
-}
-
-impl Dictionaries {
-    fn store_pattern_dictionary(&mut self, segment_number: u32, dictionary: PatternDictionary) {
-        self.pattern_dictionaries.push((segment_number, dictionary));
-    }
-
-    fn store_symbol_dictionary(&mut self, segment_number: u32, dictionary: SymbolDictionary) {
-        self.symbol_dictionaries.push((segment_number, dictionary));
-    }
-
-    fn store_huffman_table(&mut self, segment_number: u32, table: HuffmanTable) {
-        self.huffman_tables.push((segment_number, table));
-    }
-
-    fn get_pattern_dictionary<'a>(
-        &'a self,
-        segment_number: u32,
-        globals: Option<&'a Globals>,
-    ) -> Option<&'a PatternDictionary> {
-        find(&self.pattern_dictionaries, segment_number)
-            .or_else(|| find(&globals?.dictionaries.pattern_dictionaries, segment_number))
-    }
-
-    fn get_symbol_dictionary<'a>(
-        &'a self,
-        segment_number: u32,
-        globals: Option<&'a Globals>,
-    ) -> Option<&'a SymbolDictionary> {
-        find(&self.symbol_dictionaries, segment_number)
-            .or_else(|| find(&globals?.dictionaries.symbol_dictionaries, segment_number))
-    }
-
-    fn get_huffman_table<'a>(
-        &'a self,
-        segment_number: u32,
-        globals: Option<&'a Globals>,
-    ) -> Option<&'a HuffmanTable> {
-        find(&self.huffman_tables, segment_number)
-            .or_else(|| find(&globals?.dictionaries.huffman_tables, segment_number))
-    }
-
-    fn get_symbols_and_tables<'a>(
-        &'a self,
-        referred_segments: &[u32],
-        globals: Option<&'a Globals>,
-        strict: bool,
-    ) -> Result<(Vec<&'a Arc<Bitmap>>, Vec<HuffmanTable>)> {
-        let mut symbols = Vec::new();
-        let mut tables = Vec::new();
-
-        for &num in referred_segments {
-            if let Some(dictionary) = self.get_symbol_dictionary(num, globals) {
-                if symbols.len() + dictionary.exported_symbols.len() > MAX_SYMBOLS as usize {
-                    bail!(OverflowError::SymbolCount);
-                }
-
-                symbols.extend(dictionary.exported_symbols.iter());
-            } else if let Some(table) = self.get_huffman_table(num, globals) {
-                tables.push(table.clone());
-            } else if strict {
-                bail!(SegmentError::InvalidReference);
-            }
-        }
-
-        Ok((symbols, tables))
-    }
-}
-
-fn find<T>(entries: &[(u32, T)], segment_number: u32) -> Option<&T> {
-    entries
-        .binary_search_by_key(&segment_number, |(num, _)| *num)
-        .ok()
-        .map(|idx| &entries[idx].1)
-}
-
 fn page_bitmap_area(
     page: &Bitmap,
     region_info: &decode::RegionSegmentInfo,
@@ -1128,4 +1121,11 @@ fn page_bitmap_area(
     )?;
 
     Ok(area)
+}
+
+fn find<T>(entries: &[(u32, T)], segment_number: u32) -> Option<&T> {
+    entries
+        .binary_search_by_key(&segment_number, |(num, _)| *num)
+        .ok()
+        .map(|idx| &entries[idx].1)
 }

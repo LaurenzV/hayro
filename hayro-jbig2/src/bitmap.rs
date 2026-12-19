@@ -5,15 +5,11 @@ use crate::memory::MemoryBudget;
 use alloc::vec;
 use alloc::vec::Vec;
 
-// Keeps pixel coordinates plus offsets within `i32`.
-pub(crate) const MAX_DIMENSION: u32 = 1 << 22;
-const MAX_AREA: u64 = (u16::MAX as u64).pow(2);
-
-pub(crate) type Word = u32;
-
 pub(crate) const WORD_BITS: u32 = Word::BITS;
 pub(crate) const WORD_BYTES: u32 = WORD_BITS / u8::BITS;
 pub(crate) const WORD_SHIFT: u32 = WORD_BITS - 1;
+
+const MAX_AREA: u64 = (u16::MAX as u64).pow(2);
 
 #[derive(Debug, Clone)]
 pub(crate) struct Bitmap {
@@ -23,17 +19,6 @@ pub(crate) struct Bitmap {
     pub(crate) data: Vec<Word>,
     pub(crate) x_location: u32,
     pub(crate) y_location: u32,
-}
-
-pub(crate) fn check_size(width: u32, height: u32) -> Result<()> {
-    if width > MAX_DIMENSION
-        || height > MAX_DIMENSION
-        || u64::from(width) * u64::from(height) > MAX_AREA
-    {
-        bail!(OverflowError::BitmapDimension);
-    }
-
-    Ok(())
 }
 
 impl Bitmap {
@@ -75,24 +60,6 @@ impl Bitmap {
 
     pub(crate) fn memory_size(&self) -> usize {
         Self::memory_size_for(self.data.len())
-    }
-
-    fn memory_size_for(words: usize) -> usize {
-        words * WORD_BYTES as usize + size_of::<Self>()
-    }
-
-    fn clear_padding(&mut self) {
-        let trailing = self.width % WORD_BITS;
-        if trailing == 0 {
-            return;
-        }
-
-        let mask: Word = !0 << (WORD_BITS - trailing);
-        for row in self.data.chunks_exact_mut(self.stride as usize) {
-            if let Some(last) = row.last_mut() {
-                *last &= mask;
-            }
-        }
     }
 
     #[inline]
@@ -208,7 +175,41 @@ impl Bitmap {
 
         self.data[(row * self.stride + word_idx) as usize]
     }
+
+    fn memory_size_for(words: usize) -> usize {
+        words * WORD_BYTES as usize + size_of::<Self>()
+    }
+
+    fn clear_padding(&mut self) {
+        let trailing = self.width % WORD_BITS;
+        if trailing == 0 {
+            return;
+        }
+
+        let mask: Word = !0 << (WORD_BITS - trailing);
+        for row in self.data.chunks_exact_mut(self.stride as usize) {
+            if let Some(last) = row.last_mut() {
+                *last &= mask;
+            }
+        }
+    }
 }
+
+// Keeps pixel coordinates plus offsets within `i32`.
+pub(crate) const MAX_DIMENSION: u32 = 1 << 22;
+
+pub(crate) fn check_size(width: u32, height: u32) -> Result<()> {
+    if width > MAX_DIMENSION
+        || height > MAX_DIMENSION
+        || u64::from(width) * u64::from(height) > MAX_AREA
+    {
+        bail!(OverflowError::BitmapDimension);
+    }
+
+    Ok(())
+}
+
+pub(crate) type Word = u32;
 
 #[cfg(test)]
 mod tests {
