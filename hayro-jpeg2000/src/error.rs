@@ -194,12 +194,6 @@ pub enum ValidationError {
     TooManyChannels,
     /// Invalid component metadata.
     InvalidComponentMetadata,
-    /// Invalid progression order.
-    InvalidProgressionOrder,
-    /// Invalid transformation type.
-    InvalidTransformation,
-    /// Invalid quantization style.
-    InvalidQuantizationStyle,
     /// Missing exponents for precinct sizes.
     MissingPrecinctExponents,
     /// Not enough exponents provided in header.
@@ -217,9 +211,6 @@ impl fmt::Display for ValidationError {
             Self::ImageTooLarge => write!(f, "image is too large"),
             Self::TooManyChannels => write!(f, "image has too many channels"),
             Self::InvalidComponentMetadata => write!(f, "invalid component metadata"),
-            Self::InvalidProgressionOrder => write!(f, "invalid progression order"),
-            Self::InvalidTransformation => write!(f, "invalid transformation type"),
-            Self::InvalidQuantizationStyle => write!(f, "invalid quantization style"),
             Self::MissingPrecinctExponents => {
                 write!(f, "missing exponents for precinct sizes")
             }
@@ -249,8 +240,6 @@ pub enum DecodingError {
     InvalidPrecinct,
     /// A progression iterator was invalid.
     InvalidProgressionIterator,
-    /// Unexpected end of data.
-    UnexpectedEof,
 }
 
 impl fmt::Display for DecodingError {
@@ -266,7 +255,6 @@ impl fmt::Display for DecodingError {
             Self::InvalidProgressionIterator => {
                 write!(f, "a progression iterator was invalid")
             }
-            Self::UnexpectedEof => write!(f, "unexpected end of data"),
         }
     }
 }
