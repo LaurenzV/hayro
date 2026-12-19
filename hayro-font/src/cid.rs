@@ -4,10 +4,9 @@ use crate::FontLoader;
 use crate::GlyphId;
 use crate::generated::glyph_names;
 use crate::program::{FontProgram, ProgramKind};
+use crate::query::FontFlags;
 use crate::standard_font::{StandardMatch, select_standard_font};
-use crate::{
-    FallbackFontQuery, FontFlags, FontQuery, read_to_unicode, stretch_factor, strip_subset_prefix,
-};
+use crate::{FallbackFontQuery, FontQuery, read_to_unicode, stretch_factor, strip_subset_prefix};
 use hayro_cmap::{BfString, CMap, CharacterCollection, Cid, CidFamily, WritingMode};
 use hayro_syntax::object;
 use hayro_syntax::object::Dict;
