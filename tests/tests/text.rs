@@ -1,4 +1,5 @@
 use crate::WORKSPACE_PATH;
+use crate::fonts::interpreter_settings;
 use crate::harness::runner::Test;
 use hayro::hayro_interpret::font::GlyphRun;
 use hayro::hayro_interpret::hayro_cmap::BfString;
@@ -90,7 +91,7 @@ fn page_text(file: &[u8]) -> String {
         Rect::new(0.0, 0.0, 1.0, 1.0),
         &cache,
         pdf.xref(),
-        crate::interpreter_settings(),
+        interpreter_settings(),
     );
     let mut collector = TextCollector::default();
     interpret_page(&pdf.pages()[0], &mut context, &mut collector);

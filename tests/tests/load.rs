@@ -1,6 +1,6 @@
 use crate::WORKSPACE_PATH;
 use crate::harness::runner::{Outcome, Test};
-use crate::render_pixmaps;
+use crate::render::render_pages;
 use hayro::RenderSettings;
 use hayro::hayro_interpret::InterpreterSettings;
 use hayro_jpeg2000::{DecodeSettings, Image};
@@ -72,7 +72,7 @@ fn load_pdf(file: &[u8]) {
     let pdf = Pdf::new(file.to_vec());
 
     if let Ok(pdf) = pdf {
-        let _pixmaps = render_pixmaps(
+        let _pixmaps = render_pages(
             &pdf,
             &InterpreterSettings::default(),
             &RenderSettings::default(),
