@@ -1,4 +1,4 @@
-use crate::{check, check_size, read_stream};
+use crate::{check, check_size, load_reference, read_stream};
 use hayro_jbig2::{DecodeError, DecodeOptions, DecodeSettings, File, FormatError};
 
 #[test]
@@ -52,4 +52,22 @@ fn size_override_empty() {
             .err(),
         Some(DecodeError::Format(FormatError::EmptyPage))
     );
+}
+
+#[test]
+fn packed_output() {
+    let data = read_stream("page_striped");
+    let reference = load_reference("truchet");
+    let file = File::new(&data, &DecodeSettings::default()).unwrap();
+    let bitmap = file.page(0).unwrap().decode().unwrap();
+
+    let pitch = (bitmap.width() as usize).div_ceil(8) + 3;
+    let mut buf = vec![0; pitch * bitmap.height() as usize];
+    bitmap.store_packed_into(&mut buf, pitch).unwrap();
+
+    for (row, expected) in buf.chunks_exact(pitch).zip(&reference) {
+        for (x, &black) in expected.iter().enumerate() {
+            assert_eq!(row[x / 8] & (0x80 >> (x % 8)) == 0, black);
+        }
+    }
 }

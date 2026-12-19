@@ -483,6 +483,48 @@ impl PageBitmap {
         self.store_black_u8(buf, cancel)
     }
 
+    /// Store the pixels as 1-bit samples into `buf`, with rows `pitch` bytes apart, the first pixel
+    /// in the MSB and black as 0. `buf` must have `pitch × height` bytes.
+    pub fn store_packed_into(
+        &self,
+        buf: &mut [u8],
+        pitch: usize,
+    ) -> core::result::Result<(), Cancelled> {
+        let width = self.width() as usize;
+        let row_bytes = width.div_ceil(8);
+        assert!(pitch >= row_bytes, "pitch is smaller than a row");
+        assert_eq!(
+            buf.len(),
+            pitch * self.height() as usize,
+            "buffer has the wrong size"
+        );
+
+        let cancel = Cancel(self.cancel.as_ref());
+        let mask = row_mask(copy_work(self.width())) as usize;
+        let padding_mask = !0_u8 << ((8 - width % 8) % 8);
+
+        for (y, (row, out)) in self.rows().zip(buf.chunks_exact_mut(pitch)).enumerate() {
+            if y & mask == mask {
+                cancel.check()?;
+            }
+
+            let out = &mut out[..row_bytes];
+
+            for (out, byte) in out
+                .iter_mut()
+                .zip(row.iter().flat_map(|word| word.to_be_bytes()))
+            {
+                *out = !byte;
+            }
+
+            if let Some(last) = out.last_mut() {
+                *last &= padding_mask;
+            }
+        }
+
+        Ok(())
+    }
+
     fn store_black_u8(
         &self,
         buf: &mut [u8],
