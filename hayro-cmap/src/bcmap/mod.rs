@@ -103,7 +103,7 @@ pub(crate) fn parse<'a>(
                 base = Some(Box::new(parse::parse_inner(
                     base_data,
                     get_cmap.clone(),
-                    depth,
+                    depth + 1,
                 )?));
             }
             SEGMENT_WMODE => {
@@ -280,20 +280,20 @@ fn parse_cid_segment(
 
         // Start deltas and counts are stored minus one.
         let start = if let Some(pe) = prev_end {
-            pe + 1 + deltas[i]
+            pe.checked_add(1)?.checked_add(deltas[i])?
         } else {
             deltas[i]
         };
 
         let end = if is_range {
-            start + counts[i] + 1
+            start.checked_add(counts[i])?.checked_add(1)?
         } else {
             start
         };
 
         let cid = if raw_cid == 0 {
             if let Some(pc) = prev_cid {
-                pc + prev_range_len + 1
+                pc.checked_add(prev_range_len)?.checked_add(1)?
             } else {
                 0
             }
@@ -362,13 +362,13 @@ fn parse_bf_segment(
         }
 
         let start = if let Some(pe) = prev_end {
-            pe + 1 + deltas[i]
+            pe.checked_add(1)?.checked_add(deltas[i])?
         } else {
             deltas[i]
         };
 
         let end = if is_range {
-            start + counts[i] + 1
+            start.checked_add(counts[i])?.checked_add(1)?
         } else {
             start
         };
