@@ -121,6 +121,7 @@ pub(crate) struct TextState<'a> {
     pub(crate) horizontal_scaling: f32,
     pub(crate) leading: f32,
     pub(crate) font: Option<TextStateFont<'a>>,
+    pub(crate) font_dict: Option<Dict<'a>>,
     pub(crate) font_size: f32,
     pub(crate) rise: f32,
     pub(crate) render_mode: TextRenderingMode,
@@ -218,6 +219,7 @@ impl Default for TextState<'_> {
             horizontal_scaling: 100.0,
             leading: 0.0,
             font: None,
+            font_dict: None,
             // Unspecified; defaulted to avoid an `Option`.
             font_size: 1.0,
             render_mode: TextRenderingMode::default(),
@@ -357,6 +359,7 @@ pub(crate) fn handle_gs_single<'a>(
             let font = context.resolve_font(&font_dict);
             context.text_state_mut().font_size = size;
             context.text_state_mut().font = font;
+            context.text_state_mut().font_dict = Some(font_dict);
         }
         "D" => {
             let arr = dict.get::<Array<'_>>(key)?;

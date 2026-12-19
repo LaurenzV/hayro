@@ -8,11 +8,12 @@ use hayro::hayro_interpret::{
     InterpreterCache, SoftMask, interpret_page,
 };
 use hayro_syntax::Pdf;
-use hayro_syntax::object::{Dict, Object};
+use hayro_syntax::object::dict::keys::BASE_FONT;
+use hayro_syntax::object::{Dict, Name, Object};
 use std::fmt::Write;
 
 pub(crate) fn tests() -> Vec<Test> {
-    let units: [(&str, fn()); 9] = [
+    let units: [(&str, fn()); 10] = [
         ("text::glyph_names", glyph_names),
         ("text::type3_glyph_names", type3_glyph_names),
         ("text::zapf_dingbats", zapf_dingbats),
@@ -22,6 +23,7 @@ pub(crate) fn tests() -> Vec<Test> {
         ("text::to_unicode_cid_ranges", to_unicode_cid_ranges),
         ("text::embedded_cid_font_ucs2", embedded_cid_font_ucs2),
         ("text::symbolic_truetype", symbolic_truetype),
+        ("text::font_dict", font_dict),
     ];
 
     units.map(|(name, run)| Test::unit(name, run)).into()
@@ -32,7 +34,7 @@ fn read(path: &str) -> Vec<u8> {
 }
 
 #[derive(Default)]
-struct TextCollector(String);
+struct TextCollector(String, Vec<String>);
 
 impl<'a> Device<'a> for TextCollector {
     fn draw_path(&mut self, _: &BezPath, _: DrawProps<'a>, _: &DrawMode) {}
@@ -47,6 +49,9 @@ impl<'a> Device<'a> for TextCollector {
     ) {
     }
     fn draw_glyph_run(&mut self, glyph_run: &GlyphRun<'_, 'a>, _: DrawProps<'a>, _: &DrawMode) {
+        if let Some(name) = glyph_run.font_dict().and_then(|d| d.get::<Name<'_>>(BASE_FONT)) {
+            self.1.push(name.as_str().to_string());
+        }
         for glyph in glyph_run.glyphs() {
             match glyph.as_unicode() {
                 Some(BfString::Char(c)) => self.0.push(c),
@@ -73,7 +78,7 @@ impl<'a> Device<'a> for TextCollector {
     }
 }
 
-fn page_text(file: &[u8]) -> String {
+fn collect(file: &[u8]) -> TextCollector {
     let pdf = Pdf::new(file.to_vec()).unwrap();
     let cache = InterpreterCache::new();
     let mut context = Context::new(
@@ -86,7 +91,11 @@ fn page_text(file: &[u8]) -> String {
     let mut collector = TextCollector::default();
     interpret_page(&pdf.pages()[0], &mut context, &mut collector);
 
-    collector.0
+    collector
+}
+
+fn page_text(file: &[u8]) -> String {
+    collect(file).0
 }
 
 fn symbolic_truetype() {
@@ -148,4 +157,10 @@ fn embedded_cid_font_ucs2() {
     let file = &read("pdfs/text/embedded_cid_font_ucs2.pdf");
 
     assert_eq!(page_text(file), "가나다あいう");
+}
+
+fn font_dict() {
+    let file = &read("pdfs/text/embedded_cid_font_ucs2.pdf");
+
+    assert_eq!(collect(file).1, ["TestKorea1", "TestJapan1"]);
 }

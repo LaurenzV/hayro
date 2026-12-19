@@ -493,17 +493,19 @@ pub fn interpret<'a>(
             TypedInstruction::TextFont(t) => {
                 let name = t.0;
 
-                let font = if let Some(font_dict) = font_dict_cache.get(name).cloned() {
-                    context.resolve_font(&font_dict)
-                } else if let Some(font_dict) = resources.get_font(name) {
+                let font_dict = font_dict_cache.get(name).cloned().or_else(|| {
+                    let font_dict = resources.get_font(name)?;
                     font_dict_cache.insert(name.clone(), font_dict.clone());
-                    context.resolve_font(&font_dict)
-                } else {
-                    context.fallback_font()
+                    Some(font_dict)
+                });
+                let font = match &font_dict {
+                    Some(font_dict) => context.resolve_font(font_dict),
+                    None => context.fallback_font(),
                 };
 
                 context.text_state_mut().font_size = t.1.as_f32();
                 context.text_state_mut().font = font;
+                context.text_state_mut().font_dict = font_dict;
             }
             TypedInstruction::ShowText(s) => {
                 if context.text_state().font.is_none() {

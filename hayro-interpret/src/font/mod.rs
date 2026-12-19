@@ -7,6 +7,7 @@ use crate::interpret::state::State;
 use crate::util::hash128;
 use crate::{CacheKey, InterpreterSettings, Paint};
 use hayro_cmap::{BfString, WritingMode};
+use hayro_syntax::object::Dict;
 use hayro_syntax::page::Resources;
 use hayro_syntax::xref::XRef;
 use kurbo::{Affine, Rect};
@@ -71,6 +72,7 @@ impl<'a> Deref for PositionedGlyph<'a> {
 pub struct GlyphRun<'run, 'a> {
     pub(crate) glyphs: &'run [PositionedGlyph<'a>],
     pub(crate) writing_mode: WritingMode,
+    pub(crate) font_dict: Option<&'run Dict<'a>>,
 }
 
 impl<'run, 'a> GlyphRun<'run, 'a> {
@@ -82,6 +84,11 @@ impl<'run, 'a> GlyphRun<'run, 'a> {
     /// Return the writing mode of the font the run was shown with.
     pub fn writing_mode(&self) -> WritingMode {
         self.writing_mode
+    }
+
+    /// Return the font dictionary of the run, if any.
+    pub fn font_dict(&self) -> Option<&'run Dict<'a>> {
+        self.font_dict
     }
 }
 
