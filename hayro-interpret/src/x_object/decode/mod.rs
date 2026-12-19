@@ -2,7 +2,7 @@ mod image;
 mod mask;
 
 pub(crate) use image::{DecodedImage, decode_image};
-pub(crate) use mask::{DecodedMask, decode_mask};
+pub(crate) use mask::decode_mask;
 
 use crate::InterpreterWarning;
 use crate::color::ColorSpace;
@@ -23,6 +23,34 @@ struct DecodeContext<'a> {
     color_space: ColorSpace,
     bits_per_component: u8,
     decode_arr: SmallVec<[(f32, f32); 4]>,
+}
+
+impl DecodeContext<'_> {
+    fn direct_inversion(&self) -> Option<bool> {
+        let bpc = self.bits_per_component as f32;
+        let color_space = &self.color_space;
+        let matches_decode = |ranges: &[(f32, f32)], indexed_decode: &[(f32, f32)]| {
+            self.decode_arr.as_slice() == ranges
+                || color_space.is_indexed() && self.decode_arr.as_slice() == indexed_decode
+        };
+
+        let ranges = color_space.component_ranges();
+        let inverted_ranges = ranges
+            .iter()
+            .map(|(min, max)| (*max, *min))
+            .collect::<SmallVec<[_; 4]>>();
+
+        if matches_decode(&ranges, &color_space.default_decode_arr(bpc)) {
+            Some(false)
+        } else if matches_decode(
+            &inverted_ranges,
+            &color_space.inverted_default_decode_arr(bpc),
+        ) {
+            Some(true)
+        } else {
+            None
+        }
+    }
 }
 
 fn decode_context<'a>(
@@ -50,33 +78,24 @@ fn decode_context<'a>(
         .map_err(|_| (obj.warning_sink)(InterpreterWarning::ImageDecodeFailure))
         .ok()?;
 
-    let (mut scale_x, mut scale_y) = (1.0, 1.0);
-
-    let (width, height) = decoded
-        .image_data
-        .as_ref()
-        .map(|d| {
-            scale_x = obj.width() as f32 / d.width as f32;
-            scale_y = obj.height() as f32 / d.height as f32;
-
-            (d.width, d.height)
-        })
-        .unwrap_or((obj.width(), obj.height()));
+    let (width, height, scale_factors) = match &decoded.image_data {
+        Some(d) => (
+            d.width,
+            d.height,
+            (
+                obj.width() as f32 / d.width as f32,
+                obj.height() as f32 / d.height as f32,
+            ),
+        ),
+        None => (obj.width(), obj.height(), (1.0, 1.0)),
+    };
 
     let color_space = color_space
-        .or_else(|| {
-            decoded
-                .image_data
-                .as_ref()
-                .map(|i| i.color_space)
-                .and_then(|c| {
-                    c.and_then(|c| match c {
-                        ImageColorSpace::Gray => Some(ColorSpace::device_gray()),
-                        ImageColorSpace::Rgb => Some(ColorSpace::device_rgb()),
-                        ImageColorSpace::Cmyk => Some(ColorSpace::device_cmyk()),
-                        ImageColorSpace::Unknown(_) => None,
-                    })
-                })
+        .or_else(|| match decoded.image_data.as_ref()?.color_space? {
+            ImageColorSpace::Gray => Some(ColorSpace::device_gray()),
+            ImageColorSpace::Rgb => Some(ColorSpace::device_rgb()),
+            ImageColorSpace::Cmyk => Some(ColorSpace::device_cmyk()),
+            ImageColorSpace::Unknown(_) => None,
         })
         .unwrap_or(ColorSpace::device_gray());
 
@@ -103,38 +122,32 @@ fn decode_context<'a>(
         decoded,
         width,
         height,
-        scale_factors: (scale_x, scale_y),
+        scale_factors,
         color_space,
         bits_per_component,
         decode_arr,
     })
 }
 
-#[must_use]
-fn fix_image_length<T: Copy>(
-    image: &mut Vec<T>,
+fn fix_image_length(
+    image: &mut Vec<u8>,
     width: u32,
-    height: &mut u32,
-    filler: T,
+    mut height: u32,
     num_components: usize,
-) -> Option<()> {
+) -> Option<u32> {
     let row_len = width as usize * num_components;
 
-    if (row_len * *height as usize) <= image.len() {
-        image.truncate(row_len * *height as usize);
+    if (row_len * height as usize) <= image.len() {
+        image.truncate(row_len * height as usize);
     } else {
-        *height = image.len().div_ceil(row_len) as u32;
+        height = image.len().div_ceil(row_len) as u32;
 
         if !image.len().is_multiple_of(row_len) {
-            image.extend(iter::repeat_n(filler, row_len - (image.len() % row_len)));
+            image.extend(iter::repeat_n(0, row_len - (image.len() % row_len)));
         }
     }
 
-    if width == 0 || *height == 0 {
-        None
-    } else {
-        Some(())
-    }
+    (width != 0 && height != 0).then_some(height)
 }
 
 fn decode_u8_samples(
