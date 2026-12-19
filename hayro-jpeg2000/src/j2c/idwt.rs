@@ -229,9 +229,12 @@ fn interleave_and_filter_horizontal<S: Simd>(
     let width = decomposition.rect.width() as usize;
 
     let ll = input.coefficients;
-    let [hl, lh, hh] = decomposition
-        .sub_bands
-        .map(|idx| &storage.coefficients[storage.sub_bands[idx].coefficients.clone()]);
+    let sub_band = {
+        #[inline(always)]
+        |idx: usize| &storage.coefficients[storage.sub_bands[idx].coefficients.clone()]
+    };
+    let [hl, lh, hh] = decomposition.sub_bands;
+    let (hl, lh, hh) = (sub_band(hl), sub_band(lh), sub_band(hh));
 
     let num_low = (u1.div_ceil(2) - u0.div_ceil(2)) as usize;
     let num_high = (u1 / 2 - u0 / 2) as usize;
@@ -336,8 +339,8 @@ impl<S: Simd> Lifting<S> for HorizontalFilter<'_> {
     fn lift_low(
         &mut self,
         simd: S,
-        f_simd: impl Fn(F32Vec<S>, F32Vec<S>, F32Vec<S>) -> F32Vec<S>,
-        f_scalar: impl Fn(f32, f32, f32) -> f32,
+        f_simd: impl Fn(F32Vec<S>, F32Vec<S>, F32Vec<S>) -> F32Vec<S> + Copy,
+        f_scalar: impl Fn(f32, f32, f32) -> f32 + Copy,
     ) -> Result<()> {
         let offset = usize::from(self.low_first);
         lift_band(simd, self.low, self.high, offset, f_simd, f_scalar);
@@ -349,8 +352,8 @@ impl<S: Simd> Lifting<S> for HorizontalFilter<'_> {
     fn lift_high(
         &mut self,
         simd: S,
-        f_simd: impl Fn(F32Vec<S>, F32Vec<S>, F32Vec<S>) -> F32Vec<S>,
-        f_scalar: impl Fn(f32, f32, f32) -> f32,
+        f_simd: impl Fn(F32Vec<S>, F32Vec<S>, F32Vec<S>) -> F32Vec<S> + Copy,
+        f_scalar: impl Fn(f32, f32, f32) -> f32 + Copy,
     ) -> Result<()> {
         let offset = usize::from(!self.low_first);
         lift_band(simd, self.high, self.low, offset, f_simd, f_scalar);
@@ -460,8 +463,8 @@ impl VerticalFilter<'_> {
         &mut self,
         simd: S,
         first_row: usize,
-        f_simd: impl Fn(F32Vec<S>, F32Vec<S>, F32Vec<S>) -> F32Vec<S>,
-        f_scalar: impl Fn(f32, f32, f32) -> f32,
+        f_simd: impl Fn(F32Vec<S>, F32Vec<S>, F32Vec<S>) -> F32Vec<S> + Copy,
+        f_scalar: impl Fn(f32, f32, f32) -> f32 + Copy,
     ) -> Result<()> {
         let width = self.width;
         let height = self.height;
@@ -478,11 +481,14 @@ impl VerticalFilter<'_> {
 
             let (rows_before, rest) = self.coefficients.split_at_mut(row * width);
             let (current, rows_after) = rest.split_at_mut(width);
-            let neighbor = |r: usize| {
-                if r < row {
-                    &rows_before[r * width..][..width]
-                } else {
-                    &rows_after[(r - row - 1) * width..][..width]
+            let neighbor = {
+                #[inline(always)]
+                |r: usize| {
+                    if r < row {
+                        &rows_before[r * width..][..width]
+                    } else {
+                        &rows_after[(r - row - 1) * width..][..width]
+                    }
                 }
             };
 
@@ -491,8 +497,8 @@ impl VerticalFilter<'_> {
                 current,
                 neighbor(above),
                 neighbor(below),
-                &f_simd,
-                &f_scalar,
+                f_simd,
+                f_scalar,
             );
         }
 
@@ -520,8 +526,8 @@ impl<S: Simd> Lifting<S> for VerticalFilter<'_> {
     fn lift_low(
         &mut self,
         simd: S,
-        f_simd: impl Fn(F32Vec<S>, F32Vec<S>, F32Vec<S>) -> F32Vec<S>,
-        f_scalar: impl Fn(f32, f32, f32) -> f32,
+        f_simd: impl Fn(F32Vec<S>, F32Vec<S>, F32Vec<S>) -> F32Vec<S> + Copy,
+        f_scalar: impl Fn(f32, f32, f32) -> f32 + Copy,
     ) -> Result<()> {
         self.lift_rows(simd, usize::from(!self.low_first), f_simd, f_scalar)
     }
@@ -530,8 +536,8 @@ impl<S: Simd> Lifting<S> for VerticalFilter<'_> {
     fn lift_high(
         &mut self,
         simd: S,
-        f_simd: impl Fn(F32Vec<S>, F32Vec<S>, F32Vec<S>) -> F32Vec<S>,
-        f_scalar: impl Fn(f32, f32, f32) -> f32,
+        f_simd: impl Fn(F32Vec<S>, F32Vec<S>, F32Vec<S>) -> F32Vec<S> + Copy,
+        f_scalar: impl Fn(f32, f32, f32) -> f32 + Copy,
     ) -> Result<()> {
         self.lift_rows(simd, usize::from(self.low_first), f_simd, f_scalar)
     }
@@ -547,15 +553,15 @@ trait Lifting<S: Simd> {
     fn lift_low(
         &mut self,
         simd: S,
-        f_simd: impl Fn(F32Vec<S>, F32Vec<S>, F32Vec<S>) -> F32Vec<S>,
-        f_scalar: impl Fn(f32, f32, f32) -> f32,
+        f_simd: impl Fn(F32Vec<S>, F32Vec<S>, F32Vec<S>) -> F32Vec<S> + Copy,
+        f_scalar: impl Fn(f32, f32, f32) -> f32 + Copy,
     ) -> Result<()>;
 
     fn lift_high(
         &mut self,
         simd: S,
-        f_simd: impl Fn(F32Vec<S>, F32Vec<S>, F32Vec<S>) -> F32Vec<S>,
-        f_scalar: impl Fn(f32, f32, f32) -> f32,
+        f_simd: impl Fn(F32Vec<S>, F32Vec<S>, F32Vec<S>) -> F32Vec<S> + Copy,
+        f_scalar: impl Fn(f32, f32, f32) -> f32 + Copy,
     ) -> Result<()>;
 }
 
