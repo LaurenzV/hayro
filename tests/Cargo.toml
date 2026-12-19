@@ -31,7 +31,7 @@ hayro-jpeg2000 = { workspace = true, features = ["image"] }
 pdf-writer = { workspace = true }
 image = { workspace = true, default-features = false}
 resvg = { workspace = true }
-walkdir = "2"
+walkdir = "3"
 rayon = "1.11"
 memchr = { version = "2.7.6"}
 
@@ -41,10 +41,7 @@ hayro-syntax = { workspace = true }
 image = {  workspace = true }
 console = "0.16"
 serde_json = "1"
-sha2 = "0.10"
+sha2 = "0.11"
 ureq = "3"
-
-[target.'cfg(target_arch = "aarch64")'.dev-dependencies]
-sha2 = { version = "0.10", features = ["asm"] }
 
 [lints]
