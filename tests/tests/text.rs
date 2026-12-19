@@ -4,8 +4,8 @@ use hayro::hayro_interpret::font::GlyphRun;
 use hayro::hayro_interpret::hayro_cmap::BfString;
 use hayro::hayro_interpret::kurbo::{Affine, BezPath, Rect};
 use hayro::hayro_interpret::{
-    BlendMode, ClipPath, Context, Device, DrawMode, DrawProps, Image, ImageDrawProps,
-    InterpreterCache, SoftMask, interpret_page,
+    ClipPath, Context, Device, DrawMode, DrawProps, Image, ImageDrawProps, InterpreterCache,
+    TransparencyGroup, interpret_page,
 };
 use hayro_syntax::Pdf;
 use hayro_syntax::object::{Dict, Object};
@@ -114,15 +114,7 @@ struct TextCollector(String);
 impl<'a> Device<'a> for TextCollector {
     fn draw_path(&mut self, _: &BezPath, _: DrawProps<'a>, _: &DrawMode) {}
     fn push_clip_path(&mut self, _: &ClipPath) {}
-    fn push_transparency_group(
-        &mut self,
-        _: f32,
-        _: Option<SoftMask<'a>>,
-        _: BlendMode,
-        _: bool,
-        _: bool,
-    ) {
-    }
+    fn push_transparency_group(&mut self, _: TransparencyGroup<'a>) {}
     fn draw_glyph_run(&mut self, glyph_run: &GlyphRun<'_, 'a>, _: DrawProps<'a>, _: &DrawMode) {
         for glyph in glyph_run.glyphs() {
             match glyph.as_unicode() {

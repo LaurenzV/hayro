@@ -28,7 +28,8 @@ use hayro_interpret::hayro_syntax::page::Page;
 use hayro_interpret::util::{Float32Ext, TransformExt};
 use hayro_interpret::{
     BlendMode, CacheKey, ClipPath, Context, Device, DrawMode, DrawProps, Image, ImageDrawProps,
-    InterpreterCache, InterpreterSettings, SoftMask, StrokeProps, interpret_page,
+    InterpreterCache, InterpreterSettings, SoftMask, StrokeProps, TransparencyGroup,
+    interpret_page,
 };
 use kurbo::{Affine, BezPath, Cap, Join, Rect};
 use rustc_hash::FxHashMap;
@@ -366,15 +367,12 @@ impl<'a> Device<'a> for SvgRenderer<'a> {
         self.active_clips.push(clip_id);
     }
 
-    fn push_transparency_group(
-        &mut self,
-        opacity: f32,
-        mask: Option<SoftMask<'a>>,
-        blend_mode: BlendMode,
-        _: bool,
-        _: bool,
-    ) {
-        self.push_transparency_group_inner(opacity, mask.map(MaskKind::SoftMask), blend_mode);
+    fn push_transparency_group(&mut self, group: TransparencyGroup<'a>) {
+        self.push_transparency_group_inner(
+            group.opacity,
+            group.soft_mask.map(MaskKind::SoftMask),
+            group.blend_mode,
+        );
     }
 
     fn draw_glyph_run(

@@ -41,7 +41,7 @@ use hayro_interpret::font::{GlyphRun, HintingCache};
 use hayro_interpret::hayro_syntax::Pdf;
 use hayro_interpret::hayro_syntax::page::Page;
 use hayro_interpret::util::{RectExt, TransformExt};
-use hayro_interpret::{BlendMode, Context, DrawMode, DrawProps, ImageDrawProps, SoftMask};
+use hayro_interpret::{BlendMode, Context, DrawMode, DrawProps, ImageDrawProps, TransparencyGroup};
 use hayro_interpret::{ClipPath, interpret_page};
 use kurbo::{Affine, BezPath, Rect};
 use pic_scale::Scaler;
@@ -343,15 +343,8 @@ impl<'a, 'r> Device<'a> for Renderer<'r> {
         Self::push_clip_rect(self, rect);
     }
 
-    fn push_transparency_group(
-        &mut self,
-        opacity: f32,
-        mask: Option<SoftMask<'a>>,
-        blend_mode: BlendMode,
-        _: bool,
-        _: bool,
-    ) {
-        Self::push_transparency_group(self, opacity, mask, blend_mode);
+    fn push_transparency_group(&mut self, group: TransparencyGroup<'a>) {
+        Self::push_transparency_group(self, group.opacity, group.soft_mask, group.blend_mode);
     }
 
     fn pop_clip(&mut self) {

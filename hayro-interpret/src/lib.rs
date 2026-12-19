@@ -63,8 +63,8 @@ pub use x_object::soft_mask::*;
 mod tests {
     use crate::font::{Glyph, GlyphRun};
     use crate::{
-        BlendMode, ClipPath, Context, Device, DrawMode, DrawProps, Image, ImageDrawProps,
-        InterpreterCache, InterpreterSettings, SoftMask, interpret_page,
+        ClipPath, Context, Device, DrawMode, DrawProps, Image, ImageDrawProps, InterpreterCache,
+        InterpreterSettings, TransparencyGroup, interpret_page,
     };
     use hayro_cmap::BfString;
     use hayro_syntax::Pdf;
@@ -80,15 +80,7 @@ mod tests {
     impl<'a> Device<'a> for RecordingDevice {
         fn draw_path(&mut self, _: &BezPath, _: DrawProps<'a>, _: &DrawMode) {}
         fn push_clip_path(&mut self, _: &ClipPath) {}
-        fn push_transparency_group(
-            &mut self,
-            _: f32,
-            _: Option<SoftMask<'a>>,
-            _: BlendMode,
-            _: bool,
-            _: bool,
-        ) {
-        }
+        fn push_transparency_group(&mut self, _: TransparencyGroup<'a>) {}
         fn draw_glyph_run(&mut self, run: &GlyphRun<'_, 'a>, _: DrawProps<'a>, _: &DrawMode) {
             for positioned in run.glyphs() {
                 self.x_positions

@@ -1,10 +1,9 @@
 use crate::device::Device;
 use crate::font::{GlyphRun, Type3Glyph, UNITS_PER_EM};
 use crate::interpret::state::TextState;
-use crate::x_object::soft_mask::SoftMask;
-use crate::{BlendMode, interpret};
 use crate::{ClipPath, DrawMode, DrawProps, ImageDrawProps};
 use crate::{Image, Paint};
+use crate::{TransparencyGroup, interpret};
 use hayro_syntax::content::TypedIter;
 use hayro_syntax::content::ops::TypedInstruction;
 use hayro_syntax::object::dict::keys::RESOURCES;
@@ -84,15 +83,7 @@ impl<'a, T: Device<'a>> Device<'a> for Type3ShapeGlyphDevice<'_, T> {
         self.0.push_clip_path(clip_path);
     }
 
-    fn push_transparency_group(
-        &mut self,
-        _: f32,
-        _: Option<SoftMask<'_>>,
-        _: BlendMode,
-        _: bool,
-        _: bool,
-    ) {
-    }
+    fn push_transparency_group(&mut self, _: TransparencyGroup<'_>) {}
 
     fn draw_glyph_run(
         &mut self,
