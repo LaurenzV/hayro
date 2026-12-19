@@ -99,7 +99,7 @@ pub struct ShadingPattern {
 }
 
 impl ShadingPattern {
-    pub(crate) fn new(dict: &Dict<'_>, cache: &Cache) -> Option<Self> {
+    fn new(dict: &Dict<'_>, cache: &Cache) -> Option<Self> {
         let shading = dict.get::<Object<'_>>(SHADING).and_then(|o| {
             let (dict, stream) = dict_or_stream(&o)?;
 
@@ -152,18 +152,48 @@ pub struct TilingPattern<'a> {
     nesting_depth: u32,
 }
 
-impl Debug for TilingPattern<'_> {
-    fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
-        f.write_str("TilingPattern")
-    }
-}
-
 impl<'a> TilingPattern<'a> {
-    pub(crate) fn new(
-        stream: Stream<'a>,
-        ctx: &Context<'a>,
-        paint: &PaintState<'a>,
-    ) -> Option<Self> {
+    /// Interpret the contents of the pattern into the given device.
+    pub fn interpret(&self, device: &mut impl Device<'a>, initial_transform: Affine) -> Option<()> {
+        if self.nesting_depth > crate::context::MAX_NESTED_INTERPRETATION_DEPTH {
+            return None;
+        }
+
+        let state = State::new(initial_transform);
+
+        let mut context = Context::new_with(
+            state.ctm,
+            initial_transform.transform_rect_bbox(self.bbox),
+            &self.cache,
+            self.xref,
+            self.settings.clone(),
+            state,
+            self.nesting_depth,
+        );
+
+        let decoded = self.stream.decoded_data().ok()?;
+        let iter = TypedIter::new(decoded.as_ref());
+
+        let clip_path = ClipPath {
+            path: initial_transform * self.bbox.to_path(0.1),
+            fill: FillRule::NonZero,
+        };
+        device.push_clip_path(&clip_path);
+
+        if let Some(color) = &self.stencil_color {
+            let paint = Paint::Color(color.clone());
+            let mut device = StencilPatternDevice::new(device, paint);
+            interpret(iter, &self.resources, &mut context, &mut device);
+        } else {
+            interpret(iter, &self.resources, &mut context, device);
+        }
+
+        device.pop_clip();
+
+        Some(())
+    }
+
+    fn new(stream: Stream<'a>, ctx: &Context<'a>, paint: &PaintState<'a>) -> Option<Self> {
         let cache_key = stream.cache_key();
         let dict = stream.dict();
 
@@ -207,45 +237,11 @@ impl<'a> TilingPattern<'a> {
             nesting_depth,
         })
     }
+}
 
-    /// Interpret the contents of the pattern into the given device.
-    pub fn interpret(&self, device: &mut impl Device<'a>, initial_transform: Affine) -> Option<()> {
-        if self.nesting_depth > crate::context::MAX_NESTED_INTERPRETATION_DEPTH {
-            return None;
-        }
-
-        let state = State::new(initial_transform);
-
-        let mut context = Context::new_with(
-            state.ctm,
-            initial_transform.transform_rect_bbox(self.bbox),
-            &self.cache,
-            self.xref,
-            self.settings.clone(),
-            state,
-            self.nesting_depth,
-        );
-
-        let decoded = self.stream.decoded_data().ok()?;
-        let iter = TypedIter::new(decoded.as_ref());
-
-        let clip_path = ClipPath {
-            path: initial_transform * self.bbox.to_path(0.1),
-            fill: FillRule::NonZero,
-        };
-        device.push_clip_path(&clip_path);
-
-        if let Some(color) = &self.stencil_color {
-            let paint = Paint::Color(color.clone());
-            let mut device = StencilPatternDevice::new(device, paint);
-            interpret(iter, &self.resources, &mut context, &mut device);
-        } else {
-            interpret(iter, &self.resources, &mut context, device);
-        }
-
-        device.pop_clip();
-
-        Some(())
+impl Debug for TilingPattern<'_> {
+    fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
+        f.write_str("TilingPattern")
     }
 }
 
@@ -267,7 +263,7 @@ struct StencilPatternDevice<'a, 'b, T: Device<'a>> {
 }
 
 impl<'a, 'b, T: Device<'a>> StencilPatternDevice<'a, 'b, T> {
-    pub(crate) fn new(device: &'b mut T, paint: Paint<'a>) -> Self {
+    fn new(device: &'b mut T, paint: Paint<'a>) -> Self {
         Self {
             inner: device,
             paint,

@@ -59,12 +59,6 @@ impl ActiveTransferFunction {
 }
 
 #[derive(Clone, Debug)]
-pub(crate) enum ClipType {
-    Dummy,
-    Real,
-}
-
-#[derive(Clone, Debug)]
 pub(crate) struct State<'a> {
     pub(crate) ctm: Affine,
     pub(crate) stroke: PaintState<'a>,
@@ -72,6 +66,15 @@ pub(crate) struct State<'a> {
     pub(crate) stroke_props: StrokeProps,
     pub(crate) text_state: TextState<'a>,
     pub(crate) compositing: CompositingState<'a>,
+}
+
+impl<'a> State<'a> {
+    pub(crate) fn new(initial_transform: Affine) -> Self {
+        Self {
+            ctm: initial_transform,
+            ..Self::default()
+        }
+    }
 }
 
 impl Default for State<'_> {
@@ -87,29 +90,13 @@ impl Default for State<'_> {
     }
 }
 
-impl<'a> State<'a> {
-    pub(crate) fn new(initial_transform: Affine) -> Self {
-        Self {
-            ctm: initial_transform,
-            ..Self::default()
-        }
-    }
-}
-
-#[derive(Clone, Debug)]
-pub(crate) enum TextStateFont<'a> {
-    Font(Font<'a>),
-    Fallback(Font<'a>),
-}
-
-impl<'a> Deref for TextStateFont<'a> {
-    type Target = Font<'a>;
-
-    fn deref(&self) -> &Self::Target {
-        match self {
-            TextStateFont::Font(f) => f,
-            TextStateFont::Fallback(f) => f,
-        }
+pub(crate) fn handle_gs<'a>(
+    dict: &Dict<'a>,
+    context: &mut Context<'a>,
+    parent_resources: &Resources<'a>,
+) {
+    for key in dict.keys() {
+        handle_gs_single(dict, key.clone(), context, parent_resources);
     }
 }
 
@@ -132,21 +119,6 @@ pub(crate) struct TextState<'a> {
 }
 
 impl<'a> TextState<'a> {
-    fn temp_transform(&self) -> Affine {
-        Affine::new([
-            self.font_size as f64 * self.horizontal_scaling() as f64,
-            0.0,
-            0.0,
-            self.font_size as f64,
-            0.0,
-            self.rise as f64,
-        ])
-    }
-
-    fn horizontal_scaling(&self) -> f32 {
-        self.horizontal_scaling / 100.0
-    }
-
     pub(crate) fn font_horizontal(&self) -> bool {
         self.font
             .as_ref()
@@ -208,6 +180,21 @@ impl<'a> TextState<'a> {
     pub(crate) fn full_transform(&self) -> Affine {
         self.text_matrix * self.temp_transform()
     }
+
+    fn temp_transform(&self) -> Affine {
+        Affine::new([
+            self.font_size as f64 * self.horizontal_scaling() as f64,
+            0.0,
+            0.0,
+            self.font_size as f64,
+            0.0,
+            self.rise as f64,
+        ])
+    }
+
+    fn horizontal_scaling(&self) -> f32 {
+        self.horizontal_scaling / 100.0
+    }
 }
 
 impl Default for TextState<'_> {
@@ -225,6 +212,23 @@ impl Default for TextState<'_> {
             text_line_matrix: Affine::IDENTITY,
             rise: 0.0,
             clip_paths: BezPath::default(),
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub(crate) enum TextStateFont<'a> {
+    Font(Font<'a>),
+    Fallback(Font<'a>),
+}
+
+impl<'a> Deref for TextStateFont<'a> {
+    type Target = Font<'a>;
+
+    fn deref(&self) -> &Self::Target {
+        match self {
+            TextStateFont::Font(f) => f,
+            TextStateFont::Fallback(f) => f,
         }
     }
 }
@@ -263,17 +267,13 @@ pub(crate) struct PaintData<'a> {
     pub(crate) transfer_function: Option<ActiveTransferFunction>,
 }
 
-pub(crate) fn handle_gs<'a>(
-    dict: &Dict<'a>,
-    context: &mut Context<'a>,
-    parent_resources: &Resources<'a>,
-) {
-    for key in dict.keys() {
-        handle_gs_single(dict, key.clone(), context, parent_resources);
-    }
+#[derive(Clone, Debug)]
+pub(crate) enum ClipType {
+    Dummy,
+    Real,
 }
 
-pub(crate) fn handle_gs_single<'a>(
+fn handle_gs_single<'a>(
     dict: &Dict<'a>,
     key: Name<'_>,
     context: &mut Context<'a>,

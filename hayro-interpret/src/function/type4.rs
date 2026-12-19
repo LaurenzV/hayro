@@ -1,9 +1,6 @@
 use hayro_postscript::{Procedure, Scanner, Token};
 use hayro_syntax::object::Stream;
 
-const MAX_PROCEDURE_DEPTH: usize = 256;
-const MAX_STACK_DEPTH: usize = 100;
-
 #[derive(Debug)]
 pub(crate) struct Type4 {
     code: Vec<PostScriptOp>,
@@ -34,6 +31,9 @@ impl Type4 {
         }
     }
 }
+
+const MAX_PROCEDURE_DEPTH: usize = 256;
+const MAX_STACK_DEPTH: usize = 100;
 
 struct Stack {
     values: [f32; MAX_STACK_DEPTH],
@@ -286,7 +286,7 @@ fn parse_procedure_inner(procedure: Procedure<'_>, depth: usize) -> Option<Vec<P
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub(super) enum PostScriptOp {
+enum PostScriptOp {
     Number(f32),
     Abs,
     Add,

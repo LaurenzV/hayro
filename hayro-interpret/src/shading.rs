@@ -21,103 +21,6 @@ use kurbo::{Affine, BezPath, Point, Shape};
 use smallvec::{SmallVec, smallvec};
 use std::sync::Arc;
 
-/// The function supplied to a shading.
-#[derive(Debug, Clone)]
-pub enum ShadingFunction {
-    /// A single function for all components.
-    Single(Function),
-    /// Multiple 1-in, 1-out functions, one for each color component.
-    Multiple(Vec<Function>),
-}
-
-impl ShadingFunction {
-    /// The number of output values of the shading function.
-    pub fn num_outputs(&self) -> usize {
-        match self {
-            Self::Single(function) => function.num_outputs(),
-            Self::Multiple(functions) => functions.len(),
-        }
-    }
-
-    /// Evaluate the shading function for a single sample.
-    pub fn eval(&self, input: &[f32], output: &mut [f32]) -> Option<()> {
-        match self {
-            Self::Single(function) => function.eval(input, output),
-            Self::Multiple(functions) => {
-                if functions.len() != output.len() {
-                    return None;
-                }
-
-                for (function, output) in functions.iter().zip(output.iter_mut()) {
-                    function.eval(input, std::slice::from_mut(output))?;
-                }
-
-                Some(())
-            }
-        }
-    }
-
-    pub(crate) fn stitching_bounds(&self) -> Vec<f32> {
-        let mut bounds = vec![];
-
-        match self {
-            Self::Single(function) => bounds.extend(function.stitching_bounds()),
-            Self::Multiple(functions) => {
-                for function in functions {
-                    bounds.extend(function.stitching_bounds());
-                }
-            }
-        }
-
-        bounds.sort_by(f32::total_cmp);
-        bounds.dedup_by(|a, b| (*a - *b).abs() <= f32::EPSILON);
-        bounds
-    }
-}
-
-/// A type of shading.
-#[derive(Debug)]
-pub enum ShadingType {
-    /// A function-based shading.
-    FunctionBased {
-        /// The domain of the function.
-        domain: [f32; 4],
-        /// A transform to apply to the shading.
-        matrix: Affine,
-        /// The function that should be used to evaluate the shading.
-        function: ShadingFunction,
-    },
-    /// A radial-axial shading.
-    RadialAxial {
-        /// `x0 y0 x1 y1` for axial shadings, `x0 y0 r0 x1 y1 r1` for radial ones.
-        coords: [f32; 6],
-        /// The domain of the shading.
-        domain: [f32; 2],
-        /// The function forming the basis of the shading.
-        function: ShadingFunction,
-        /// The extends in the left/right direction of the shading.
-        extend: [bool; 2],
-        /// Whether the shading is axial or radial.
-        axial: bool,
-    },
-    /// A triangle-mesh shading.
-    TriangleMesh {
-        /// The triangles making up the shading.
-        triangles: Vec<Triangle>,
-        /// An optional function used for calculating the sampled color values.
-        function: Option<ShadingFunction>,
-    },
-    /// A coons-patch-mesh or tensor-product-patch-mesh shading.
-    PatchMesh {
-        /// The patches that make up the shading.
-        patches: Vec<Patch>,
-        /// An optional function used for calculating the sampled color values.
-        function: Option<ShadingFunction>,
-    },
-    /// A dummy shading that should just be drawn transparent.
-    Dummy,
-}
-
 /// A PDF shading.
 #[derive(Clone, Debug)]
 pub struct Shading {
@@ -326,6 +229,103 @@ impl CacheKey for Shading {
     }
 }
 
+/// A type of shading.
+#[derive(Debug)]
+pub enum ShadingType {
+    /// A function-based shading.
+    FunctionBased {
+        /// The domain of the function.
+        domain: [f32; 4],
+        /// A transform to apply to the shading.
+        matrix: Affine,
+        /// The function that should be used to evaluate the shading.
+        function: ShadingFunction,
+    },
+    /// A radial-axial shading.
+    RadialAxial {
+        /// `x0 y0 x1 y1` for axial shadings, `x0 y0 r0 x1 y1 r1` for radial ones.
+        coords: [f32; 6],
+        /// The domain of the shading.
+        domain: [f32; 2],
+        /// The function forming the basis of the shading.
+        function: ShadingFunction,
+        /// The extends in the left/right direction of the shading.
+        extend: [bool; 2],
+        /// Whether the shading is axial or radial.
+        axial: bool,
+    },
+    /// A triangle-mesh shading.
+    TriangleMesh {
+        /// The triangles making up the shading.
+        triangles: Vec<Triangle>,
+        /// An optional function used for calculating the sampled color values.
+        function: Option<ShadingFunction>,
+    },
+    /// A coons-patch-mesh or tensor-product-patch-mesh shading.
+    PatchMesh {
+        /// The patches that make up the shading.
+        patches: Vec<Patch>,
+        /// An optional function used for calculating the sampled color values.
+        function: Option<ShadingFunction>,
+    },
+    /// A dummy shading that should just be drawn transparent.
+    Dummy,
+}
+
+/// The function supplied to a shading.
+#[derive(Debug, Clone)]
+pub enum ShadingFunction {
+    /// A single function for all components.
+    Single(Function),
+    /// Multiple 1-in, 1-out functions, one for each color component.
+    Multiple(Vec<Function>),
+}
+
+impl ShadingFunction {
+    /// The number of output values of the shading function.
+    pub fn num_outputs(&self) -> usize {
+        match self {
+            Self::Single(function) => function.num_outputs(),
+            Self::Multiple(functions) => functions.len(),
+        }
+    }
+
+    /// Evaluate the shading function for a single sample.
+    pub fn eval(&self, input: &[f32], output: &mut [f32]) -> Option<()> {
+        match self {
+            Self::Single(function) => function.eval(input, output),
+            Self::Multiple(functions) => {
+                if functions.len() != output.len() {
+                    return None;
+                }
+
+                for (function, output) in functions.iter().zip(output.iter_mut()) {
+                    function.eval(input, std::slice::from_mut(output))?;
+                }
+
+                Some(())
+            }
+        }
+    }
+
+    pub(crate) fn stitching_bounds(&self) -> Vec<f32> {
+        let mut bounds = vec![];
+
+        match self {
+            Self::Single(function) => bounds.extend(function.stitching_bounds()),
+            Self::Multiple(functions) => {
+                for function in functions {
+                    bounds.extend(function.stitching_bounds());
+                }
+            }
+        }
+
+        bounds.sort_by(f32::total_cmp);
+        bounds.dedup_by(|a, b| (*a - *b).abs() <= f32::EPSILON);
+        bounds
+    }
+}
+
 /// A triangle of a triangle-mesh shading.
 #[derive(Clone, Debug)]
 pub struct Triangle {
@@ -350,6 +350,29 @@ pub struct Patch {
     pub control_points: [[Point; 4]; 4],
     /// The colors at the corners, indexed by `u` and then by `v`.
     pub colors: [[ColorComponents; 2]; 2],
+}
+
+fn read_function(dict: &Dict<'_>, color_space: &ColorSpace) -> Option<ShadingFunction> {
+    if let Some(arr) = dict.get::<Array<'_>>(FUNCTION) {
+        let arr = arr
+            .iter::<Object<'_>>()
+            .map(|o| Function::new(&o))
+            .collect::<Option<Vec<_>>>()?;
+
+        if arr.len() != color_space.num_components() as usize {
+            return None;
+        }
+
+        if arr.iter().any(|f| f.num_outputs() != 1) {
+            return None;
+        }
+
+        Some(ShadingFunction::Multiple(arr))
+    } else if let Some(obj) = dict.get::<Object<'_>>(FUNCTION) {
+        Some(ShadingFunction::Single(Function::new(&obj)?))
+    } else {
+        None
+    }
 }
 
 fn read_free_form_triangles(
@@ -732,29 +755,6 @@ fn copy_patch_control_points(
             control_points[3] = prev_control_points[0];
         }
         _ => {}
-    }
-}
-
-fn read_function(dict: &Dict<'_>, color_space: &ColorSpace) -> Option<ShadingFunction> {
-    if let Some(arr) = dict.get::<Array<'_>>(FUNCTION) {
-        let arr = arr
-            .iter::<Object<'_>>()
-            .map(|o| Function::new(&o))
-            .collect::<Option<Vec<_>>>()?;
-
-        if arr.len() != color_space.num_components() as usize {
-            return None;
-        }
-
-        if arr.iter().any(|f| f.num_outputs() != 1) {
-            return None;
-        }
-
-        Some(ShadingFunction::Multiple(arr))
-    } else if let Some(obj) = dict.get::<Object<'_>>(FUNCTION) {
-        Some(ShadingFunction::Single(Function::new(&obj)?))
-    } else {
-        None
     }
 }
 

@@ -75,6 +75,46 @@ impl Float64Ext for f64 {
     }
 }
 
+/// Extension methods for converting a [`hayro_syntax::transform::Transform`] to a [`kurbo::Affine`].
+pub trait TransformExt {
+    /// Convert to a `kurbo::Affine`.
+    fn to_kurbo(&self) -> kurbo::Affine;
+}
+
+impl TransformExt for hayro_syntax::transform::Transform {
+    fn to_kurbo(&self) -> kurbo::Affine {
+        kurbo::Affine::new(self.as_coeffs())
+    }
+}
+
+/// Extension methods for rectangles.
+pub trait RectExt {
+    /// Convert the rectangle to a `kurbo` rectangle.
+    fn to_kurbo(&self) -> Rect;
+}
+
+impl RectExt for hayro_syntax::object::Rect {
+    fn to_kurbo(&self) -> Rect {
+        Rect::new(self.x0, self.y0, self.x1, self.y1)
+    }
+}
+
+/// The transformed unit x and y vectors, ignoring translation.
+pub fn x_y_advances(transform: &kurbo::Affine) -> (kurbo::Vec2, kurbo::Vec2) {
+    let scale_skew_transform = {
+        let c = transform.as_coeffs();
+        kurbo::Affine::new([c[0], c[1], c[2], c[3], 0.0, 0.0])
+    };
+
+    let x_advance = scale_skew_transform * kurbo::Point::new(1.0, 0.0);
+    let y_advance = scale_skew_transform * kurbo::Point::new(0.0, 1.0);
+
+    (
+        kurbo::Vec2::new(x_advance.x, x_advance.y),
+        kurbo::Vec2::new(y_advance.x, y_advance.y),
+    )
+}
+
 pub(crate) trait PointExt: Sized {
     fn x(&self) -> f32;
     fn y(&self) -> f32;
@@ -140,44 +180,4 @@ impl BezPathExt for BezPath {
             Rect::new(min_x, min_y, max_x, max_y)
         }
     }
-}
-
-/// Extension methods for converting a [`hayro_syntax::transform::Transform`] to a [`kurbo::Affine`].
-pub trait TransformExt {
-    /// Convert to a `kurbo::Affine`.
-    fn to_kurbo(&self) -> kurbo::Affine;
-}
-
-impl TransformExt for hayro_syntax::transform::Transform {
-    fn to_kurbo(&self) -> kurbo::Affine {
-        kurbo::Affine::new(self.as_coeffs())
-    }
-}
-
-/// Extension methods for rectangles.
-pub trait RectExt {
-    /// Convert the rectangle to a `kurbo` rectangle.
-    fn to_kurbo(&self) -> Rect;
-}
-
-impl RectExt for hayro_syntax::object::Rect {
-    fn to_kurbo(&self) -> Rect {
-        Rect::new(self.x0, self.y0, self.x1, self.y1)
-    }
-}
-
-/// The transformed unit x and y vectors, ignoring translation.
-pub fn x_y_advances(transform: &kurbo::Affine) -> (kurbo::Vec2, kurbo::Vec2) {
-    let scale_skew_transform = {
-        let c = transform.as_coeffs();
-        kurbo::Affine::new([c[0], c[1], c[2], c[3], 0.0, 0.0])
-    };
-
-    let x_advance = scale_skew_transform * kurbo::Point::new(1.0, 0.0);
-    let y_advance = scale_skew_transform * kurbo::Point::new(0.0, 1.0);
-
-    (
-        kurbo::Vec2::new(x_advance.x, x_advance.y),
-        kurbo::Vec2::new(y_advance.x, y_advance.y),
-    )
 }

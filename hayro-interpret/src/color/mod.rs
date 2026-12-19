@@ -33,50 +33,339 @@ use smallvec::{SmallVec, smallvec};
 use std::ops::Deref;
 use std::sync::{Arc, OnceLock};
 
-const MAX_COLOR_SPACE_DEPTH: u8 = 32;
+/// A PDF color space.
+#[derive(Debug, Clone)]
+pub struct ColorSpace(Arc<ColorSpaceType>);
 
-/// A storage for the components of colors.
-pub type ColorComponents = SmallVec<[f32; 4]>;
+impl ColorSpace {
+    /// Get the number of components of the color space.
+    pub fn num_components(&self) -> u8 {
+        match self.0.as_ref() {
+            ColorSpaceType::DeviceCmyk(_) => 4,
+            ColorSpaceType::DeviceGray(_) => 1,
+            ColorSpaceType::DeviceRgb(_) => 3,
+            ColorSpaceType::ICCBased(icc) => icc.number_components() as u8,
+            ColorSpaceType::CalGray(_) => 1,
+            ColorSpaceType::CalRgb(_) => 3,
+            ColorSpaceType::Lab(_) => 3,
+            ColorSpaceType::Indexed(_) => 1,
+            ColorSpaceType::Separation(_) => 1,
+            ColorSpaceType::Pattern(pattern) => pattern.num_components(),
+            ColorSpaceType::DeviceN(d) => d.num_components,
+        }
+    }
 
-#[derive(Clone)]
-pub(super) struct U8Lookup<T>(Arc<OnceLock<Option<Box<[T; 256]>>>>);
+    /// Turn the given component values and opacity into an RGBA color.
+    #[inline]
+    pub fn to_rgba(&self, c: &[f32], opacity: f32) -> AlphaColor {
+        let alpha = f32_to_u8(opacity);
 
-impl<T> Default for U8Lookup<T> {
-    fn default() -> Self {
-        Self(Arc::new(OnceLock::new()))
+        match self.0.as_ref() {
+            ColorSpaceType::DeviceGray(_) => {
+                let gray = c.first().copied().map(f32_to_u8).unwrap_or(0);
+                AlphaColor::from_rgba8(gray, gray, gray, alpha)
+            }
+            ColorSpaceType::DeviceRgb(_) => AlphaColor::from_rgba8(
+                c.first().copied().map(f32_to_u8).unwrap_or(0),
+                c.get(1).copied().map(f32_to_u8).unwrap_or(0),
+                c.get(2).copied().map(f32_to_u8).unwrap_or(0),
+                alpha,
+            ),
+            ColorSpaceType::DeviceCmyk(device_cmyk) if c.len() == 4 => {
+                let input = [
+                    f32_to_u8(c[0]),
+                    f32_to_u8(c[1]),
+                    f32_to_u8(c[2]),
+                    f32_to_u8(c[3]),
+                ];
+                let mut output = [0; 3];
+
+                if device_cmyk.convert(&input, &mut output).is_some() {
+                    AlphaColor::from_rgba8(output[0], output[1], output[2], alpha)
+                } else {
+                    AlphaColor::BLACK
+                }
+            }
+            _ => self.to_alpha_color(c, opacity).unwrap_or(AlphaColor::BLACK),
+        }
+    }
+
+    pub(crate) fn new(object: Object<'_>, cache: &Cache) -> Option<Self> {
+        Self::new_nested(object, cache, 0)
+    }
+
+    pub(crate) fn new_from_name(name: &Name<'_>) -> Option<Self> {
+        ColorSpaceType::new_from_name(name).map(|c| Self(Arc::new(c)))
+    }
+
+    pub(crate) fn device_gray() -> Self {
+        Self(Arc::new(ColorSpaceType::DeviceGray(DeviceGray)))
+    }
+
+    pub(crate) fn device_rgb() -> Self {
+        Self(Arc::new(ColorSpaceType::DeviceRgb(DeviceRgb)))
+    }
+
+    pub(crate) fn device_cmyk() -> Self {
+        Self(Arc::new(ColorSpaceType::DeviceCmyk(DeviceCmyk)))
+    }
+
+    pub(crate) fn pattern() -> Self {
+        Self(Arc::new(ColorSpaceType::Pattern(Pattern::new(
+            Self::device_gray(),
+        ))))
+    }
+
+    pub(crate) fn pattern_cs(&self) -> Option<Self> {
+        match self.0.as_ref() {
+            ColorSpaceType::Pattern(pattern) => Some(pattern.color_space()),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn is_pattern(&self) -> bool {
+        matches!(self.0.as_ref(), ColorSpaceType::Pattern(_))
+    }
+
+    pub(crate) fn is_indexed(&self) -> bool {
+        matches!(self.0.as_ref(), ColorSpaceType::Indexed(_))
+    }
+
+    pub(crate) fn is_device_gray_or_rgb(&self) -> bool {
+        matches!(
+            self.0.as_ref(),
+            ColorSpaceType::DeviceGray(_) | ColorSpaceType::DeviceRgb(_)
+        )
+    }
+
+    pub(crate) fn indexed_hival(&self) -> Option<u8> {
+        match self.0.as_ref() {
+            ColorSpaceType::Indexed(indexed) => Some(indexed.hival()),
+            ColorSpaceType::Pattern(pattern) => pattern.color_space().indexed_hival(),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn default_decode_arr(&self, n: f32) -> SmallVec<[(f32, f32); 4]> {
+        match self.0.as_ref() {
+            ColorSpaceType::DeviceCmyk(_) => {
+                smallvec![(0.0, 1.0), (0.0, 1.0), (0.0, 1.0), (0.0, 1.0)]
+            }
+            ColorSpaceType::DeviceGray(_) => smallvec![(0.0, 1.0)],
+            ColorSpaceType::DeviceRgb(_) => smallvec![(0.0, 1.0), (0.0, 1.0), (0.0, 1.0)],
+            ColorSpaceType::ICCBased(i) => smallvec![(0.0, 1.0); i.number_components()],
+            ColorSpaceType::CalGray(_) => smallvec![(0.0, 1.0)],
+            ColorSpaceType::CalRgb(_) => smallvec![(0.0, 1.0), (0.0, 1.0), (0.0, 1.0)],
+            ColorSpaceType::Lab(l) => smallvec![
+                (0.0, 100.0),
+                (l.range[0], l.range[1]),
+                (l.range[2], l.range[3]),
+            ],
+            ColorSpaceType::Indexed(_) => smallvec![(0.0, 2.0_f32.powf(n) - 1.0)],
+            ColorSpaceType::Separation(_) => smallvec![(0.0, 1.0)],
+            ColorSpaceType::DeviceN(d) => smallvec![(0.0, 1.0); d.num_components as usize],
+            ColorSpaceType::Pattern(_) => smallvec![(0.0, 1.0)],
+        }
+    }
+
+    pub(crate) fn inverted_default_decode_arr(&self, n: f32) -> SmallVec<[(f32, f32); 4]> {
+        self.default_decode_arr(n)
+            .iter()
+            .map(|(min, max)| (*max, *min))
+            .collect()
+    }
+
+    pub(crate) fn component_ranges(&self) -> SmallVec<[(f32, f32); 4]> {
+        match self.0.as_ref() {
+            ColorSpaceType::DeviceCmyk(_) => smallvec![(0.0, 1.0); 4],
+            ColorSpaceType::DeviceGray(_) => smallvec![(0.0, 1.0)],
+            ColorSpaceType::DeviceRgb(_) => smallvec![(0.0, 1.0); 3],
+            ColorSpaceType::ICCBased(i) => smallvec![(0.0, 1.0); i.number_components()],
+            ColorSpaceType::CalGray(_) => smallvec![(0.0, 1.0)],
+            ColorSpaceType::CalRgb(_) => smallvec![(0.0, 1.0); 3],
+            ColorSpaceType::Lab(_) => {
+                smallvec![(0.0, 100.0), (-128.0, 127.0), (-128.0, 127.0)]
+            }
+            ColorSpaceType::Indexed(i) => smallvec![(0.0, i.hival() as f32)],
+            ColorSpaceType::Separation(_) => smallvec![(0.0, 1.0)],
+            ColorSpaceType::Pattern(pattern) => pattern.color_space().component_ranges(),
+            ColorSpaceType::DeviceN(d) => smallvec![(0.0, 1.0); d.num_components as usize],
+        }
+    }
+
+    pub(crate) fn convert_values(&self, input: &[f32], output: &mut [u8]) -> Option<()> {
+        let converted = self.encode_values(input);
+        self.convert(&converted, output)
+    }
+
+    pub(crate) fn initial_color(&self) -> ColorComponents {
+        match self.0.as_ref() {
+            ColorSpaceType::DeviceCmyk(_) => smallvec![0.0, 0.0, 0.0, 1.0],
+            ColorSpaceType::DeviceGray(_) => smallvec![0.0],
+            ColorSpaceType::DeviceRgb(_) => smallvec![0.0, 0.0, 0.0],
+            ColorSpaceType::ICCBased(icc) => match icc.number_components() {
+                1 => smallvec![0.0],
+                3 => smallvec![0.0, 0.0, 0.0],
+                4 => smallvec![0.0, 0.0, 0.0, 1.0],
+                _ => unreachable!(),
+            },
+            ColorSpaceType::CalGray(_) => smallvec![0.0],
+            ColorSpaceType::CalRgb(_) => smallvec![0.0, 0.0, 0.0],
+            ColorSpaceType::Lab(_) => smallvec![0.0, 0.0, 0.0],
+            ColorSpaceType::Indexed(_) => smallvec![0.0],
+            ColorSpaceType::Separation(_) => smallvec![1.0],
+            ColorSpaceType::Pattern(pattern) => pattern.initial_color(),
+            ColorSpaceType::DeviceN(d) => smallvec![1.0; d.num_components as usize],
+        }
+    }
+
+    fn new_nested(object: Object<'_>, cache: &Cache, depth: u8) -> Option<Self> {
+        Some(Self(Arc::new(ColorSpaceType::new(object, cache, depth)?)))
+    }
+
+    fn encode_values(&self, input: &[f32]) -> SmallVec<[u8; 4]> {
+        let num_components = self.num_components() as usize;
+
+        let mut input = ColorComponents::from_slice(&input[..input.len().min(num_components)]);
+        if input.len() < num_components {
+            input.extend_from_slice(&self.initial_color()[input.len()..]);
+        }
+
+        if let Some(hival) = self.indexed_hival() {
+            return input
+                .iter()
+                .map(|value| (*value + 0.5).clamp(0.0, hival as f32) as u8)
+                .collect();
+        }
+
+        let ranges = match self.0.as_ref() {
+            ColorSpaceType::ICCBased(icc) if icc.is_lab() => {
+                smallvec![(0.0, 100.0), (-128.0, 127.0), (-128.0, 127.0)]
+            }
+            _ => self.component_ranges(),
+        };
+        encode_components(&input, &ranges)
+    }
+
+    fn to_alpha_color(&self, input: &[f32], mut opacity: f32) -> Option<AlphaColor> {
+        let mut output = [0; 3];
+        self.convert_values(input, &mut output)?;
+
+        if self.is_none() {
+            opacity = 0.0;
+        }
+
+        Some(AlphaColor::from_rgba8(
+            output[0],
+            output[1],
+            output[2],
+            (opacity * 255.0 + 0.5) as u8,
+        ))
     }
 }
 
-impl<T> std::fmt::Debug for U8Lookup<T> {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("U8Lookup")
+impl ToRgb for ColorSpace {
+    fn convert(&self, input: &[u8], output: &mut [u8]) -> Option<()> {
+        match self.0.as_ref() {
+            ColorSpaceType::DeviceCmyk(i) => i.convert(input, output),
+            ColorSpaceType::DeviceGray(i) => i.convert(input, output),
+            ColorSpaceType::DeviceRgb(i) => i.convert(input, output),
+            ColorSpaceType::Pattern(i) => i.convert(input, output),
+            ColorSpaceType::Indexed(i) => i.convert(input, output),
+            ColorSpaceType::ICCBased(i) => i.convert(input, output),
+            ColorSpaceType::CalGray(i) => i.convert(input, output),
+            ColorSpaceType::CalRgb(i) => i.convert(input, output),
+            ColorSpaceType::Lab(i) => i.convert(input, output),
+            ColorSpaceType::Separation(i) => i.convert(input, output),
+            ColorSpaceType::DeviceN(i) => i.convert(input, output),
+        }
+    }
+
+    fn convert_in_place(&self, input: &mut [u8]) -> Option<()> {
+        match self.0.as_ref() {
+            ColorSpaceType::DeviceCmyk(i) => i.convert_in_place(input),
+            ColorSpaceType::DeviceGray(i) => i.convert_in_place(input),
+            ColorSpaceType::DeviceRgb(i) => i.convert_in_place(input),
+            ColorSpaceType::Pattern(i) => i.convert_in_place(input),
+            ColorSpaceType::Indexed(i) => i.convert_in_place(input),
+            ColorSpaceType::ICCBased(i) => i.convert_in_place(input),
+            ColorSpaceType::CalGray(i) => i.convert_in_place(input),
+            ColorSpaceType::CalRgb(i) => i.convert_in_place(input),
+            ColorSpaceType::Lab(i) => i.convert_in_place(input),
+            ColorSpaceType::Separation(i) => i.convert_in_place(input),
+            ColorSpaceType::DeviceN(i) => i.convert_in_place(input),
+        }
+    }
+
+    fn is_none(&self) -> bool {
+        match self.0.as_ref() {
+            ColorSpaceType::Separation(s) => s.is_none(),
+            ColorSpaceType::DeviceN(d) => d.is_none(),
+            _ => false,
+        }
     }
 }
 
-impl<T> U8Lookup<T> {
-    pub(super) fn get_or_init_with(
-        &self,
-        init: impl FnOnce(&[u8; 256]) -> Option<Box<[T; 256]>>,
-    ) -> Option<&[T; 256]> {
-        self.0
-            .get_or_init(|| {
-                let input: [u8; 256] = core::array::from_fn(|index| index as u8);
-                init(&input)
-            })
-            .as_deref()
+impl ToLuma for ColorSpace {
+    fn to_luma(&self, input: &mut [u8]) -> Option<()> {
+        match self.0.as_ref() {
+            ColorSpaceType::DeviceGray(i) => i.to_luma(input),
+            ColorSpaceType::Pattern(i) => i.to_luma(input),
+            ColorSpaceType::Indexed(i) => i.to_luma(input),
+            ColorSpaceType::ICCBased(i) => i.to_luma(input),
+            ColorSpaceType::CalGray(i) => i.to_luma(input),
+            ColorSpaceType::DeviceCmyk(_)
+            | ColorSpaceType::DeviceRgb(_)
+            | ColorSpaceType::CalRgb(_)
+            | ColorSpaceType::Lab(_)
+            | ColorSpaceType::Separation(_)
+            | ColorSpaceType::DeviceN(_) => None,
+        }
     }
 }
 
-impl U8Lookup<[u8; 3]> {
-    pub(super) fn get_or_init(
-        &self,
-        convert: impl FnOnce(&[u8], &mut [u8]) -> Option<()>,
-    ) -> Option<&[[u8; 3]; 256]> {
-        self.get_or_init_with(|input| {
-            let mut output = Box::new([[0; 3]; 256]);
-            convert(input, output.as_flattened_mut())?;
-            Some(output)
-        })
+#[derive(Debug, Clone)]
+/// A color.
+pub struct Color {
+    color_space: ColorSpace,
+    components: ColorComponents,
+    opacity: f32,
+}
+
+impl Color {
+    /// Return the color space of the color (`DeviceRGB` once a transfer function was applied).
+    pub fn color_space(&self) -> &ColorSpace {
+        &self.color_space
+    }
+
+    /// Return the components of the color as given in the PDF.
+    pub fn components(&self) -> &[f32] {
+        &self.components
+    }
+
+    /// Return the color as an RGBA color.
+    #[inline]
+    pub fn to_rgba(&self) -> AlphaColor {
+        self.color_space.to_rgba(&self.components, self.opacity)
+    }
+
+    /// Create a color from RGBA.
+    #[inline]
+    pub fn from_rgba(rgba: AlphaColor) -> Self {
+        let c = rgba.components();
+        Self {
+            color_space: ColorSpace::device_rgb(),
+            components: smallvec![c[0], c[1], c[2]],
+            opacity: c[3],
+        }
+    }
+
+    pub(crate) fn new(color_space: ColorSpace, components: ColorComponents, opacity: f32) -> Self {
+        Self {
+            color_space,
+            components,
+            opacity,
+        }
     }
 }
 
@@ -139,12 +428,38 @@ impl AlphaColor {
     }
 }
 
-const fn u8_to_f32(x: u8) -> f32 {
-    x as f32 / 255.0
+/// A storage for the components of colors.
+pub type ColorComponents = SmallVec<[f32; 4]>;
+
+pub(crate) trait ToRgb {
+    fn convert(&self, input: &[u8], output: &mut [u8]) -> Option<()>;
+    fn convert_in_place(&self, _input: &mut [u8]) -> Option<()> {
+        None
+    }
+    fn is_none(&self) -> bool {
+        false
+    }
 }
 
+pub(crate) trait ToLuma {
+    fn to_luma(&self, input: &mut [u8]) -> Option<()>;
+}
+
+pub(crate) fn lerp_color(c0: [f32; 4], c1: [f32; 4], t: f32) -> [f32; 4] {
+    [0, 1, 2, 3].map(|i| c0[i] + (c1[i] - c0[i]) * t)
+}
+
+pub(crate) fn color_error(c0: [f32; 4], c1: [f32; 4]) -> f32 {
+    c0.iter()
+        .zip(c1)
+        .map(|(a, b)| (a - b).abs())
+        .fold(0.0, f32::max)
+}
+
+const MAX_COLOR_SPACE_DEPTH: u8 = 32;
+
 #[derive(Debug, Clone)]
-pub(crate) enum ColorSpaceType {
+enum ColorSpaceType {
     DeviceCmyk(DeviceCmyk),
     DeviceGray(DeviceGray),
     DeviceRgb(DeviceRgb),
@@ -266,370 +581,46 @@ impl ColorSpaceType {
     }
 }
 
-/// A PDF color space.
-#[derive(Debug, Clone)]
-pub struct ColorSpace(Arc<ColorSpaceType>);
+#[derive(Clone)]
+struct U8Lookup<T>(Arc<OnceLock<Option<Box<[T; 256]>>>>);
 
-impl ColorSpace {
-    pub(crate) fn new(object: Object<'_>, cache: &Cache) -> Option<Self> {
-        Self::new_nested(object, cache, 0)
-    }
-
-    pub(super) fn new_nested(object: Object<'_>, cache: &Cache, depth: u8) -> Option<Self> {
-        Some(Self(Arc::new(ColorSpaceType::new(object, cache, depth)?)))
-    }
-
-    pub(crate) fn new_from_name(name: &Name<'_>) -> Option<Self> {
-        ColorSpaceType::new_from_name(name).map(|c| Self(Arc::new(c)))
-    }
-
-    pub(crate) fn device_gray() -> Self {
-        Self(Arc::new(ColorSpaceType::DeviceGray(DeviceGray)))
-    }
-
-    pub(crate) fn device_rgb() -> Self {
-        Self(Arc::new(ColorSpaceType::DeviceRgb(DeviceRgb)))
-    }
-
-    pub(crate) fn device_cmyk() -> Self {
-        Self(Arc::new(ColorSpaceType::DeviceCmyk(DeviceCmyk)))
-    }
-
-    pub(crate) fn pattern() -> Self {
-        Self(Arc::new(ColorSpaceType::Pattern(Pattern::new(
-            Self::device_gray(),
-        ))))
-    }
-
-    pub(crate) fn pattern_cs(&self) -> Option<Self> {
-        match self.0.as_ref() {
-            ColorSpaceType::Pattern(pattern) => Some(pattern.color_space()),
-            _ => None,
-        }
-    }
-
-    pub(crate) fn is_pattern(&self) -> bool {
-        matches!(self.0.as_ref(), ColorSpaceType::Pattern(_))
-    }
-
-    pub(crate) fn is_indexed(&self) -> bool {
-        matches!(self.0.as_ref(), ColorSpaceType::Indexed(_))
-    }
-
-    pub(crate) fn is_device_gray_or_rgb(&self) -> bool {
-        matches!(
-            self.0.as_ref(),
-            ColorSpaceType::DeviceGray(_) | ColorSpaceType::DeviceRgb(_)
-        )
-    }
-
-    pub(crate) fn indexed_hival(&self) -> Option<u8> {
-        match self.0.as_ref() {
-            ColorSpaceType::Indexed(indexed) => Some(indexed.hival()),
-            ColorSpaceType::Pattern(pattern) => pattern.color_space().indexed_hival(),
-            _ => None,
-        }
-    }
-
-    pub(crate) fn default_decode_arr(&self, n: f32) -> SmallVec<[(f32, f32); 4]> {
-        match self.0.as_ref() {
-            ColorSpaceType::DeviceCmyk(_) => {
-                smallvec![(0.0, 1.0), (0.0, 1.0), (0.0, 1.0), (0.0, 1.0)]
-            }
-            ColorSpaceType::DeviceGray(_) => smallvec![(0.0, 1.0)],
-            ColorSpaceType::DeviceRgb(_) => smallvec![(0.0, 1.0), (0.0, 1.0), (0.0, 1.0)],
-            ColorSpaceType::ICCBased(i) => smallvec![(0.0, 1.0); i.number_components()],
-            ColorSpaceType::CalGray(_) => smallvec![(0.0, 1.0)],
-            ColorSpaceType::CalRgb(_) => smallvec![(0.0, 1.0), (0.0, 1.0), (0.0, 1.0)],
-            ColorSpaceType::Lab(l) => smallvec![
-                (0.0, 100.0),
-                (l.range[0], l.range[1]),
-                (l.range[2], l.range[3]),
-            ],
-            ColorSpaceType::Indexed(_) => smallvec![(0.0, 2.0_f32.powf(n) - 1.0)],
-            ColorSpaceType::Separation(_) => smallvec![(0.0, 1.0)],
-            ColorSpaceType::DeviceN(d) => smallvec![(0.0, 1.0); d.num_components as usize],
-            ColorSpaceType::Pattern(_) => smallvec![(0.0, 1.0)],
-        }
-    }
-
-    pub(crate) fn inverted_default_decode_arr(&self, n: f32) -> SmallVec<[(f32, f32); 4]> {
-        self.default_decode_arr(n)
-            .iter()
-            .map(|(min, max)| (*max, *min))
-            .collect()
-    }
-
-    pub(crate) fn component_ranges(&self) -> SmallVec<[(f32, f32); 4]> {
-        match self.0.as_ref() {
-            ColorSpaceType::DeviceCmyk(_) => smallvec![(0.0, 1.0); 4],
-            ColorSpaceType::DeviceGray(_) => smallvec![(0.0, 1.0)],
-            ColorSpaceType::DeviceRgb(_) => smallvec![(0.0, 1.0); 3],
-            ColorSpaceType::ICCBased(i) => smallvec![(0.0, 1.0); i.number_components()],
-            ColorSpaceType::CalGray(_) => smallvec![(0.0, 1.0)],
-            ColorSpaceType::CalRgb(_) => smallvec![(0.0, 1.0); 3],
-            ColorSpaceType::Lab(_) => {
-                smallvec![(0.0, 100.0), (-128.0, 127.0), (-128.0, 127.0)]
-            }
-            ColorSpaceType::Indexed(i) => smallvec![(0.0, i.hival() as f32)],
-            ColorSpaceType::Separation(_) => smallvec![(0.0, 1.0)],
-            ColorSpaceType::Pattern(pattern) => pattern.color_space().component_ranges(),
-            ColorSpaceType::DeviceN(d) => smallvec![(0.0, 1.0); d.num_components as usize],
-        }
-    }
-
-    pub(crate) fn convert_values(&self, input: &[f32], output: &mut [u8]) -> Option<()> {
-        let converted = self.encode_values(input);
-        self.convert(&converted, output)
-    }
-
-    pub(crate) fn encode_values(&self, input: &[f32]) -> SmallVec<[u8; 4]> {
-        let num_components = self.num_components() as usize;
-
-        let mut input = ColorComponents::from_slice(&input[..input.len().min(num_components)]);
-        if input.len() < num_components {
-            input.extend_from_slice(&self.initial_color()[input.len()..]);
-        }
-
-        if let Some(hival) = self.indexed_hival() {
-            return input
-                .iter()
-                .map(|value| (*value + 0.5).clamp(0.0, hival as f32) as u8)
-                .collect();
-        }
-
-        let ranges = match self.0.as_ref() {
-            ColorSpaceType::ICCBased(icc) if icc.is_lab() => {
-                smallvec![(0.0, 100.0), (-128.0, 127.0), (-128.0, 127.0)]
-            }
-            _ => self.component_ranges(),
-        };
-        encode_components(&input, &ranges)
-    }
-
-    pub(crate) fn initial_color(&self) -> ColorComponents {
-        match self.0.as_ref() {
-            ColorSpaceType::DeviceCmyk(_) => smallvec![0.0, 0.0, 0.0, 1.0],
-            ColorSpaceType::DeviceGray(_) => smallvec![0.0],
-            ColorSpaceType::DeviceRgb(_) => smallvec![0.0, 0.0, 0.0],
-            ColorSpaceType::ICCBased(icc) => match icc.number_components() {
-                1 => smallvec![0.0],
-                3 => smallvec![0.0, 0.0, 0.0],
-                4 => smallvec![0.0, 0.0, 0.0, 1.0],
-                _ => unreachable!(),
-            },
-            ColorSpaceType::CalGray(_) => smallvec![0.0],
-            ColorSpaceType::CalRgb(_) => smallvec![0.0, 0.0, 0.0],
-            ColorSpaceType::Lab(_) => smallvec![0.0, 0.0, 0.0],
-            ColorSpaceType::Indexed(_) => smallvec![0.0],
-            ColorSpaceType::Separation(_) => smallvec![1.0],
-            ColorSpaceType::Pattern(pattern) => pattern.initial_color(),
-            ColorSpaceType::DeviceN(d) => smallvec![1.0; d.num_components as usize],
-        }
-    }
-
-    /// Get the number of components of the color space.
-    pub fn num_components(&self) -> u8 {
-        match self.0.as_ref() {
-            ColorSpaceType::DeviceCmyk(_) => 4,
-            ColorSpaceType::DeviceGray(_) => 1,
-            ColorSpaceType::DeviceRgb(_) => 3,
-            ColorSpaceType::ICCBased(icc) => icc.number_components() as u8,
-            ColorSpaceType::CalGray(_) => 1,
-            ColorSpaceType::CalRgb(_) => 3,
-            ColorSpaceType::Lab(_) => 3,
-            ColorSpaceType::Indexed(_) => 1,
-            ColorSpaceType::Separation(_) => 1,
-            ColorSpaceType::Pattern(pattern) => pattern.num_components(),
-            ColorSpaceType::DeviceN(d) => d.num_components,
-        }
-    }
-
-    /// Turn the given component values and opacity into an RGBA color.
-    #[inline]
-    pub fn to_rgba(&self, c: &[f32], opacity: f32) -> AlphaColor {
-        let alpha = f32_to_u8(opacity);
-
-        match self.0.as_ref() {
-            ColorSpaceType::DeviceGray(_) => {
-                let gray = c.first().copied().map(f32_to_u8).unwrap_or(0);
-                AlphaColor::from_rgba8(gray, gray, gray, alpha)
-            }
-            ColorSpaceType::DeviceRgb(_) => AlphaColor::from_rgba8(
-                c.first().copied().map(f32_to_u8).unwrap_or(0),
-                c.get(1).copied().map(f32_to_u8).unwrap_or(0),
-                c.get(2).copied().map(f32_to_u8).unwrap_or(0),
-                alpha,
-            ),
-            ColorSpaceType::DeviceCmyk(device_cmyk) if c.len() == 4 => {
-                let input = [
-                    f32_to_u8(c[0]),
-                    f32_to_u8(c[1]),
-                    f32_to_u8(c[2]),
-                    f32_to_u8(c[3]),
-                ];
-                let mut output = [0; 3];
-
-                if device_cmyk.convert(&input, &mut output).is_some() {
-                    AlphaColor::from_rgba8(output[0], output[1], output[2], alpha)
-                } else {
-                    AlphaColor::BLACK
-                }
-            }
-            _ => self.to_alpha_color(c, opacity).unwrap_or(AlphaColor::BLACK),
-        }
-    }
-
-    fn to_alpha_color(&self, input: &[f32], mut opacity: f32) -> Option<AlphaColor> {
-        let mut output = [0; 3];
-        self.convert_values(input, &mut output)?;
-
-        if self.is_none() {
-            opacity = 0.0;
-        }
-
-        Some(AlphaColor::from_rgba8(
-            output[0],
-            output[1],
-            output[2],
-            (opacity * 255.0 + 0.5) as u8,
-        ))
+impl<T> U8Lookup<T> {
+    fn get_or_init_with(
+        &self,
+        init: impl FnOnce(&[u8; 256]) -> Option<Box<[T; 256]>>,
+    ) -> Option<&[T; 256]> {
+        self.0
+            .get_or_init(|| {
+                let input: [u8; 256] = core::array::from_fn(|index| index as u8);
+                init(&input)
+            })
+            .as_deref()
     }
 }
 
-impl ToRgb for ColorSpace {
-    fn convert(&self, input: &[u8], output: &mut [u8]) -> Option<()> {
-        match self.0.as_ref() {
-            ColorSpaceType::DeviceCmyk(i) => i.convert(input, output),
-            ColorSpaceType::DeviceGray(i) => i.convert(input, output),
-            ColorSpaceType::DeviceRgb(i) => i.convert(input, output),
-            ColorSpaceType::Pattern(i) => i.convert(input, output),
-            ColorSpaceType::Indexed(i) => i.convert(input, output),
-            ColorSpaceType::ICCBased(i) => i.convert(input, output),
-            ColorSpaceType::CalGray(i) => i.convert(input, output),
-            ColorSpaceType::CalRgb(i) => i.convert(input, output),
-            ColorSpaceType::Lab(i) => i.convert(input, output),
-            ColorSpaceType::Separation(i) => i.convert(input, output),
-            ColorSpaceType::DeviceN(i) => i.convert(input, output),
-        }
-    }
-
-    fn convert_in_place(&self, input: &mut [u8]) -> Option<()> {
-        match self.0.as_ref() {
-            ColorSpaceType::DeviceCmyk(i) => i.convert_in_place(input),
-            ColorSpaceType::DeviceGray(i) => i.convert_in_place(input),
-            ColorSpaceType::DeviceRgb(i) => i.convert_in_place(input),
-            ColorSpaceType::Pattern(i) => i.convert_in_place(input),
-            ColorSpaceType::Indexed(i) => i.convert_in_place(input),
-            ColorSpaceType::ICCBased(i) => i.convert_in_place(input),
-            ColorSpaceType::CalGray(i) => i.convert_in_place(input),
-            ColorSpaceType::CalRgb(i) => i.convert_in_place(input),
-            ColorSpaceType::Lab(i) => i.convert_in_place(input),
-            ColorSpaceType::Separation(i) => i.convert_in_place(input),
-            ColorSpaceType::DeviceN(i) => i.convert_in_place(input),
-        }
-    }
-
-    fn is_none(&self) -> bool {
-        match self.0.as_ref() {
-            ColorSpaceType::Separation(s) => s.is_none(),
-            ColorSpaceType::DeviceN(d) => d.is_none(),
-            _ => false,
-        }
+impl U8Lookup<[u8; 3]> {
+    fn get_or_init(
+        &self,
+        convert: impl FnOnce(&[u8], &mut [u8]) -> Option<()>,
+    ) -> Option<&[[u8; 3]; 256]> {
+        self.get_or_init_with(|input| {
+            let mut output = Box::new([[0; 3]; 256]);
+            convert(input, output.as_flattened_mut())?;
+            Some(output)
+        })
     }
 }
 
-impl ToLuma for ColorSpace {
-    fn to_luma(&self, input: &mut [u8]) -> Option<()> {
-        match self.0.as_ref() {
-            ColorSpaceType::DeviceGray(i) => i.to_luma(input),
-            ColorSpaceType::Pattern(i) => i.to_luma(input),
-            ColorSpaceType::Indexed(i) => i.to_luma(input),
-            ColorSpaceType::ICCBased(i) => i.to_luma(input),
-            ColorSpaceType::CalGray(i) => i.to_luma(input),
-            ColorSpaceType::DeviceCmyk(_)
-            | ColorSpaceType::DeviceRgb(_)
-            | ColorSpaceType::CalRgb(_)
-            | ColorSpaceType::Lab(_)
-            | ColorSpaceType::Separation(_)
-            | ColorSpaceType::DeviceN(_) => None,
-        }
+impl<T> Default for U8Lookup<T> {
+    fn default() -> Self {
+        Self(Arc::new(OnceLock::new()))
     }
 }
 
-#[inline(always)]
-fn f32_to_u8(val: f32) -> u8 {
-    (val * 255.0 + 0.5) as u8
-}
-
-pub(crate) fn lerp_color(c0: [f32; 4], c1: [f32; 4], t: f32) -> [f32; 4] {
-    [0, 1, 2, 3].map(|i| c0[i] + (c1[i] - c0[i]) * t)
-}
-
-pub(crate) fn color_error(c0: [f32; 4], c1: [f32; 4]) -> f32 {
-    c0.iter()
-        .zip(c1)
-        .map(|(a, b)| (a - b).abs())
-        .fold(0.0, f32::max)
-}
-
-#[derive(Debug, Clone)]
-/// A color.
-pub struct Color {
-    color_space: ColorSpace,
-    components: ColorComponents,
-    opacity: f32,
-}
-
-impl Color {
-    pub(crate) fn new(color_space: ColorSpace, components: ColorComponents, opacity: f32) -> Self {
-        Self {
-            color_space,
-            components,
-            opacity,
-        }
+impl<T> std::fmt::Debug for U8Lookup<T> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("U8Lookup")
     }
-
-    /// Return the color space of the color (`DeviceRGB` once a transfer function was applied).
-    pub fn color_space(&self) -> &ColorSpace {
-        &self.color_space
-    }
-
-    /// Return the components of the color as given in the PDF.
-    pub fn components(&self) -> &[f32] {
-        &self.components
-    }
-
-    /// Return the color as an RGBA color.
-    #[inline]
-    pub fn to_rgba(&self) -> AlphaColor {
-        self.color_space.to_rgba(&self.components, self.opacity)
-    }
-
-    /// Create a color from RGBA.
-    #[inline]
-    pub fn from_rgba(rgba: AlphaColor) -> Self {
-        let c = rgba.components();
-        Self {
-            color_space: ColorSpace::device_rgb(),
-            components: smallvec![c[0], c[1], c[2]],
-            opacity: c[3],
-        }
-    }
-}
-
-pub(crate) trait ToRgb {
-    fn convert(&self, input: &[u8], output: &mut [u8]) -> Option<()>;
-    fn convert_in_place(&self, _input: &mut [u8]) -> Option<()> {
-        None
-    }
-    fn is_none(&self) -> bool {
-        false
-    }
-}
-
-pub(crate) trait ToLuma {
-    fn to_luma(&self, input: &mut [u8]) -> Option<()>;
 }
 
 #[inline]
@@ -642,6 +633,15 @@ fn encode_components(input: &[f32], ranges: &[(f32, f32)]) -> SmallVec<[u8; 4]> 
             (((*value - min) / (max - min)) * 255.0 + 0.5) as u8
         })
         .collect()
+}
+
+#[inline(always)]
+fn f32_to_u8(val: f32) -> u8 {
+    (val * 255.0 + 0.5) as u8
+}
+
+const fn u8_to_f32(x: u8) -> f32 {
+    x as f32 / 255.0
 }
 
 #[cfg(test)]

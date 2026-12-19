@@ -4,18 +4,6 @@ use crate::function::interpolate;
 use crate::x_object::image::{ImageKind, ImageXObject};
 use std::sync::LazyLock;
 
-static BILEVEL_MASK_LUT: LazyLock<Box<[u64; 256]>> = LazyLock::new(|| {
-    let mut lut = Box::new([0; 256]);
-    for (byte, expanded) in lut.iter_mut().enumerate() {
-        let mut pixels = [0; 8];
-        for (bit, pixel) in pixels.iter_mut().enumerate() {
-            *pixel = if byte & (0x80 >> bit) != 0 { 255 } else { 0 };
-        }
-        *expanded = u64::from_ne_bytes(pixels);
-    }
-    lut
-});
-
 pub(crate) struct DecodedMask {
     pub(crate) luma: LumaData,
 }
@@ -42,6 +30,18 @@ pub(crate) fn decode_mask(
         },
     })
 }
+
+static BILEVEL_MASK_LUT: LazyLock<Box<[u64; 256]>> = LazyLock::new(|| {
+    let mut lut = Box::new([0; 256]);
+    for (byte, expanded) in lut.iter_mut().enumerate() {
+        let mut pixels = [0; 8];
+        for (bit, pixel) in pixels.iter_mut().enumerate() {
+            *pixel = if byte & (0x80 >> bit) != 0 { 255 } else { 0 };
+        }
+        *expanded = u64::from_ne_bytes(pixels);
+    }
+    lut
+});
 
 fn decode_mask_data(mut ctx: DecodeContext<'_>, invert: bool) -> Option<(Vec<u8>, u32)> {
     let default_decode = ctx
