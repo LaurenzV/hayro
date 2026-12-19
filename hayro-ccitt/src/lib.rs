@@ -49,7 +49,7 @@ pub use error::{DecodeError, Result};
 
 /// Decode `data` into `decoder`, returning the number of bytes read.
 pub fn decode(data: &[u8], decoder: &mut impl Decoder, settings: &DecodeSettings) -> Result<usize> {
-    if settings.columns == 0 {
+    if settings.columns == 0 || settings.rows == Some(0) {
         return Ok(0);
     }
 
@@ -78,8 +78,8 @@ pub trait Decoder {
 pub struct DecodeSettings {
     /// The width of the image.
     pub columns: u32,
-    /// The height of the image, or 0 to decode until an end-of-block marker or the end of data.
-    pub rows: u32,
+    /// The height of the image, or `None` to decode until an end-of-block marker or the end of data.
+    pub rows: Option<u32>,
     /// Whether the stream may contain an end-of-block marker.
     pub end_of_block: bool,
     /// Whether the stream contains end-of-line markers.

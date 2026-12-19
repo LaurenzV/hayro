@@ -79,7 +79,7 @@ fn check_consumed(
 
     let mut settings = DecodeSettings {
         columns: reference[0].len() as u32,
-        rows: reference.len() as u32,
+        rows: Some(reference.len() as u32),
         end_of_block: false,
         end_of_line: false,
         rows_are_byte_aligned: false,
@@ -93,11 +93,9 @@ fn check_consumed(
     let read = decode(&data, &mut collector, &settings)
         .unwrap_or_else(|e| panic!("{stream}: decoding failed: {e}"));
 
-    let expected_rows = if settings.rows == 0 {
-        reference.len()
-    } else {
-        reference.len().min(settings.rows as usize)
-    };
+    let expected_rows = settings
+        .rows
+        .map_or(reference.len(), |rows| reference.len().min(rows as usize));
     assert_eq!(
         collector.rows.len(),
         expected_rows,
@@ -135,7 +133,7 @@ fn check_malformed(
 
     let mut settings = DecodeSettings {
         columns,
-        rows,
+        rows: Some(rows),
         end_of_block: true,
         end_of_line: false,
         rows_are_byte_aligned: false,

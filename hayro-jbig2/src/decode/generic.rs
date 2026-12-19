@@ -305,7 +305,7 @@ pub(crate) fn decode_bitmap_mmr(
 
     let settings = hayro_ccitt::DecodeSettings {
         columns: width,
-        rows: height,
+        rows: Some(height),
         // EOFB is optional when the data length is known.
         end_of_block: true,
         end_of_line: false,
