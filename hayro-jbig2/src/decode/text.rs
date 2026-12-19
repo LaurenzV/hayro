@@ -238,48 +238,37 @@ pub(crate) fn decode_with(
             let symbol_width = symbol_bitmap_ref.width as i32;
             let symbol_height = symbol_bitmap_ref.height as i32;
 
-            if !params.transposed
-                && (params.reference_corner == ReferenceCorner::TopRight
-                    || params.reference_corner == ReferenceCorner::BottomRight)
-            {
+            let corner = params.reference_corner;
+            let (extent, at_far_end) = if params.transposed {
+                (symbol_height, corner.is_bottom())
+            } else {
+                (symbol_width, corner.is_right())
+            };
+
+            if at_far_end {
                 current_s = current_s
-                    .checked_add(symbol_width - 1)
-                    .ok_or(OverflowError::PlacementCoordinate)?;
-            } else if params.transposed
-                && (params.reference_corner == ReferenceCorner::BottomLeft
-                    || params.reference_corner == ReferenceCorner::BottomRight)
-            {
-                current_s = current_s
-                    .checked_add(symbol_height - 1)
+                    .checked_add(extent - 1)
                     .ok_or(OverflowError::PlacementCoordinate)?;
             }
-
-            let symbol_s = current_s;
 
             let start = |end: i32, size: i32| {
                 end.checked_sub(size - 1)
                     .ok_or(OverflowError::PlacementCoordinate)
             };
-            let (x, y) = if !params.transposed {
-                match params.reference_corner {
-                    ReferenceCorner::TopLeft => (symbol_s, symbol_t),
-                    ReferenceCorner::TopRight => (start(symbol_s, symbol_width)?, symbol_t),
-                    ReferenceCorner::BottomLeft => (symbol_s, start(symbol_t, symbol_height)?),
-                    ReferenceCorner::BottomRight => (
-                        start(symbol_s, symbol_width)?,
-                        start(symbol_t, symbol_height)?,
-                    ),
-                }
+            let (x, y) = if params.transposed {
+                (symbol_t, current_s)
             } else {
-                match params.reference_corner {
-                    ReferenceCorner::TopLeft => (symbol_t, symbol_s),
-                    ReferenceCorner::TopRight => (start(symbol_t, symbol_width)?, symbol_s),
-                    ReferenceCorner::BottomLeft => (symbol_t, start(symbol_s, symbol_height)?),
-                    ReferenceCorner::BottomRight => (
-                        start(symbol_t, symbol_width)?,
-                        start(symbol_s, symbol_height)?,
-                    ),
-                }
+                (current_s, symbol_t)
+            };
+            let x = if corner.is_right() {
+                start(x, symbol_width)?
+            } else {
+                x
+            };
+            let y = if corner.is_bottom() {
+                start(y, symbol_height)?
+            } else {
+                y
             };
 
             region.combine(symbol_bitmap_ref, x, y, params.combination_operator, cancel)?;
@@ -292,19 +281,9 @@ pub(crate) fn decode_with(
                 budget.release(bitmap.memory_size());
             }
 
-            if !params.transposed
-                && (params.reference_corner == ReferenceCorner::TopLeft
-                    || params.reference_corner == ReferenceCorner::BottomLeft)
-            {
+            if !at_far_end {
                 current_s = current_s
-                    .checked_add(symbol_width - 1)
-                    .ok_or(OverflowError::PlacementCoordinate)?;
-            } else if params.transposed
-                && (params.reference_corner == ReferenceCorner::TopLeft
-                    || params.reference_corner == ReferenceCorner::TopRight)
-            {
-                current_s = current_s
-                    .checked_add(symbol_height - 1)
+                    .checked_add(extent - 1)
                     .ok_or(OverflowError::PlacementCoordinate)?;
             }
 
@@ -606,6 +585,14 @@ pub(crate) enum ReferenceCorner {
 }
 
 impl ReferenceCorner {
+    fn is_right(self) -> bool {
+        matches!(self, Self::TopRight | Self::BottomRight)
+    }
+
+    fn is_bottom(self) -> bool {
+        matches!(self, Self::BottomLeft | Self::BottomRight)
+    }
+
     fn from_byte(value: u8) -> Self {
         match value {
             0 => Self::BottomLeft,
