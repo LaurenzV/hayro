@@ -27,18 +27,6 @@ impl<'a> SvgRenderer<'a> {
                     Some(s),
                 );
             }
-            DrawMode::FillAndStroke(f, s) => {
-                if *f == FillRule::EvenOdd {
-                    self.xml.write_attribute("fill-rule", "evenodd");
-                }
-                self.write_stroke_properties(s);
-                self.write_fill_and_stroke_paint(
-                    &props.paint,
-                    || path.bounding_box(),
-                    props.transform,
-                    s,
-                );
-            }
             DrawMode::Invisible => {
                 self.xml.end_element();
                 return;
@@ -63,10 +51,6 @@ impl<'a> SvgRenderer<'a> {
             DrawMode::Stroke(s) => {
                 self.write_stroke_properties(s);
                 self.write_paint(&props.paint, || *rect, props.transform, Some(s));
-            }
-            DrawMode::FillAndStroke(_, s) => {
-                self.write_stroke_properties(s);
-                self.write_fill_and_stroke_paint(&props.paint, || *rect, props.transform, s);
             }
             DrawMode::Invisible => {
                 self.xml.end_element();

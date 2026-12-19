@@ -270,8 +270,6 @@ pub enum DrawMode {
     Fill(FillRule),
     /// Draw using a stroke.
     Stroke(StrokeProps),
-    /// Draw using both fill and stroke.
-    FillAndStroke(FillRule, StrokeProps),
     /// Invisible text (for text extraction but not visual rendering).
     Invisible,
 }

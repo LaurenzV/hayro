@@ -71,7 +71,7 @@ impl<'a> SvgRenderer<'a> {
                         (glyph_id, outline.clone(), transform, transform)
                     }
                     // TODO: Figure out how to better merge transform and glyph transform for stroked glyphs.
-                    DrawMode::Stroke(_) | DrawMode::FillAndStroke(_, _) => (
+                    DrawMode::Stroke(_) => (
                         hash128(&(glyph_id, glyph_transform.cache_key())),
                         glyph_transform * outline.clone(),
                         props.transform,
@@ -107,15 +107,6 @@ impl<'a> SvgRenderer<'a> {
                             || outline.bounding_box(),
                             paint_transform,
                             Some(s),
-                        );
-                    }
-                    DrawMode::FillAndStroke(_, s) => {
-                        self.write_stroke_properties(s);
-                        self.write_fill_and_stroke_paint(
-                            &props.paint,
-                            || outline.bounding_box(),
-                            paint_transform,
-                            s,
                         );
                     }
                     DrawMode::Invisible => {

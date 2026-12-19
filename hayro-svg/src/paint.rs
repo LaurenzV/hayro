@@ -33,29 +33,6 @@ impl<'a> SvgRenderer<'a> {
         }
     }
 
-    pub(crate) fn write_fill_and_stroke_paint(
-        &mut self,
-        paint: &Paint<'a>,
-        path_bbox: impl Fn() -> Rect,
-        path_transform: Affine,
-        stroke_props: &StrokeProps,
-    ) {
-        let (fill_str, fill_alpha) = self.svg_paint(paint, &path_bbox, path_transform, None);
-        let (stroke_str, stroke_alpha) =
-            self.svg_paint(paint, &path_bbox, path_transform, Some(stroke_props));
-
-        self.xml.write_attribute("fill", &fill_str);
-        self.xml.write_attribute("stroke", &stroke_str);
-
-        if fill_alpha != 1.0 {
-            self.xml.write_attribute("fill-opacity", &fill_alpha);
-        }
-
-        if stroke_alpha != 1.0 {
-            self.xml.write_attribute("stroke-opacity", &stroke_alpha);
-        }
-    }
-
     pub(crate) fn write_shading_pattern_defs(&mut self) {
         if self.shading_patterns.is_empty() {
             return;
