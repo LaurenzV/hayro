@@ -58,10 +58,10 @@ pub(crate) fn skip_whitespace_and_comments(r: &mut Reader<'_>) {
 fn executable_or_number<'a>(r: &mut Reader<'a>) -> Result<Token<'a>> {
     let token = name::parse_executable(r).ok_or(Error::SyntaxError)?;
 
-    match number::parse(token) {
-        Err(Error::SyntaxError) => Ok(Token::Name(Name::new(token, false))),
-        n => n.map(Token::Number),
-    }
+    Ok(match number::parse(token)? {
+        Some(number) => Token::Number(number),
+        None => Token::Name(Name::new(token, false)),
+    })
 }
 
 fn delimiter<'a>(r: &mut Reader<'a>, len: usize) -> Option<Token<'a>> {
