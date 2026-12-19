@@ -22,7 +22,7 @@ pub(crate) fn decode(
         .checked_mul(pattern_width)
         .ok_or(OverflowError::BitmapDimension)?;
 
-    let mut collective_bitmap = Bitmap::new(collective_width, pattern_height, &mut scratch.budget)?;
+    let mut collective_bitmap = Bitmap::new(collective_width, pattern_height, scratch.budget)?;
 
     if header.mmr {
         let _ = generic::decode_bitmap_mmr(
@@ -63,7 +63,7 @@ pub(crate) fn decode(
         generic::decode_bitmap_arithmetic_coding(
             &mut collective_bitmap,
             &mut decoder,
-            &mut scratch.contexts,
+            scratch.contexts,
             header.template,
             false,
             &at_pixels,
@@ -84,7 +84,7 @@ pub(crate) fn decode(
         work.add(pattern_work, scratch.cancel)?;
 
         let start_x = gray * pattern_width;
-        let mut pattern = Bitmap::new(pattern_width, pattern_height, &mut scratch.budget)?;
+        let mut pattern = Bitmap::new(pattern_width, pattern_height, scratch.budget)?;
 
         let src_word_idx = start_x / WORD_BITS;
         let src_bit_offset = start_x % WORD_BITS;

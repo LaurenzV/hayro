@@ -23,7 +23,7 @@ pub(crate) fn decode(
         header.region_info.x_location,
         header.region_info.y_location,
         false,
-        &mut ctx.budget,
+        ctx.budget,
     )?;
 
     decode_into(header, reference, &mut region, ctx)?;
@@ -71,7 +71,7 @@ pub(crate) fn decode_into(
 
     decode_bitmap(
         &mut decoder,
-        &mut ctx.contexts,
+        ctx.contexts,
         region,
         reference,
         reference_dx,

@@ -25,7 +25,7 @@ pub(crate) fn decode(
         region.x_location,
         region.y_location,
         header.flags.initial_pixel_color,
-        &mut ctx.budget,
+        ctx.budget,
     )?;
 
     decode_into(header, pattern_dict, &mut htreg, ctx)?;
@@ -47,7 +47,7 @@ pub(crate) fn decode_into(
             header,
             pattern_dict,
             htreg,
-            &mut ctx.budget,
+            ctx.budget,
             ctx.cancel,
         )?)
     } else {
@@ -70,14 +70,7 @@ pub(crate) fn decode_into(
     };
     let gi = decode_gray_scale_image(header.data, &gs_params, ctx)?;
 
-    render_patterns(
-        htreg,
-        &gi,
-        header,
-        pattern_dict,
-        &mut ctx.budget,
-        ctx.cancel,
-    )?;
+    render_patterns(htreg, &gi, header, pattern_dict, ctx.budget, ctx.cancel)?;
 
     Ok(())
 }

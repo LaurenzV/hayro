@@ -18,7 +18,7 @@ pub(crate) fn decode(
         header.region_info.x_location,
         header.region_info.y_location,
         false,
-        &mut ctx.budget,
+        ctx.budget,
     )?;
 
     decode_into(header, &mut bitmap, ctx)?;
@@ -50,7 +50,7 @@ pub(crate) fn decode_into(
             GenericTemplatePixels::Regular(at_pixels) => decode_bitmap_arithmetic_coding(
                 bitmap,
                 &mut decoder,
-                &mut ctx.contexts,
+                ctx.contexts,
                 header.template,
                 header.tpgdon,
                 at_pixels,
@@ -59,7 +59,7 @@ pub(crate) fn decode_into(
             GenericTemplatePixels::Extended(at_pixels) => decode_bitmap_extended_template(
                 bitmap,
                 &mut decoder,
-                &mut ctx.contexts,
+                ctx.contexts,
                 header.tpgdon,
                 at_pixels,
                 ctx.cancel,
