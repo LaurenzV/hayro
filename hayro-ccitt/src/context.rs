@@ -50,7 +50,7 @@ impl<'a> DecoderContext<'a> {
 
     #[inline(always)]
     pub(crate) fn all_rows_decoded(&self) -> bool {
-        self.settings.rows != 0 && self.decoded_rows == self.settings.rows
+        self.settings.rows == Some(self.decoded_rows)
     }
 
     pub(crate) fn fill_line_white(&mut self) {

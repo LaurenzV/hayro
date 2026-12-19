@@ -32,7 +32,7 @@ fuzz_target!(|data: &[u8]| {
 
     let settings = hayro_ccitt::DecodeSettings {
         columns,
-        rows,
+        rows: Some(rows),
         end_of_block: data[4] != 0,
         end_of_line: data[5] != 0,
         rows_are_byte_aligned: data[6] != 0,

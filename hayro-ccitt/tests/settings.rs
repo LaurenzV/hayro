@@ -2,14 +2,14 @@ use crate::{G3_1D, G3_2D, check, check_consumed};
 
 #[test]
 fn rows_fewer_than_data() {
-    check_consumed("g4", "base", Some(127), |s| s.rows = 48);
+    check_consumed("g4", "base", Some(127), |s| s.rows = Some(48));
 }
 
 #[test]
 fn eofb_before_rows() {
     check("g4_eofb", "base", |s| {
         s.end_of_block = true;
-        s.rows = 200;
+        s.rows = Some(200);
     });
 }
 
@@ -19,7 +19,7 @@ fn rows_unknown_rtc() {
         s.encoding = G3_1D;
         s.end_of_line = true;
         s.end_of_block = true;
-        s.rows = 0;
+        s.rows = None;
     });
 }
 
@@ -43,6 +43,6 @@ fn rows_unknown_rtc_2d() {
         s.encoding = G3_2D;
         s.end_of_line = true;
         s.end_of_block = true;
-        s.rows = 0;
+        s.rows = None;
     });
 }

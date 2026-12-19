@@ -26,7 +26,7 @@ pub(crate) fn decode(
 
     let settings = DecodeSettings {
         columns,
-        rows,
+        rows: (rows != 0).then_some(rows),
         end_of_block: params.get::<bool>(END_OF_BLOCK).unwrap_or(true),
         end_of_line: params.get::<bool>(END_OF_LINE).unwrap_or(false),
         rows_are_byte_aligned: params.get::<bool>(ENCODED_BYTE_ALIGN).unwrap_or(false),
