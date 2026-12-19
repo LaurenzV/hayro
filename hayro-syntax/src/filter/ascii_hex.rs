@@ -1,5 +1,3 @@
-// Keep in sync with `hayro-postscript/src/string/ascii_hex.rs`.
-
 use crate::trivia::is_white_space_character;
 use crate::util::ByteBuf;
 use alloc::vec::Vec;
