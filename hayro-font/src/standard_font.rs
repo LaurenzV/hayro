@@ -128,44 +128,6 @@ impl StandardFont {
             _ => standard::get(code),
         }
     }
-
-    fn is_bold(&self) -> bool {
-        matches!(
-            self,
-            Self::HelveticaBold
-                | Self::HelveticaBoldOblique
-                | Self::CourierBold
-                | Self::CourierBoldOblique
-                | Self::TimesBold
-                | Self::TimesBoldItalic
-        )
-    }
-
-    fn is_italic(&self) -> bool {
-        matches!(
-            self,
-            Self::HelveticaOblique
-                | Self::HelveticaBoldOblique
-                | Self::CourierOblique
-                | Self::CourierBoldOblique
-                | Self::TimesItalic
-                | Self::TimesBoldItalic
-        )
-    }
-
-    fn is_serif(&self) -> bool {
-        matches!(
-            self,
-            Self::TimesRoman | Self::TimesBold | Self::TimesItalic | Self::TimesBoldItalic
-        )
-    }
-
-    fn is_monospace(&self) -> bool {
-        matches!(
-            self,
-            Self::Courier | Self::CourierBold | Self::CourierOblique | Self::CourierBoldOblique
-        )
-    }
 }
 
 #[derive(Debug)]
@@ -276,22 +238,6 @@ impl StandardKind {
         let is_zapf_dingbats = matches!(self.base_font, StandardFont::ZapfDingBats);
         self.code_to_ps_name(code)
             .and_then(|name| glyph_name_to_unicode(name, is_zapf_dingbats))
-    }
-
-    pub(crate) fn is_italic(&self) -> bool {
-        self.base_font.is_italic()
-    }
-
-    pub(crate) fn is_bold(&self) -> bool {
-        self.base_font.is_bold()
-    }
-
-    pub(crate) fn is_serif(&self) -> bool {
-        self.base_font.is_serif()
-    }
-
-    pub(crate) fn is_monospace(&self) -> bool {
-        self.base_font.is_monospace()
     }
 
     fn lookup_glyph(&self, code: u8) -> GlyphId {

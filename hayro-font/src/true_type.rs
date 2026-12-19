@@ -1,7 +1,7 @@
 use crate::FontLoader;
 use crate::GlyphId;
 use crate::generated::{glyph_names, mac_os_roman, mac_roman, standard};
-use crate::outline::OutlineSource;
+use crate::outline::{OutlineFontData, OutlineSource};
 use crate::program::{CmapPlatform, CmapSubtable, FontProgram, ProgramKind};
 use crate::standard_font::{StandardFont, StandardKind, select_standard_font};
 use crate::{
@@ -84,63 +84,23 @@ impl TrueTypeFont {
         }
     }
 
-    pub(crate) fn font_data(&self) -> Option<crate::FontData> {
-        match &self.kind {
-            Kind::Embedded(e) => Some(e.base_font.data().clone()),
-            Kind::Standard(_) => None,
-        }
-    }
+    pub(crate) fn font_data(&self, cache_key: u128) -> Option<OutlineFontData> {
+        let Kind::Embedded(e) = &self.kind else {
+            return None;
+        };
+        let flags = e.font_flags.as_ref();
 
-    pub(crate) fn postscript_name(&self) -> Option<&str> {
-        match &self.kind {
-            Kind::Embedded(e) => e.postscript_name.as_deref(),
-            Kind::Standard(_) => None,
-        }
-    }
-
-    pub(crate) fn weight(&self) -> Option<u32> {
-        match &self.kind {
-            Kind::Embedded(e) => e.base_font.weight(),
-            Kind::Standard(s) => Some(if s.is_bold() { 700 } else { 400 }),
-        }
-    }
-
-    pub(crate) fn is_italic(&self) -> bool {
-        match &self.kind {
-            Kind::Embedded(e) => {
-                if let Some(flags) = &e.font_flags
-                    && flags.contains(FontFlags::ITALIC)
-                {
-                    return true;
-                }
-                e.base_font.is_italic()
-            }
-            Kind::Standard(s) => s.is_italic(),
-        }
-    }
-
-    pub(crate) fn is_serif(&self) -> bool {
-        match &self.kind {
-            Kind::Embedded(e) => e
-                .font_flags
-                .as_ref()
-                .is_some_and(|f| f.contains(FontFlags::SERIF)),
-            Kind::Standard(s) => s.is_serif(),
-        }
-    }
-
-    pub(crate) fn is_monospace(&self) -> bool {
-        match &self.kind {
-            Kind::Embedded(e) => {
-                if let Some(flags) = &e.font_flags
-                    && flags.contains(FontFlags::FIXED_PITCH)
-                {
-                    return true;
-                }
-                e.base_font.is_monospace()
-            }
-            Kind::Standard(s) => s.is_monospace(),
-        }
+        Some(OutlineFontData {
+            data: e.base_font.data().clone(),
+            cache_key,
+            postscript_name: e.postscript_name.clone(),
+            weight: e.base_font.weight(),
+            is_italic: flags.is_some_and(|f| f.contains(FontFlags::ITALIC))
+                || e.base_font.is_italic(),
+            is_serif: flags.is_some_and(|f| f.contains(FontFlags::SERIF)),
+            is_monospace: flags.is_some_and(|f| f.contains(FontFlags::FIXED_PITCH))
+                || e.base_font.is_monospace(),
+        })
     }
 
     pub(crate) fn map_code(&self, code: u8) -> GlyphId {
