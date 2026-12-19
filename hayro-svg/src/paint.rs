@@ -259,14 +259,6 @@ impl<'a> SvgRenderer<'a> {
                             }
                         };
 
-                        let clip_path = s.shading.clip_path.clone().map(|path| {
-                            self.clip_paths.insert(CachedClipPath::Path {
-                                path,
-                                fill_rule: FillRule::NonZero,
-                                parent: None,
-                            })
-                        });
-
                         let inverse_transform = path_transform.inverse();
 
                         let pattern_key = (shading_key, inverse_transform).cache_key();
@@ -275,7 +267,13 @@ impl<'a> SvgRenderer<'a> {
                             .insert_with(pattern_key, || CachedShadingPattern {
                                 transform: inverse_transform,
                                 bbox,
-                                clip_path,
+                                clip_path: s.shading.clip_path.clone().map(|path| {
+                                    self.clip_paths.insert(CachedClipPath::Path {
+                                        path,
+                                        fill_rule: FillRule::NonZero,
+                                        parent: None,
+                                    })
+                                }),
                                 paint: shading_paint,
                             })
                     }
