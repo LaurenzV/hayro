@@ -73,11 +73,6 @@ pub(crate) fn decode_into(data: &[u8], out: &mut Vec<u8>) -> Option<()> {
                 flush_group(&mut group, out)?;
                 out.extend_from_slice(&[0, 0, 0, 0]);
             }
-            b'~' => {
-                flush_group(&mut group, out)?;
-
-                return Some(());
-            }
             _ => return None,
         }
     }
