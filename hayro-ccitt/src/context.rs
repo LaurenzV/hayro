@@ -86,15 +86,6 @@ impl<'a> DecoderContext<'a> {
     }
 
     #[inline(always)]
-    fn a0(&self) -> Option<u32> {
-        if self.pixels_decoded == 0 {
-            None
-        } else {
-            Some(self.pixels_decoded)
-        }
-    }
-
-    #[inline(always)]
     fn b1(&self) -> u32 {
         self.ref_changes
             .get(self.b1_idx as usize)
@@ -112,7 +103,11 @@ impl<'a> DecoderContext<'a> {
 
     #[inline(always)]
     fn update_b(&mut self) {
-        let min_idx = self.a0().map_or(0, |a| a + 1);
+        let min_idx = if self.pixels_decoded == 0 {
+            0
+        } else {
+            self.pixels_decoded + 1
+        };
         let mut idx = self.ref_pos as usize;
 
         while self.ref_changes.get(idx).is_some_and(|&c| c < min_idx) {
@@ -130,7 +125,7 @@ impl<'a> DecoderContext<'a> {
 
     #[inline(always)]
     fn at_eol(&self) -> bool {
-        self.a0().unwrap_or(0) == self.line_width
+        self.pixels_decoded == self.line_width
     }
 
     #[inline(always)]
@@ -171,20 +166,19 @@ pub(crate) fn decode_2d_line(
 
         match mode {
             Mode::Pass => {
-                ctx.push_pixels(ctx.b2() - ctx.a0().unwrap_or(0))?;
+                ctx.push_pixels(ctx.b2() - ctx.pixels_decoded)?;
                 ctx.update_b();
             }
             Mode::Vertical(i) => {
-                let b1 = ctx.b1();
-                let a1 = if i >= 0 {
-                    b1.checked_add(i as u32).ok_or(DecodeError::Overflow)?
-                } else {
-                    b1.checked_sub((-i) as u32).ok_or(DecodeError::Overflow)?
-                };
+                let a1 = ctx
+                    .b1()
+                    .checked_add_signed(i32::from(i))
+                    .ok_or(DecodeError::InvalidCode)?;
+                let a0a1 = a1
+                    .checked_sub(ctx.pixels_decoded)
+                    .ok_or(DecodeError::InvalidCode)?;
 
-                let a0 = ctx.a0().unwrap_or(0);
-
-                ctx.push_pixels(a1.checked_sub(a0).ok_or(DecodeError::Overflow)?)?;
+                ctx.push_pixels(a0a1)?;
                 ctx.color = ctx.color.opposite();
 
                 ctx.update_b();

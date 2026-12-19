@@ -102,7 +102,9 @@ impl BitReader<'_> {
                 return Err(DecodeError::InvalidCode);
             }
 
-            total = total.checked_add(len as u32).ok_or(DecodeError::Overflow)?;
+            total = total
+                .checked_add(len as u32)
+                .ok_or(DecodeError::InvalidCode)?;
 
             if len < 64 {
                 return Ok(total);
