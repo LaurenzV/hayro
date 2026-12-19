@@ -326,7 +326,7 @@ pub(crate) enum DecodeContext<'a, 'b> {
     Huffman {
         reader: &'a mut Reader<'b>,
         tables: TextRegionHuffmanTables<'a>,
-        symbol_codes: &'a HuffmanTable,
+        symbol_codes: &'a SymbolIdCodes,
         gr_contexts: &'a mut [ArithmeticDecoderContext],
     },
     Arithmetic {
@@ -449,7 +449,13 @@ impl<'a, 'b> DecodeContext<'a, 'b> {
                 reader,
                 symbol_codes,
                 ..
-            } => symbol_codes.decode_no_oob(reader).map(|v| v as usize),
+            } => match symbol_codes {
+                SymbolIdCodes::Table(table) => table.decode_no_oob(reader).map(|v| v as usize),
+                SymbolIdCodes::Uniform(len) => reader
+                    .read_bits(*len)
+                    .map(|v| v as usize)
+                    .ok_or(ParseError::UnexpectedEof.into()),
+            },
             DecodeContext::Arithmetic {
                 decoder, contexts, ..
             } => Ok(contexts.iaid.decode(decoder) as usize),
@@ -603,7 +609,7 @@ pub(crate) struct TextRegionHeader<'a> {
     pub(crate) huffman_flags: Option<TextRegionHuffmanFlags>,
     pub(crate) refinement_at_pixels: Vec<AdaptiveTemplatePixel>,
     pub(crate) num_instances: u32,
-    pub(crate) symbol_id_table: Option<HuffmanTable>,
+    pub(crate) symbol_id_table: Option<SymbolIdCodes>,
     pub(crate) data: &'a [u8],
     pub(crate) strict: bool,
 }
@@ -612,6 +618,12 @@ impl TextRegionHeader<'_> {
     fn strip_size(&self) -> u32 {
         1_u32 << self.flags.log_strip_size
     }
+}
+
+#[derive(Debug, Clone)]
+pub(crate) enum SymbolIdCodes {
+    Table(HuffmanTable),
+    Uniform(u8),
 }
 
 #[derive(Debug, Clone)]
@@ -682,7 +694,10 @@ pub(crate) fn parse<'a>(
     let num_instances = reader.read_u32().ok_or(ParseError::UnexpectedEof)?;
 
     let symbol_id_table = if flags.use_huffman {
-        Some(decode_symbol_id_huffman_table(reader, num_symbols)?)
+        Some(SymbolIdCodes::Table(decode_symbol_id_huffman_table(
+            reader,
+            num_symbols,
+        )?))
     } else {
         None
     };

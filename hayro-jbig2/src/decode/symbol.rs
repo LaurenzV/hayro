@@ -6,8 +6,8 @@ use crate::bitmap::{Bitmap, WORD_BITS};
 use crate::cancel::{Cancel, WorkCounter, copy_work, row_mask};
 use crate::decode::generic::{decode_bitmap_mmr, parse_adaptive_template_pixels};
 use crate::decode::text::{
-    DecodeContext, ReferenceCorner, SymbolBitmaps, TextRegionContexts, TextRegionFlags,
-    TextRegionHeader, TextRegionHuffmanFlags, decode_with,
+    DecodeContext, ReferenceCorner, SymbolBitmaps, SymbolIdCodes, TextRegionContexts,
+    TextRegionFlags, TextRegionHeader, TextRegionHuffmanFlags, decode_with,
 };
 use crate::decode::{
     AdaptiveTemplatePixel, CombinationOperator, RefinementTemplate, RegionSegmentInfo, Template,
@@ -450,18 +450,8 @@ fn decode_aggregation_bitmap(
 
     let symbol_code_length = 32 - (ctx.total_symbols() - 1).leading_zeros();
 
-    let symbol_id_table = if use_huffman {
-        if ctx.h_ctx.aggregation_symbol_codes.is_none() {
-            ctx.h_ctx.aggregation_symbol_codes = Some(HuffmanTable::build_uniform(
-                ctx.total_symbols(),
-                symbol_code_length.max(1),
-            )?);
-        }
-
-        ctx.h_ctx.aggregation_symbol_codes.clone()
-    } else {
-        None
-    };
+    let symbol_id_table =
+        use_huffman.then(|| SymbolIdCodes::Uniform(symbol_code_length.max(1) as u8));
 
     let huffman_flags = if use_huffman {
         Some(TextRegionHuffmanFlags {
@@ -781,7 +771,6 @@ struct HuffmanContext<'a> {
     collective_bitmap_size_table: &'a HuffmanTable,
     aggregation_instance_count_table: &'a HuffmanTable,
     export_run_length_table: &'a HuffmanTable,
-    aggregation_symbol_codes: Option<HuffmanTable>,
     reader: Reader<'a>,
 }
 
@@ -839,7 +828,6 @@ impl<'a> HuffmanContext<'a> {
             collective_bitmap_size_table,
             aggregation_instance_count_table,
             export_run_length_table,
-            aggregation_symbol_codes: None,
         })
     }
 }

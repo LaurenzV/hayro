@@ -47,13 +47,6 @@ impl HuffmanTable {
         Ok(Self::from_dynamic(nodes))
     }
 
-    pub(crate) fn build_uniform(num_symbols: u32, code_length: u32) -> Result<Self> {
-        let lines: Vec<TableLine> = (0..num_symbols)
-            .map(|i| TableLine::new(i as i32, code_length as u8, 0))
-            .collect();
-        Self::build(&lines)
-    }
-
     pub(crate) fn read_custom(reader: &mut Reader<'_>, strict: bool) -> Result<Self> {
         let flags = reader.read_byte().ok_or(ParseError::UnexpectedEof)?;
 
