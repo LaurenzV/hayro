@@ -84,7 +84,12 @@ fn parse() -> Args {
                 std::process::exit(0);
             }
             // Flags that `cargo test` users commonly pass to libtest.
-            "--nocapture" | "--show-output" | "-q" | "--quiet" | "--color" => {}
+            "--nocapture" | "--show-output" | "-q" | "--quiet" => {}
+            "--color" => {
+                if inline_value.is_none() {
+                    iter.next();
+                }
+            }
             _ if flag.starts_with('-') => fail(&format!("unknown option `{arg}`")),
             _ => args.filters.push(arg),
         }
