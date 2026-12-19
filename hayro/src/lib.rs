@@ -41,7 +41,7 @@ use hayro_interpret::InterpreterSettings;
 use hayro_interpret::font::{GlyphRun, HintingCache};
 use hayro_interpret::hayro_syntax::Pdf;
 use hayro_interpret::hayro_syntax::page::Page;
-use hayro_interpret::util::{RectExt, TransformExt};
+use hayro_interpret::util::{RectExt, TransformExt, x_y_advances};
 use hayro_interpret::{BlendMode, Context, DrawMode, DrawProps, ImageDrawProps, TransparencyGroup};
 use hayro_interpret::{ClipPath, interpret_page};
 use kurbo::{Affine, BezPath, Rect};
@@ -292,9 +292,12 @@ impl<'r> Renderer<'r> {
         }
     }
 
+    fn target(&self) -> Rect {
+        Rect::new(0.0, 0.0, self.ctx.width() as f64, self.ctx.height() as f64)
+    }
+
     fn misses_target(&self, bbox: Rect) -> bool {
-        let target = Rect::new(0.0, 0.0, self.ctx.width() as f64, self.ctx.height() as f64);
-        !bbox.overlaps(target)
+        !bbox.overlaps(self.target())
     }
 
     fn render_offscreen(
@@ -373,6 +376,12 @@ impl<'a, 'r> Device<'a> for Renderer<'r> {
     ) {
         Self::draw_glyph_run(self, glyph_run, props, draw_mode);
     }
+}
+
+fn max_scale(transform: &Affine) -> f64 {
+    let (x_advance, y_advance) = x_y_advances(transform);
+
+    x_advance.length().max(y_advance.length())
 }
 
 fn convert_fill_rule(fill_rule: FillRule) -> Fill {

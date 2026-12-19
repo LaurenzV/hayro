@@ -1,9 +1,8 @@
-use crate::Renderer;
+use crate::{Renderer, max_scale};
 use hayro_interpret::color::Color;
 use hayro_interpret::encode::{EncodedShadingPattern, EncodedShadingType, texture_dimensions};
 use hayro_interpret::gradient::{SvgGradient, SvgGradientKind};
 use hayro_interpret::pattern::{Pattern, ShadingPattern};
-use hayro_interpret::util::x_y_advances;
 use hayro_interpret::{FillRule, Paint};
 use kurbo::{Affine, BezPath, Rect};
 use std::sync::Arc;
@@ -75,19 +74,13 @@ impl Renderer<'_> {
 
     fn pattern_area(&self, bbox: Rect, is_stroke: bool) -> Rect {
         let bbox = if is_stroke {
-            let (a1, a2) = x_y_advances(self.ctx.transform());
-            let factor = a1.length().max(a2.length()) * self.ctx.stroke().width;
+            let factor = max_scale(self.ctx.transform()) * self.ctx.stroke().width;
             bbox.inflate(factor, factor)
         } else {
             bbox
         };
 
-        bbox.intersect(Rect::new(
-            0.0,
-            0.0,
-            self.ctx.width() as f64,
-            self.ctx.height() as f64,
-        ))
+        bbox.intersect(self.target())
     }
 }
 
