@@ -1,4 +1,4 @@
-use crate::bit_reader::BitWriter;
+use crate::bit_reader::{BitWriter, bit_mask};
 use crate::filter::FilterResult;
 use crate::object::stream::{ImageColorSpace, ImageData, ImageDecodeParams};
 use alloc::borrow::Cow;
@@ -59,7 +59,7 @@ pub(crate) fn decode(data: &[u8], params: &ImageDecodeParams) -> Option<FilterRe
     let mut decoder_context = hayro_jpeg2000::DecoderContext::default();
     let bitmap = image.decode(&mut decoder_context).ok()?.data_u8().ok()?;
 
-    let (mut data, mut alpha) = if !has_alpha {
+    let (mut data, alpha) = if !has_alpha {
         (bitmap, None)
     } else {
         let total_channels = cs.num_components() + 1;
@@ -80,7 +80,6 @@ pub(crate) fn decode(data: &[u8], params: &ImageDecodeParams) -> Option<FilterRe
     // The decoder always outputs 8 bits.
     if bpc != 8 {
         data = scale(&data, bpc, cs.num_components(), width, height)?;
-        alpha = alpha.and_then(|alpha| scale(&alpha, bpc, cs.num_components(), width, height));
     }
 
     Some(FilterResult {
@@ -107,7 +106,7 @@ fn scale(
     }
 
     let div_factor = ((1 << 8) - 1) as f32;
-    let mul_factor = ((1_u32 << bit_per_component) - 1) as f32;
+    let mul_factor = bit_mask(bit_per_component) as f32;
 
     let bits_per_row = (width as usize)
         .checked_mul(num_components as usize)?
@@ -126,8 +125,29 @@ fn scale(
         writer.align();
     }
 
-    let final_pos = writer.cur_pos();
-    input.truncate(final_pos);
+    let final_len = writer.cur_pos() / 8;
+    input.truncate(final_len);
 
     Some(input)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::scale;
+
+    #[test]
+    fn scale_to_4_bits() {
+        assert_eq!(
+            scale(&[255, 0, 255, 0, 255, 0], 4, 1, 3, 2).unwrap(),
+            [0xF0, 0xF0, 0x0F, 0x00]
+        );
+    }
+
+    #[test]
+    fn scale_to_32_bits() {
+        assert_eq!(
+            scale(&[255, 0], 32, 1, 2, 1).unwrap(),
+            [0xFF, 0xFF, 0xFF, 0xFF, 0, 0, 0, 0]
+        );
+    }
 }
