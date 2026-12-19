@@ -60,15 +60,13 @@ fn check(stream: &str, reference: &str) {
 }
 
 fn check_with_memory_limit(stream: &str, reference: &str, memory_limit: usize) {
-    let mut settings = hayro_jbig2::DecodeSettings::default();
-    settings.memory_limit = Some(memory_limit);
+    let settings = hayro_jbig2::DecodeSettings::new().with_memory_limit(Some(memory_limit));
     compare_with(stream, load_reference(reference), &settings);
 }
 
 fn check_memory_limit_exceeded(stream: &str, memory_limit: usize) {
     let data = read_stream(stream);
-    let mut settings = hayro_jbig2::DecodeSettings::default();
-    settings.memory_limit = Some(memory_limit);
+    let settings = hayro_jbig2::DecodeSettings::new().with_memory_limit(Some(memory_limit));
     let file = hayro_jbig2::File::new(&data, &settings)
         .unwrap_or_else(|e| panic!("{stream}: parsing failed: {e}"));
     let page = file.page(0).unwrap_or_else(|| panic!("{stream}: no pages"));
@@ -94,8 +92,7 @@ fn check_pages_lenient(stream: &str, references: &[&str]) {
 
 fn compare_pages(stream: &str, references: &[&str], strict: bool) {
     let data = read_stream(stream);
-    let mut settings = hayro_jbig2::DecodeSettings::default();
-    settings.strict = strict;
+    let settings = hayro_jbig2::DecodeSettings::new().with_strict(strict);
     let file = hayro_jbig2::File::new(&data, &settings)
         .unwrap_or_else(|e| panic!("{stream}: parsing failed: {e}"));
     assert_eq!(
@@ -145,8 +142,7 @@ fn check_size(stream: &str, reference: &str, (width, height): (usize, usize)) {
 }
 
 fn compare(stream: &str, reference: Bitmap, strict: bool) {
-    let mut settings = hayro_jbig2::DecodeSettings::default();
-    settings.strict = strict;
+    let settings = hayro_jbig2::DecodeSettings::new().with_strict(strict);
     compare_with(stream, reference, &settings);
 }
 

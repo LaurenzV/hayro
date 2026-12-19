@@ -109,6 +109,31 @@ impl Default for DecodeSettings {
     }
 }
 
+impl DecodeSettings {
+    /// Create the default settings.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Set whether to reject data that violates the specification.
+    pub fn with_strict(mut self, strict: bool) -> Self {
+        self.strict = strict;
+        self
+    }
+
+    /// Set the maximum number of bytes a page decode may hold at once (`None` = unlimited).
+    pub fn with_memory_limit(mut self, memory_limit: Option<usize>) -> Self {
+        self.memory_limit = memory_limit;
+        self
+    }
+
+    /// Set a check for cancelling decoding.
+    pub fn with_cancel(mut self, cancel: CancelHandle) -> Self {
+        self.cancel = Some(cancel);
+        self
+    }
+}
+
 /// Options for decoding a single [`Page`].
 #[derive(Debug, Clone, Default)]
 #[non_exhaustive]
