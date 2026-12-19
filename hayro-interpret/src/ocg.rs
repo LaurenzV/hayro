@@ -20,38 +20,15 @@ impl OcgConfig {
 
         let mut inactive = HashSet::new();
 
-        let base_state = config
-            .get::<Name<'_>>(BASE_STATE)
-            .and_then(|b| BaseState::from_name(b.as_ref()));
-
-        if base_state.unwrap_or(BaseState::On) == BaseState::Off
-            && let Some(ocgs) = oc_properties.get::<Array<'_>>(OCGS)
-        {
-            for item in ocgs.raw_iter() {
-                if let Some(ref_) = item.as_obj_ref() {
-                    let id: ObjectIdentifier = ref_.into();
-                    inactive.insert(id);
-                }
-            }
+        if config.get::<Name<'_>>(BASE_STATE).as_deref() == Some(OFF) {
+            inactive.extend(ocg_refs(&oc_properties, OCGS));
         }
 
-        let mut read_ocg_array = |key, insert_active: bool| {
-            if let Some(arr) = config.get::<Array<'_>>(key) {
-                for item in arr.raw_iter() {
-                    if let Some(ref_) = item.as_obj_ref() {
-                        let id: ObjectIdentifier = ref_.into();
-                        if insert_active {
-                            inactive.remove(&id);
-                        } else {
-                            inactive.insert(id);
-                        }
-                    }
-                }
-            }
-        };
+        for id in ocg_refs(&config, ON) {
+            inactive.remove(&id);
+        }
 
-        read_ocg_array(ON, true);
-        read_ocg_array(OFF, false);
+        inactive.extend(ocg_refs(&config, OFF));
 
         Self {
             inactive_ocgs: inactive,
@@ -138,24 +115,6 @@ impl OcgState {
 }
 
 #[derive(Debug, PartialEq, Eq, Copy, Clone)]
-enum BaseState {
-    On,
-    Off,
-    Unchanged,
-}
-
-impl BaseState {
-    fn from_name(name: &[u8]) -> Option<Self> {
-        match name {
-            b"ON" => Some(Self::On),
-            b"OFF" => Some(Self::Off),
-            b"Unchanged" => Some(Self::Unchanged),
-            _ => None,
-        }
-    }
-}
-
-#[derive(Debug, PartialEq, Eq, Copy, Clone)]
 enum OcmdPolicy {
     AllOn,
     AnyOn,
@@ -173,4 +132,15 @@ impl OcmdPolicy {
             _ => None,
         }
     }
+}
+
+fn ocg_refs(dict: &Dict<'_>, key: &[u8]) -> Vec<ObjectIdentifier> {
+    let Some(array) = dict.get::<Array<'_>>(key) else {
+        return Vec::new();
+    };
+
+    array
+        .raw_iter()
+        .filter_map(|item| item.as_obj_ref().map(ObjectIdentifier::from))
+        .collect()
 }
