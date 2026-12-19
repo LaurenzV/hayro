@@ -1,8 +1,8 @@
 use crate::FontData;
 use crate::GlyphId;
+use crate::util::hash128;
 use crate::{HintingCache, UNITS_PER_EM};
 use kurbo::{Affine, BezPath};
-use siphasher::sip128::{Hasher128, SipHasher13};
 use skrifa::font::Kind;
 use skrifa::raw::model::attribute::Style;
 use skrifa::raw::model::charmap::Encoding;
@@ -53,7 +53,7 @@ impl FontProgram {
         let scaler = ScalerFont::unhinted(font.clone(), Some(UNITS_PER_EM));
 
         Some(Self(Arc::new(Inner {
-            hash: content_hash(data.as_ref().as_ref(), index),
+            hash: hash128(&(data.as_ref().as_ref(), index)),
             data,
             font,
             scaler,
@@ -465,10 +465,4 @@ fn cff_glyph_name<'a>(cff: &CffFontRef<'a>, glyph: skrifa::GlyphId) -> Option<&'
 
     let sid = cff.charset()?.string_id(glyph)?;
     std::str::from_utf8(cff.string(sid)?).ok()
-}
-
-fn content_hash(data: &[u8], index: u32) -> u128 {
-    let mut state = SipHasher13::new();
-    (data, index).hash(&mut state);
-    state.finish128().as_u128()
 }
