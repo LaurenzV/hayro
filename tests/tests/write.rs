@@ -273,14 +273,11 @@ fn dont_cache_page_references() {
         &hayro_pdf,
         Box::new(|| next_ref.bump()),
         hayro_write::ChunkSettings::default(),
-        &[ExtractionQuery::new_page(0), ExtractionQuery::new_page(0)],
+        &[ExtractionQuery::Page(0), ExtractionQuery::Page(0)],
     )
     .unwrap();
 
-    assert_ne!(
-        extracted.root_refs[0].unwrap(),
-        extracted.root_refs[1].unwrap()
-    );
+    assert_ne!(extracted.root_refs[0], extracted.root_refs[1]);
 }
 
 fn write_xobject_does_not_synthesize_group() {

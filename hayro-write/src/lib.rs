@@ -41,20 +41,21 @@ pub fn extract<'a>(
     let mut chunk = Chunk::with_settings(chunk_settings);
 
     for query in queries {
+        let page_index = query.page_index();
         let page = pages
-            .get(query.page_index)
-            .ok_or(ExtractionError::InvalidPageIndex(query.page_index))?;
+            .get(page_index)
+            .ok_or(ExtractionError::InvalidPageIndex(page_index))?;
 
         let root_ref = ctx.new_ref();
 
-        let res = match query.query_type {
-            ExtractionQueryType::XObject => write_xobject(page, root_ref, &mut chunk, &mut ctx),
-            ExtractionQueryType::Page => {
-                write_page(page, root_ref, query.page_index, &mut chunk, &mut ctx)
+        match query {
+            ExtractionQuery::XObject(_) => write_xobject(page, root_ref, &mut chunk, &mut ctx),
+            ExtractionQuery::Page(_) => {
+                write_page(page, root_ref, page_index, &mut chunk, &mut ctx);
             }
-        };
+        }
 
-        ctx.root_refs.push(res.map(|_| root_ref));
+        ctx.root_refs.push(root_ref);
     }
 
     write_dependencies(&mut chunk, &mut ctx);
@@ -68,36 +69,19 @@ pub fn extract<'a>(
 
 /// An extraction query.
 #[derive(Copy, Clone, Debug)]
-pub struct ExtractionQuery {
-    query_type: ExtractionQueryType,
-    page_index: usize,
+pub enum ExtractionQuery {
+    /// Extract the page with the given index as an `XObject`.
+    XObject(usize),
+    /// Extract the page with the given index as a new page.
+    Page(usize),
 }
 
 impl ExtractionQuery {
-    /// Create a new page extraction query with the given page index.
-    pub fn new_page(page_index: usize) -> Self {
-        Self {
-            query_type: ExtractionQueryType::Page,
-            page_index,
+    fn page_index(self) -> usize {
+        match self {
+            Self::XObject(index) | Self::Page(index) => index,
         }
     }
-
-    /// Create a new `XObject` extraction query with the given page index.
-    pub fn new_xobject(page_index: usize) -> Self {
-        Self {
-            query_type: ExtractionQueryType::XObject,
-            page_index,
-        }
-    }
-}
-
-/// The kind of object a page is extracted as.
-#[derive(Copy, Clone, Debug)]
-pub enum ExtractionQueryType {
-    /// Extract the page as an `XObject`.
-    XObject,
-    /// Extract the page as a new page.
-    Page,
 }
 
 /// The result of an extraction.
@@ -106,7 +90,7 @@ pub struct ExtractionResult {
     /// The chunk containing all objects as well as their dependencies.
     pub chunk: Chunk,
     /// The root references of the pages/XObject, one for each extraction query.
-    pub root_refs: Vec<Result<Ref, ExtractionError>>,
+    pub root_refs: Vec<Ref>,
     /// The reference to the page tree parent that was generated.
     pub page_tree_parent_ref: Ref,
 }
@@ -125,10 +109,7 @@ pub fn extract_pages_to_pdf(hayro_pdf: &Pdf, page_indices: &[usize]) -> Vec<u8> 
     let mut next_ref = Ref::new(1);
     let requests = page_indices
         .iter()
-        .map(|i| ExtractionQuery {
-            query_type: ExtractionQueryType::Page,
-            page_index: *i,
-        })
+        .map(|i| ExtractionQuery::Page(*i))
         .collect::<Vec<_>>();
 
     let catalog_id = next_ref.bump();
@@ -144,7 +125,7 @@ pub fn extract_pages_to_pdf(hayro_pdf: &Pdf, page_indices: &[usize]) -> Vec<u8> 
         .pages(extracted.page_tree_parent_ref);
     let count = extracted.root_refs.len();
     pdf.pages(extracted.page_tree_parent_ref)
-        .kids(extracted.root_refs.iter().map(|r| r.unwrap()))
+        .kids(extracted.root_refs.iter().copied())
         .count(count as i32);
     pdf.extend(&extracted.chunk);
 
@@ -163,10 +144,7 @@ pub fn extract_pages_as_xobject_to_pdf(hayro_pdf: &Pdf, page_indices: &[usize]) 
     let catalog_id = next_ref.bump();
     let requests = page_indices
         .iter()
-        .map(|i| ExtractionQuery {
-            query_type: ExtractionQueryType::XObject,
-            page_index: *i,
-        })
+        .map(|i| ExtractionQuery::XObject(*i))
         .collect::<Vec<_>>();
 
     let extracted = extract(
@@ -197,7 +175,7 @@ pub fn extract_pages_as_xobject_to_pdf(hayro_pdf: &Pdf, page_indices: &[usize]) 
         let mut page = pdf.page(page_id);
         page.resources()
             .x_objects()
-            .pair(Name(b"O1"), x_object_ref.unwrap());
+            .pair(Name(b"O1"), *x_object_ref);
         page.media_box(Rect::new(
             0.0,
             0.0,
@@ -222,7 +200,7 @@ pub fn extract_pages_as_xobject_to_pdf(hayro_pdf: &Pdf, page_indices: &[usize]) 
 
 struct ExtractionContext<'a> {
     to_visit_refs: Vec<ObjRef>,
-    root_refs: Vec<Result<Ref, ExtractionError>>,
+    root_refs: Vec<Ref>,
     pdf: &'a Pdf,
     new_ref: Box<dyn FnMut() -> Ref + 'a>,
     ref_map: FxHashMap<ObjRef, Option<Ref>>,
@@ -270,7 +248,7 @@ fn write_xobject(
     xobj_ref: Ref,
     chunk: &mut Chunk,
     ctx: &mut ExtractionContext<'_>,
-) -> Result<(), ExtractionError> {
+) {
     let encoded_stream = deflate_encode(page.page_stream().unwrap_or(b""));
     let mut x_object = chunk.form_xobject(xobj_ref, &encoded_stream);
     x_object.deref_mut().filter(Filter::FlateDecode);
@@ -304,8 +282,6 @@ fn write_xobject(
     }
 
     x_object.finish();
-
-    Ok(())
 }
 
 fn write_page(
@@ -314,7 +290,7 @@ fn write_page(
     page_idx: usize,
     chunk: &mut Chunk,
     ctx: &mut ExtractionContext<'_>,
-) -> Result<(), ExtractionError> {
+) {
     // Only content streams are shared: Acrobat rejects duplicate page references in the page tree.
     let stream_ref = if let Some(cached) = ctx.cached_content_streams.get(&page_idx) {
         *cached
@@ -355,8 +331,6 @@ fn write_page(
     serialize_resources(page.resources(), ctx, &mut pdf_page);
 
     pdf_page.finish();
-
-    Ok(())
 }
 
 fn write_dependencies(chunk: &mut Chunk, ctx: &mut ExtractionContext<'_>) {
