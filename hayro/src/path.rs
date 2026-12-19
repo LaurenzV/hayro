@@ -1,6 +1,7 @@
 use crate::{Renderer, convert_fill_rule};
+use hayro_interpret::util::x_y_advances;
 use hayro_interpret::{DrawMode, DrawProps, FillRule, StrokeProps};
-use kurbo::{Affine, BezPath, Point, Rect, Shape};
+use kurbo::{Affine, BezPath, Rect, Shape};
 use std::f64::consts::SQRT_2;
 
 const MIN_DASH_PERIOD: f32 = 0.1;
@@ -148,18 +149,9 @@ impl Renderer<'_> {
 }
 
 fn max_factor(transform: &Affine) -> f32 {
-    let scale_skew_transform = {
-        let c = transform.as_coeffs();
-        Affine::new([c[0], c[1], c[2], c[3], 0.0, 0.0])
-    };
+    let (x_advance, y_advance) = x_y_advances(transform);
 
-    let x_advance = scale_skew_transform * Point::new(1.0, 0.0);
-    let y_advance = scale_skew_transform * Point::new(0.0, 1.0);
-
-    x_advance
-        .to_vec2()
-        .length()
-        .max(y_advance.to_vec2().length()) as f32
+    x_advance.length().max(y_advance.length()) as f32
 }
 
 fn single_segment_outline(path: &BezPath, stroke: &kurbo::Stroke) -> Option<BezPath> {
