@@ -1,7 +1,8 @@
 use crate::GlyphId;
-use crate::true_type::{Width, read_encoding, read_widths};
+use crate::simple::SimpleEncoding;
+use crate::true_type::{Width, read_widths};
 use crate::util::{CacheKey, hash128};
-use crate::{CMapResolverFn, Encoding, UNITS_PER_EM, glyph_name_to_unicode, read_to_unicode};
+use crate::{CMapResolverFn, UNITS_PER_EM, glyph_name_to_unicode, read_to_unicode};
 use hayro_cmap::{BfString, CMap};
 use hayro_syntax::object::Dict;
 use hayro_syntax::object::Stream;
@@ -68,8 +69,7 @@ impl<'a> Type3Glyph<'a> {
 pub struct Type3Font<'a> {
     widths: Vec<Width>,
     missing_width: f32,
-    encoding: Encoding,
-    encodings: FxHashMap<u8, String>,
+    encoding: SimpleEncoding,
     dict: Dict<'a>,
     char_procs: FxHashMap<String, Stream<'a>>,
     glyph_names: Vec<String>,
@@ -89,7 +89,7 @@ impl<'a> Type3Font<'a> {
     }
 
     pub(crate) fn new(dict: &Dict<'a>, cmap_resolver: &CMapResolverFn) -> Option<Self> {
-        let (encoding, encodings) = read_encoding(dict);
+        let encoding = SimpleEncoding::new(dict);
         let (widths, missing_width) = read_widths(dict, dict)?;
 
         let matrix = Affine::new(
@@ -122,7 +122,6 @@ impl<'a> Type3Font<'a> {
             char_procs,
             widths,
             missing_width,
-            encodings,
             matrix,
             dict: dict.clone(),
             to_unicode,
@@ -177,9 +176,7 @@ impl<'a> Type3Font<'a> {
     }
 
     fn code_to_ps_name(&self, code: u8) -> Option<&str> {
-        self.encodings
-            .get(&code)
-            .map(|s| s.as_str())
-            .or_else(|| self.encoding.map_code(code))
+        self.encoding
+            .glyph_name(code, || (code == 0).then_some(".notdef"))
     }
 }

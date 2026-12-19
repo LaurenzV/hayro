@@ -3,16 +3,15 @@ use crate::ProgramLoader;
 use crate::generated::{glyph_names, metrics, standard, symbol, zapf_dings};
 use crate::outline::OutlineSource;
 use crate::program::FontProgram;
-use crate::true_type::{Width, read_encoding, read_widths};
+use crate::simple::SimpleEncoding;
+use crate::true_type::{Width, read_widths};
 use crate::{
-    Encoding, FontQuery, glyph_name_to_unicode, normalized_glyph_name, stretch_factor,
-    strip_subset_prefix,
+    FontQuery, glyph_name_to_unicode, normalized_glyph_name, stretch_factor, strip_subset_prefix,
 };
 use hayro_cmap::BfString;
 use hayro_syntax::object::Dict;
 use hayro_syntax::object::Name;
 use hayro_syntax::object::dict::keys::{BASE_FONT, FONT_DESC, FONT_WEIGHT, ITALIC_ANGLE};
-use rustc_hash::FxHashMap;
 
 /// The 14 standard fonts of PDF.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
@@ -134,12 +133,11 @@ impl StandardFont {
 pub(crate) struct StandardKind {
     base_font: StandardFont,
     program: Option<FontProgram>,
-    encoding: Encoding,
+    encoding: SimpleEncoding,
     widths: Vec<Width>,
     missing_width: f32,
     fallback: bool,
     code_to_glyph: Box<[GlyphId; 256]>,
-    encodings: FxHashMap<u8, String>,
 }
 
 impl StandardKind {
@@ -158,11 +156,11 @@ impl StandardKind {
         let descriptor = dict.get::<Dict<'_>>(FONT_DESC).unwrap_or_default();
         let (widths, missing_width) = read_widths(dict, &descriptor)?;
 
-        let (mut encoding, encoding_map) = read_encoding(dict);
+        let mut encoding = SimpleEncoding::new(dict);
 
         // See PDFJS-16464: Ignore encodings for non-embedded Type1 symbol fonts.
         if matches!(base_font, StandardFont::Symbol | StandardFont::ZapfDingBats) {
-            encoding = Encoding::BuiltIn;
+            encoding = encoding.with_builtin_base();
         }
 
         let program = loader.resolve(&FontQuery::Standard(base_font));
@@ -172,7 +170,6 @@ impl StandardKind {
             program,
             widths,
             missing_width,
-            encodings: encoding_map,
             code_to_glyph: Box::new([GlyphId::NOTDEF; 256]),
             fallback,
             encoding,
@@ -260,15 +257,8 @@ impl StandardKind {
     }
 
     fn code_to_ps_name(&self, code: u8) -> Option<&str> {
-        let bf = self.base_font;
-
-        self.encodings
-            .get(&code)
-            .map(String::as_str)
-            .or_else(|| match self.encoding {
-                Encoding::BuiltIn => bf.code_to_name(code),
-                _ => self.encoding.map_code(code),
-            })
+        self.encoding
+            .glyph_name(code, || self.base_font.code_to_name(code))
     }
 }
 
