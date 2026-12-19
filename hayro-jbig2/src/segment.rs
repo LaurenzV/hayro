@@ -6,19 +6,12 @@ use crate::reader::Reader;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum SegmentType {
     SymbolDictionary,
-    IntermediateTextRegion,
-    ImmediateTextRegion,
-    ImmediateLosslessTextRegion,
     PatternDictionary,
-    IntermediateHalftoneRegion,
-    ImmediateHalftoneRegion,
-    ImmediateLosslessHalftoneRegion,
-    IntermediateGenericRegion,
-    ImmediateGenericRegion,
-    ImmediateLosslessGenericRegion,
-    IntermediateGenericRefinementRegion,
-    ImmediateGenericRefinementRegion,
-    ImmediateLosslessGenericRefinementRegion,
+    Region {
+        kind: RegionKind,
+        immediate: bool,
+        lossless: bool,
+    },
     PageInformation,
     EndOfPage,
     EndOfStripe,
@@ -30,60 +23,55 @@ pub(crate) enum SegmentType {
     Reserved,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RegionKind {
+    Text,
+    Halftone,
+    Generic,
+    Refinement,
+}
+
 impl SegmentType {
     pub(crate) fn requires_page(self) -> bool {
-        self.is_immediate_region()
-            || matches!(
-                self,
-                Self::IntermediateTextRegion
-                    | Self::IntermediateHalftoneRegion
-                    | Self::IntermediateGenericRegion
-                    | Self::IntermediateGenericRefinementRegion
-                    | Self::PageInformation
-                    | Self::EndOfPage
-                    | Self::EndOfStripe
-            )
+        matches!(
+            self,
+            Self::Region { .. } | Self::PageInformation | Self::EndOfPage | Self::EndOfStripe
+        )
     }
 
     pub(crate) fn is_immediate_region(self) -> bool {
         matches!(
             self,
-            Self::ImmediateTextRegion
-                | Self::ImmediateLosslessTextRegion
-                | Self::ImmediateHalftoneRegion
-                | Self::ImmediateLosslessHalftoneRegion
-                | Self::ImmediateGenericRegion
-                | Self::ImmediateLosslessGenericRegion
-                | Self::ImmediateGenericRefinementRegion
-                | Self::ImmediateLosslessGenericRefinementRegion
+            Self::Region {
+                immediate: true,
+                ..
+            }
         )
     }
 
     fn from_type_value(value: u8) -> Self {
-        match value {
-            0 => Self::SymbolDictionary,
-            4 => Self::IntermediateTextRegion,
-            6 => Self::ImmediateTextRegion,
-            7 => Self::ImmediateLosslessTextRegion,
-            16 => Self::PatternDictionary,
-            20 => Self::IntermediateHalftoneRegion,
-            22 => Self::ImmediateHalftoneRegion,
-            23 => Self::ImmediateLosslessHalftoneRegion,
-            36 => Self::IntermediateGenericRegion,
-            38 => Self::ImmediateGenericRegion,
-            39 => Self::ImmediateLosslessGenericRegion,
-            40 => Self::IntermediateGenericRefinementRegion,
-            42 => Self::ImmediateGenericRefinementRegion,
-            43 => Self::ImmediateLosslessGenericRefinementRegion,
-            48 => Self::PageInformation,
-            49 => Self::EndOfPage,
-            50 => Self::EndOfStripe,
-            51 => Self::EndOfFile,
-            52 => Self::Profiles,
-            53 => Self::Tables,
-            54 => Self::ColourPalette,
-            62 => Self::Extension,
-            _ => Self::Reserved,
+        let kind = match value {
+            0 => return Self::SymbolDictionary,
+            4 | 6 | 7 => RegionKind::Text,
+            16 => return Self::PatternDictionary,
+            20 | 22 | 23 => RegionKind::Halftone,
+            36 | 38 | 39 => RegionKind::Generic,
+            40 | 42 | 43 => RegionKind::Refinement,
+            48 => return Self::PageInformation,
+            49 => return Self::EndOfPage,
+            50 => return Self::EndOfStripe,
+            51 => return Self::EndOfFile,
+            52 => return Self::Profiles,
+            53 => return Self::Tables,
+            54 => return Self::ColourPalette,
+            62 => return Self::Extension,
+            _ => return Self::Reserved,
+        };
+
+        Self::Region {
+            kind,
+            immediate: value & 0x02 != 0,
+            lossless: value & 0x01 != 0,
         }
     }
 }
@@ -170,7 +158,16 @@ pub(crate) fn parse_segment_header(reader: &mut Reader<'_>, strict: bool) -> Res
 
     let data_length_raw = reader.read_u32().ok_or(ParseError::UnexpectedEof)?;
     let data_length = if data_length_raw == 0xFFFFFFFF {
-        if strict && segment_type != SegmentType::ImmediateGenericRegion {
+        let immediate_generic = matches!(
+            segment_type,
+            SegmentType::Region {
+                kind: RegionKind::Generic,
+                immediate: true,
+                lossless: false,
+            }
+        );
+
+        if strict && !immediate_generic {
             bail!(SegmentError::InvalidUnknownLength);
         }
 
@@ -255,7 +252,14 @@ mod tests {
 
         assert_eq!(header.segment_number, 32);
 
-        assert_eq!(header.segment_type, SegmentType::ImmediateTextRegion);
+        assert_eq!(
+            header.segment_type,
+            SegmentType::Region {
+                kind: RegionKind::Text,
+                immediate: true,
+                lossless: false,
+            }
+        );
 
         assert_eq!(header.referred_to_segments, vec![2, 30, 5]);
 

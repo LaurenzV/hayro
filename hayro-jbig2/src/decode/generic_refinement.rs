@@ -1,8 +1,8 @@
 use alloc::vec::Vec;
 
 use super::{
-    AdaptiveTemplatePixel, RefinementTemplate, RegionBitmap, RegionSegmentInfo,
-    parse_refinement_at_pixels, parse_region_segment_info,
+    AdaptiveTemplatePixel, RefinementTemplate, RegionSegmentInfo, parse_refinement_at_pixels,
+    parse_region_segment_info,
 };
 use crate::DecodeState;
 use crate::arithmetic_decoder::{ArithmeticDecoder, ArithmeticDecoderContext};
@@ -13,28 +13,6 @@ use crate::error::{FormatError, OverflowError, ParseError, RegionError, Result, 
 use crate::reader::Reader;
 
 pub(crate) fn decode(
-    header: &GenericRefinementRegionHeader<'_>,
-    reference: &Bitmap,
-    ctx: &mut DecodeState<'_>,
-) -> Result<RegionBitmap> {
-    let mut region = Bitmap::new_with(
-        header.region_info.width,
-        header.region_info.height,
-        header.region_info.x_location,
-        header.region_info.y_location,
-        false,
-        ctx.budget,
-    )?;
-
-    decode_into(header, reference, &mut region, ctx)?;
-
-    Ok(RegionBitmap {
-        bitmap: region,
-        combination_operator: header.region_info.combination_operator,
-    })
-}
-
-pub(crate) fn decode_into(
     header: &GenericRefinementRegionHeader<'_>,
     reference: &Bitmap,
     region: &mut Bitmap,

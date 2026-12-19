@@ -1,6 +1,4 @@
-use super::{
-    AdaptiveTemplatePixel, RegionBitmap, RegionSegmentInfo, Template, parse_region_segment_info,
-};
+use super::{AdaptiveTemplatePixel, RegionSegmentInfo, Template, parse_region_segment_info};
 use crate::DecodeState;
 use crate::arithmetic_decoder::{ArithmeticDecoder, ArithmeticDecoderContext};
 use crate::bitmap::{Bitmap, WORD_BITS, WORD_BYTES, WORD_SHIFT, Word};
@@ -27,27 +25,6 @@ impl Bitmap {
 }
 
 pub(crate) fn decode(
-    header: &GenericRegionHeader<'_>,
-    ctx: &mut DecodeState<'_>,
-) -> Result<RegionBitmap> {
-    let mut bitmap = Bitmap::new_with(
-        header.region_info.width,
-        header.region_info.height,
-        header.region_info.x_location,
-        header.region_info.y_location,
-        false,
-        ctx.budget,
-    )?;
-
-    decode_into(header, &mut bitmap, ctx)?;
-
-    Ok(RegionBitmap {
-        bitmap,
-        combination_operator: header.region_info.combination_operator,
-    })
-}
-
-pub(crate) fn decode_into(
     header: &GenericRegionHeader<'_>,
     bitmap: &mut Bitmap,
     ctx: &mut DecodeState<'_>,
