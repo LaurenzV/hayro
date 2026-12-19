@@ -36,7 +36,7 @@ impl TrueTypeFont {
 
     pub(crate) fn source(&self) -> OutlineSource {
         match &self.kind {
-            Kind::Embedded(e) => OutlineSource::Program(e.base_font.clone()),
+            Kind::Embedded(e) => OutlineSource::Program(e.program.clone()),
             Kind::Standard(s) => s.source(),
         }
     }
@@ -59,13 +59,13 @@ impl TrueTypeFont {
         let flags = e.font_flags;
 
         Some(OutlineFontData {
-            data: e.base_font.data().clone(),
+            data: e.program.data().clone(),
             cache_key,
             postscript_name: e.postscript_name.clone(),
-            weight: e.base_font.weight(),
-            is_italic: flags.contains(FontFlags::ITALIC) || e.base_font.is_italic(),
+            weight: e.program.weight(),
+            is_italic: flags.contains(FontFlags::ITALIC) || e.program.is_italic(),
             is_serif: flags.contains(FontFlags::SERIF),
-            is_monospace: flags.contains(FontFlags::FIXED_PITCH) || e.base_font.is_monospace(),
+            is_monospace: flags.contains(FontFlags::FIXED_PITCH) || e.program.is_monospace(),
         })
     }
 
@@ -102,7 +102,7 @@ enum Kind {
 
 #[derive(Debug)]
 struct EmbeddedKind {
-    base_font: FontProgram,
+    program: FontProgram,
     widths: Widths,
     font_flags: FontFlags,
     encoding: SimpleEncoding,
@@ -119,7 +119,7 @@ impl EmbeddedKind {
 
         let widths = Widths::new(dict, &descriptor)?;
         let encoding = SimpleEncoding::new(dict);
-        let base_font = descriptor
+        let program = descriptor
             .get::<Stream<'_>>(FONT_FILE2)
             .and_then(|stream| loader.programs.load(&stream))
             .filter(|program| program.kind() == ProgramKind::Sfnt)?;
@@ -133,7 +133,7 @@ impl EmbeddedKind {
         );
 
         let mut kind = Self {
-            base_font,
+            program,
             widths,
             font_flags,
             encoding,
@@ -141,8 +141,8 @@ impl EmbeddedKind {
             postscript_name,
             is_zapf_dingbats,
         };
-        let base_font = kind.base_font.clone();
-        let subtables = base_font.cmap_subtables();
+        let program = kind.program.clone();
+        let subtables = program.cmap_subtables();
         kind.code_to_glyph = Box::new(std::array::from_fn(|code| {
             kind.lookup_glyph(code as u8, &subtables)
         }));
@@ -170,7 +170,7 @@ impl EmbeddedKind {
         if self.encoding.is_builtin()
             && !self.is_non_symbolic()
             && let Some(unicode) = self
-                .base_font
+                .program
                 .glyph_name(self.map_code(code))
                 .and_then(|name| glyph_name_to_unicode(&name, self.is_zapf_dingbats))
         {
@@ -183,10 +183,10 @@ impl EmbeddedKind {
 
     fn lookup_glyph(&self, code: u8, subtables: &[CmapSubtable<'_>]) -> GlyphId {
         // Some PDFs mistakenly embed an OpenType font with CFF outlines.
-        if self.base_font.has_cff_outlines() {
+        if self.program.has_cff_outlines() {
             return self
                 .code_to_name(code)
-                .and_then(|name| self.base_font.glyph_by_name(name))
+                .and_then(|name| self.program.glyph_by_name(name))
                 .unwrap_or(GlyphId::NOTDEF);
         }
 
@@ -216,7 +216,7 @@ impl EmbeddedKind {
                         mac_os_roman::get_inverse(name).or_else(|| mac_roman::get_inverse(name))?;
                     find(CmapPlatform::Macintosh, 0, u32::from(mac_code))
                 })
-                .or_else(|| self.base_font.glyph_by_name(name))
+                .or_else(|| self.program.glyph_by_name(name))
                 .or_else(|| glyph_num_string(name).map(GlyphId::new))
         } else {
             subtables
@@ -235,7 +235,7 @@ impl EmbeddedKind {
 
     fn glyph_width(&self, code: u8) -> f32 {
         self.widths.get(code).unwrap_or_else(|| {
-            self.base_font
+            self.program
                 .advance_width(self.map_code(code))
                 .unwrap_or(0.0)
         })

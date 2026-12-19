@@ -66,7 +66,7 @@ impl StandardFont {
 
     /// Return the embedded substitute font data and its collection index for the standard font.
     #[cfg(feature = "embed-fonts")]
-    pub fn get_font_data(&self) -> (crate::FontData, u32) {
+    pub fn font_data(&self) -> (crate::FontData, u32) {
         use std::sync::Arc;
 
         let data = match self {
@@ -91,7 +91,7 @@ impl StandardFont {
         (Arc::new(data), 0)
     }
 
-    pub(crate) fn get_width(&self, mut name: &str) -> Option<f32> {
+    pub(crate) fn width(&self, mut name: &str) -> Option<f32> {
         // <https://github.com/apache/pdfbox/blob/129aafe26548c1ff935af9c55cb40a996186c35f/pdfbox/src/main/java/org/apache/pdfbox/pdmodel/font/PDSimpleFont.java#L340>
         if name == ".notdef" {
             return Some(250.0);
@@ -235,7 +235,7 @@ impl StandardKind {
     pub(crate) fn glyph_stretch(&self, glyph: GlyphId, code: u8) -> f64 {
         let standard_width = || {
             self.code_to_ps_name(code)
-                .and_then(|name| self.base_font.get_width(name))
+                .and_then(|name| self.base_font.width(name))
         };
         let actual = self
             .program
@@ -258,7 +258,7 @@ impl StandardKind {
     pub(crate) fn glyph_width(&self, code: u8) -> Option<f32> {
         self.widths.get(code).or_else(|| {
             self.code_to_ps_name(code)
-                .and_then(|c| self.base_font.get_width(c))
+                .and_then(|c| self.base_font.width(c))
         })
     }
 

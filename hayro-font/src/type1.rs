@@ -145,8 +145,7 @@ impl EmbeddedKind {
     fn glyph_width(&self, code: u8) -> Option<f32> {
         self.widths.get(code).or_else(|| {
             let sf = self.standard_font?;
-            self.code_to_ps_name(code)
-                .and_then(|name| sf.get_width(name))
+            self.code_to_ps_name(code).and_then(|name| sf.width(name))
         })
     }
 

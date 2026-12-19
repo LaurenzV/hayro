@@ -29,7 +29,7 @@ pub(crate) struct Type0Font {
     encoding: CMap,
     to_unicode: UnicodeMap,
     widths2: Widths<[f32; 3]>,
-    cid_to_gid_map: CidToGIdMap,
+    cid_to_gid_map: CidToGidMap,
     postscript_name: Option<String>,
     font_flags: FontFlags,
     fallback: bool,
@@ -102,7 +102,7 @@ impl Type0Font {
             .and_then(|a| read_widths2(&a))
             .unwrap_or_default();
         let needs_inverse = program.kind() == ProgramKind::Cff && program.is_cid_keyed();
-        let cid_to_gid_map = CidToGIdMap::new(&descendant_font, needs_inverse).unwrap_or_default();
+        let cid_to_gid_map = CidToGidMap::new(&descendant_font, needs_inverse).unwrap_or_default();
         let to_unicode = UnicodeMap::new(dict, character_collection.as_ref(), cmap_resolver);
 
         let postscript_name = dict
@@ -149,7 +149,7 @@ impl Type0Font {
             ProgramKind::Cff => {
                 if self.program.is_cid_keyed() {
                     // Acrobat applies `CIDToGIDMap`s to CFF fonts inversely (pdf.js PR 15563).
-                    if matches!(self.cid_to_gid_map, CidToGIdMap::Identity) {
+                    if matches!(self.cid_to_gid_map, CidToGidMap::Identity) {
                         self.program.glyph_by_cid(cid).unwrap_or(GlyphId::NOTDEF)
                     } else {
                         GlyphId::new(self.cid_to_gid_map.inverse_map(GlyphId::new(cid)) as u32)
@@ -339,7 +339,7 @@ impl UnicodeMap {
 }
 
 #[derive(Debug, Default)]
-enum CidToGIdMap {
+enum CidToGidMap {
     #[default]
     Identity,
     Mapped {
@@ -348,7 +348,7 @@ enum CidToGIdMap {
     },
 }
 
-impl CidToGIdMap {
+impl CidToGidMap {
     fn new(dict: &Dict<'_>, with_inverse: bool) -> Option<Self> {
         if let Some(name) = dict.get::<Name<'_>>(CID_TO_GID_MAP) {
             if name.deref() == IDENTITY {
@@ -576,7 +576,7 @@ mod tests {
                 FontQuery::Standard(s) => format!("{s:?}"),
                 FontQuery::Fallback(f) => format!("{:?}", f.character_collection.as_ref()?.family),
             });
-            Some(StandardFont::Helvetica.get_font_data())
+            Some(StandardFont::Helvetica.font_data())
         });
         let cmap_resolver: CMapResolverFn = Arc::new(|_| None);
 
