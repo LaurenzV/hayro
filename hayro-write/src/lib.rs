@@ -10,7 +10,7 @@ well-documented.
 
 mod primitive;
 
-use crate::primitive::{WriteDirect, WriteIndirect};
+use crate::primitive::{WriteDirect, write_indirect};
 use flate2::Compression;
 use flate2::write::ZlibEncoder;
 use hayro_syntax::object::ObjRef;
@@ -273,7 +273,7 @@ fn write_xobject(
         i[5] as f32,
     ]);
 
-    serialize_resources(page.resources(), ctx, &mut x_object);
+    serialize_resources(page.resources(), ctx, x_object.resources());
 
     let raw_dict = page.raw();
 
@@ -328,7 +328,7 @@ fn write_page(
         group.write_direct(pdf_page.insert(Name(GROUP)), ctx);
     }
 
-    serialize_resources(page.resources(), ctx, &mut pdf_page);
+    serialize_resources(page.resources(), ctx, pdf_page.resources());
 
     pdf_page.finish();
 }
@@ -338,7 +338,7 @@ fn write_dependencies(chunk: &mut Chunk, ctx: &mut ExtractionContext<'_>) {
         if let Some(object) = ctx.pdf.xref().get::<Object<'_>>(ref_.into())
             && let Some(new_ref) = ctx.map_ref(ref_)
         {
-            object.write_indirect(chunk, new_ref, ctx);
+            write_indirect(&object, chunk, new_ref, ctx);
         }
     }
 }
@@ -352,48 +352,28 @@ fn deflate_encode(data: &[u8]) -> Vec<u8> {
     e.finish().unwrap()
 }
 
+// Written even when empty: /Resources is required and nothing can be inherited.
 fn serialize_resources(
     resources: &Resources<'_>,
     ctx: &mut ExtractionContext<'_>,
-    writer: &mut impl ResourcesExt,
+    mut output: pdf_writer::writers::Resources<'_>,
 ) {
-    // Written even when empty: /Resources is required and nothing can be inherited.
-    let mut output = writer.resources();
+    for (dict, key) in [
+        (&resources.ext_g_states, EXT_G_STATE),
+        (&resources.shadings, SHADING),
+        (&resources.patterns, PATTERN),
+        (&resources.x_objects, XOBJECT),
+        (&resources.color_spaces, COLORSPACE),
+        (&resources.fonts, FONT),
+        (&resources.properties, PROPERTIES),
+    ] {
+        if !dict.is_empty() {
+            let mut output = output.insert(Name(key)).dict();
 
-    macro_rules! write {
-        ($name:ident, $key:expr) => {
-            if !resources.$name.is_empty() {
-                let mut dict = output.insert(Name($key)).dict();
-
-                for (name, obj) in resources.$name.entries() {
-                    obj.write_direct(dict.insert(Name(name.deref())), ctx);
-                }
+            for (name, obj) in dict.entries() {
+                obj.write_direct(output.insert(Name(name.deref())), ctx);
             }
-        };
-    }
-
-    write!(ext_g_states, EXT_G_STATE);
-    write!(shadings, SHADING);
-    write!(patterns, PATTERN);
-    write!(x_objects, XOBJECT);
-    write!(color_spaces, COLORSPACE);
-    write!(fonts, FONT);
-    write!(properties, PROPERTIES);
-}
-
-trait ResourcesExt {
-    fn resources(&mut self) -> pdf_writer::writers::Resources<'_>;
-}
-
-impl ResourcesExt for pdf_writer::writers::Page<'_> {
-    fn resources(&mut self) -> pdf_writer::writers::Resources<'_> {
-        Self::resources(self)
-    }
-}
-
-impl ResourcesExt for pdf_writer::writers::FormXObject<'_> {
-    fn resources(&mut self) -> pdf_writer::writers::Resources<'_> {
-        Self::resources(self)
+        }
     }
 }
 
