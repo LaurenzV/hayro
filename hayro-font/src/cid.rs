@@ -317,7 +317,7 @@ impl Type0Font {
         let to_unicode = self.to_unicode.as_ref()?;
 
         let unicode = to_unicode.lookup_bf_string(key).or_else(|| {
-            for len in 0..4 {
+            for len in 1..=4 {
                 if let Some(code) = to_unicode.lookup_cid_code(key, len)
                     && let Some(code) = char::from_u32(code)
                 {
