@@ -528,6 +528,11 @@ impl XRef {
             EntryType::Normal(offset) => {
                 ctx.set_in_object_stream(false);
                 r.jump(offset);
+                // Some producers write the offset of the end-of-line byte before
+                // the object header rather than of the header itself. Skipping
+                // whitespace here keeps such a file readable instead of sending it
+                // down the repair path, whose scan can lose objects.
+                r.skip_white_spaces_and_comments();
 
                 if let Some(object) = r.read_with_context::<IndirectObject<T>>(&ctx) {
                     if object.id() == &id {
@@ -1203,6 +1208,48 @@ mod tests {
         let data = b"xref\n0 999999999999999999999\ntrailer\n<<>>";
         let mut reader = Reader::new(data);
         assert!(read_xref_table_trailer(&mut reader, &ReaderContext::dummy()).is_none());
+    }
+
+    fn pdf_with_offsets_one_byte_early() -> Vec<u8> {
+        let mut body = String::from("%PDF-1.4\n");
+        let mut offsets = Vec::new();
+        let objects = [
+            (1u32, "<< /Type /Catalog /Pages 2 0 R >>"),
+            (2, "<< /Type /Pages /Kids [3 0 R] /Count 1 >>"),
+            (3, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 10 10] >>"),
+        ];
+        for (num, obj) in objects {
+            offsets.push(body.len() - 1);
+            body.push_str(&format!("{num} 0 obj\n{obj}\nendobj\n"));
+        }
+        let xref_pos = body.len();
+        body.push_str("xref\n0 4\n0000000000 65535 f \n");
+        for off in &offsets {
+            body.push_str(&format!("{off:010} 00000 n \n"));
+        }
+        body.push_str(&format!(
+            "trailer\n<< /Size 4 /Root 1 0 R >>\nstartxref\n{xref_pos}\n%%EOF\n"
+        ));
+        body.into_bytes()
+    }
+
+    #[test]
+    fn an_offset_one_byte_before_the_header_still_reads_the_object() {
+        let data = pdf_with_offsets_one_byte_early();
+        let xref = root_xref(data.into(), b"").unwrap();
+        let catalog = xref.get::<Dict<'_>>(ObjectIdentifier::new(1, 0));
+        assert!(
+            catalog.is_some(),
+            "the catalog should read through an offset that points at the byte before the header"
+        );
+        let repaired = match &xref.0 {
+            Inner::Some(r) => r.map.get().repaired,
+            Inner::Dummy => false,
+        };
+        assert!(
+            !repaired,
+            "a document whose objects all read should not be sent down the repair path"
+        );
     }
 
     #[test]
