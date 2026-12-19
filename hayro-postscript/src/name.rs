@@ -49,7 +49,7 @@ impl<'a> Name<'a> {
 pub(crate) fn parse_literal<'a>(r: &mut Reader<'a>) -> Option<&'a [u8]> {
     r.forward_tag(b"/")?;
     let start = r.offset();
-    while r.eat(is_regular).is_some() {}
+    r.forward_while(is_regular);
     r.range(start..r.offset())
 }
 
