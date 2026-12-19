@@ -71,8 +71,7 @@ pub struct Type3Font<'a> {
     missing_width: f32,
     encoding: SimpleEncoding,
     dict: Dict<'a>,
-    char_procs: FxHashMap<String, Stream<'a>>,
-    glyph_names: Vec<String>,
+    char_procs: Vec<(String, Stream<'a>)>,
     matrix: Affine,
     to_unicode: Option<CMap>,
 }
@@ -97,7 +96,7 @@ impl<'a> Type3Font<'a> {
                 .unwrap_or([0.001, 0.0, 0.0, 0.001, 0.0, 0.0]),
         );
 
-        let char_procs = {
+        let mut char_procs = {
             let mut procs = FxHashMap::default();
             let dict = dict.get::<Dict<'_>>(CHAR_PROCS).unwrap_or_default();
 
@@ -107,17 +106,14 @@ impl<'a> Type3Font<'a> {
                 }
             }
 
-            procs
+            procs.into_iter().collect::<Vec<_>>()
         };
+        // Glyph IDs are indices into `char_procs` plus one, keeping 0 for `.notdef`.
+        char_procs.sort_unstable_by(|(a, _), (b, _)| a.cmp(b));
 
         let to_unicode = read_to_unicode(dict, cmap_resolver);
 
-        // Glyph IDs are indices into `glyph_names` plus one, keeping 0 for `.notdef`.
-        let mut glyph_names = char_procs.keys().cloned().collect::<Vec<_>>();
-        glyph_names.sort_unstable();
-
         Some(Self {
-            glyph_names,
             encoding,
             char_procs,
             widths,
@@ -140,8 +136,8 @@ impl<'a> Type3Font<'a> {
         self.code_to_ps_name(code)
             .and_then(|name| {
                 let index = self
-                    .glyph_names
-                    .binary_search_by(|n| n.as_str().cmp(name))
+                    .char_procs
+                    .binary_search_by(|(n, _)| n.as_str().cmp(name))
                     .ok()?;
                 Some(GlyphId::new(index as u32 + 1))
             })
@@ -149,10 +145,10 @@ impl<'a> Type3Font<'a> {
     }
 
     fn glyph_program(&self, glyph: GlyphId) -> Option<&Stream<'a>> {
-        let name = self
-            .glyph_names
+        let (_, program) = self
+            .char_procs
             .get((glyph.to_u32() as usize).checked_sub(1)?)?;
-        self.char_procs.get(name)
+        Some(program)
     }
 
     fn char_code_to_unicode(&self, char_code: u32) -> Option<BfString> {
