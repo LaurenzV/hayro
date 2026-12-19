@@ -121,6 +121,13 @@ impl DecodedImage<'_> {
 
     /// Store the decoded image as interleaved 8-bit samples into `buf`, which must fit exactly.
     pub fn store_u8_into(&self, buf: &mut [u8]) -> core::result::Result<(), Cancelled> {
+        let components = self.components();
+        assert_eq!(
+            buf.len(),
+            components[0].samples().len() * components.len(),
+            "buffer has the wrong size"
+        );
+
         interleave_and_convert(self, buf)
     }
 }
@@ -663,8 +670,6 @@ fn interleave_and_convert(
 
     let max_len = components[0].container.truncated().len();
 
-    let mut output_iter = buf.iter_mut();
-
     fn to_u8_scale(bit_depth: u8) -> f32 {
         255.0 / ((1_u32 << bit_depth) - 1) as f32
     }
@@ -674,7 +679,6 @@ fn interleave_and_convert(
         && !components.iter().any(|c| c.is_signed)
     {
         let scale = to_u8_scale(bit_depth);
-        let max_len = max_len.min(buf.len() / num_components);
         let mut start = 0;
         while start < max_len {
             cancel.check()?;
@@ -704,14 +708,15 @@ fn interleave_and_convert(
             })
             .collect::<Vec<_>>();
 
-        for sample in 0..max_len {
+        for (sample, out) in buf.chunks_exact_mut(num_components).enumerate() {
             if sample % CHUNK == 0 {
                 cancel.check()?;
             }
 
-            for (channel, (offset, scale)) in components.iter().zip(&conversions) {
-                *output_iter.next().unwrap() =
-                    math::round_to_u8((channel.container[sample] + offset) * scale);
+            for ((value, channel), (offset, scale)) in
+                out.iter_mut().zip(components).zip(&conversions)
+            {
+                *value = math::round_to_u8((channel.container[sample] + offset) * scale);
             }
         }
     }
