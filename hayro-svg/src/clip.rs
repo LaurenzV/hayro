@@ -3,18 +3,6 @@ use crate::{Id, SvgRenderer};
 use hayro_interpret::FillRule;
 use kurbo::{BezPath, Rect};
 
-pub(crate) enum CachedClipPath {
-    Path {
-        path: BezPath,
-        fill_rule: FillRule,
-        parent: Option<Id>,
-    },
-    Rect {
-        rect: Rect,
-        parent: Option<Id>,
-    },
-}
-
 impl SvgRenderer<'_> {
     pub(crate) fn write_clip_path_defs(&mut self) {
         if self.clip_paths.is_empty() {
@@ -68,4 +56,16 @@ impl SvgRenderer<'_> {
 
         self.xml.end_element();
     }
+}
+
+pub(crate) enum CachedClipPath {
+    Path {
+        path: BezPath,
+        fill_rule: FillRule,
+        parent: Option<Id>,
+    },
+    Rect {
+        rect: Rect,
+        parent: Option<Id>,
+    },
 }

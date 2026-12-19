@@ -8,33 +8,6 @@ use hayro_interpret::{CacheKey, FillRule, Paint, StrokeProps};
 use image::{DynamicImage, ImageBuffer};
 use kurbo::{Affine, Rect, Shape};
 
-#[derive(Clone)]
-pub(crate) struct CachedTilingPattern<'a> {
-    pub(crate) transform: Affine,
-    pub(crate) tiling_pattern: TilingPattern<'a>,
-}
-
-pub(crate) struct CachedShadingPattern {
-    pub(crate) transform: Affine,
-    pub(crate) paint: CachedShadingPaint,
-    pub(crate) clip_path: Option<Id>,
-    pub(crate) bbox: Rect,
-}
-
-pub(crate) enum CachedShadingPaint {
-    Raster { shading: Id },
-    NativeGradient { gradient: Id },
-}
-
-pub(crate) struct CachedNativeGradient {
-    pub(crate) gradient: SvgGradient,
-}
-
-pub(crate) struct CachedShading {
-    pub(crate) pattern: ShadingPattern,
-    pub(crate) bbox: Rect,
-}
-
 impl<'a> SvgRenderer<'a> {
     pub(crate) fn write_paint(
         &mut self,
@@ -80,125 +53,6 @@ impl<'a> SvgRenderer<'a> {
 
         if stroke_alpha != 1.0 {
             self.xml.write_attribute("stroke-opacity", &stroke_alpha);
-        }
-    }
-
-    fn svg_paint(
-        &mut self,
-        paint: &Paint<'a>,
-        path_bbox: &impl Fn() -> Rect,
-        path_transform: Affine,
-        stroke_props: Option<&StrokeProps>,
-    ) -> (String, f32) {
-        match &paint {
-            Paint::Color(c) => {
-                let rgba8 = c.to_rgba().to_rgba8();
-                let color = format!(
-                    "#{}",
-                    rgba8[0..3]
-                        .iter()
-                        .map(|b| format!("{b:02x}"))
-                        .collect::<String>()
-                );
-                let alpha = rgba8[3] as f32 / 255.0;
-
-                (color, alpha)
-            }
-            Paint::Pattern(p) => {
-                let id = match p.as_ref() {
-                    Pattern::Shading(s) => {
-                        const NATIVE_GRADIENT_TOLERANCE: f32 = 0.01;
-
-                        let mut basic_bbox = path_bbox();
-
-                        if let Some(stroke_width) = stroke_props.map(|s| s.line_width) {
-                            basic_bbox =
-                                basic_bbox.inflate(stroke_width as f64, stroke_width as f64);
-                        }
-
-                        let bbox = (path_transform * basic_bbox.to_path(0.0)).bounding_box();
-                        let shading_key = hash128(&(
-                            s.cache_key(),
-                            bbox.x0.to_bits(),
-                            bbox.x1.to_bits(),
-                            bbox.y0.to_bits(),
-                            bbox.y1.to_bits(),
-                        ));
-
-                        let encoded = s.encode();
-                        let shading_paint = if let EncodedShadingType::RadialAxial(gradient) =
-                            &encoded.shading_type
-                            && let Some(native) =
-                                gradient.as_svg_gradient(&encoded, NATIVE_GRADIENT_TOLERANCE)
-                        {
-                            let gradient_key = gradient_key(&native);
-                            let gradient_id =
-                                self.gradients
-                                    .insert_with(gradient_key, || CachedNativeGradient {
-                                        gradient: native,
-                                    });
-
-                            CachedShadingPaint::NativeGradient {
-                                gradient: gradient_id,
-                            }
-                        } else {
-                            let shading_id =
-                                self.shadings.insert_with(shading_key, || CachedShading {
-                                    pattern: s.clone(),
-                                    bbox,
-                                });
-
-                            CachedShadingPaint::Raster {
-                                shading: shading_id,
-                            }
-                        };
-
-                        let clip_path = s.shading.clip_path.clone().map(|path| {
-                            self.clip_paths.insert(CachedClipPath::Path {
-                                path,
-                                fill_rule: FillRule::NonZero,
-                                parent: None,
-                            })
-                        });
-
-                        let inverse_transform = path_transform.inverse();
-
-                        let pattern_key = (shading_key, inverse_transform).cache_key();
-
-                        self.shading_patterns
-                            .insert_with(pattern_key, || CachedShadingPattern {
-                                transform: inverse_transform,
-                                bbox,
-                                clip_path,
-                                paint: shading_paint,
-                            })
-                    }
-                    Pattern::Tiling(t) => {
-                        let inverse_transform = path_transform.inverse();
-                        let cache_key = (t.cache_key(), inverse_transform).cache_key();
-
-                        if !self.tiling_patterns.contains(cache_key) {
-                            self.with_dummy(|r| {
-                                t.interpret(r, Affine::translate((-t.bbox.x0, -t.bbox.y0)));
-                            });
-                        }
-
-                        self.tiling_patterns
-                            .insert_with(cache_key, || CachedTilingPattern {
-                                transform: inverse_transform,
-                                tiling_pattern: *t.clone(),
-                            })
-                    }
-                };
-
-                // The opacity of a shading pattern is applied to its colors.
-                let opacity = match p.as_ref() {
-                    Pattern::Shading(_) => 1.0,
-                    Pattern::Tiling(t) => t.opacity,
-                };
-
-                (format!("url(#{id})"), opacity)
-            }
         }
     }
 
@@ -340,14 +194,152 @@ impl<'a> SvgRenderer<'a> {
 
         self.xml.end_element();
     }
+
+    fn svg_paint(
+        &mut self,
+        paint: &Paint<'a>,
+        path_bbox: &impl Fn() -> Rect,
+        path_transform: Affine,
+        stroke_props: Option<&StrokeProps>,
+    ) -> (String, f32) {
+        match &paint {
+            Paint::Color(c) => {
+                let rgba8 = c.to_rgba().to_rgba8();
+                let color = format!(
+                    "#{}",
+                    rgba8[0..3]
+                        .iter()
+                        .map(|b| format!("{b:02x}"))
+                        .collect::<String>()
+                );
+                let alpha = rgba8[3] as f32 / 255.0;
+
+                (color, alpha)
+            }
+            Paint::Pattern(p) => {
+                let id = match p.as_ref() {
+                    Pattern::Shading(s) => {
+                        const NATIVE_GRADIENT_TOLERANCE: f32 = 0.01;
+
+                        let mut basic_bbox = path_bbox();
+
+                        if let Some(stroke_width) = stroke_props.map(|s| s.line_width) {
+                            basic_bbox =
+                                basic_bbox.inflate(stroke_width as f64, stroke_width as f64);
+                        }
+
+                        let bbox = (path_transform * basic_bbox.to_path(0.0)).bounding_box();
+                        let shading_key = hash128(&(
+                            s.cache_key(),
+                            bbox.x0.to_bits(),
+                            bbox.x1.to_bits(),
+                            bbox.y0.to_bits(),
+                            bbox.y1.to_bits(),
+                        ));
+
+                        let encoded = s.encode();
+                        let shading_paint = if let EncodedShadingType::RadialAxial(gradient) =
+                            &encoded.shading_type
+                            && let Some(native) =
+                                gradient.as_svg_gradient(&encoded, NATIVE_GRADIENT_TOLERANCE)
+                        {
+                            let gradient_key = gradient_key(&native);
+                            let gradient_id =
+                                self.gradients
+                                    .insert_with(gradient_key, || CachedNativeGradient {
+                                        gradient: native,
+                                    });
+
+                            CachedShadingPaint::NativeGradient {
+                                gradient: gradient_id,
+                            }
+                        } else {
+                            let shading_id =
+                                self.shadings.insert_with(shading_key, || CachedShading {
+                                    pattern: s.clone(),
+                                    bbox,
+                                });
+
+                            CachedShadingPaint::Raster {
+                                shading: shading_id,
+                            }
+                        };
+
+                        let clip_path = s.shading.clip_path.clone().map(|path| {
+                            self.clip_paths.insert(CachedClipPath::Path {
+                                path,
+                                fill_rule: FillRule::NonZero,
+                                parent: None,
+                            })
+                        });
+
+                        let inverse_transform = path_transform.inverse();
+
+                        let pattern_key = (shading_key, inverse_transform).cache_key();
+
+                        self.shading_patterns
+                            .insert_with(pattern_key, || CachedShadingPattern {
+                                transform: inverse_transform,
+                                bbox,
+                                clip_path,
+                                paint: shading_paint,
+                            })
+                    }
+                    Pattern::Tiling(t) => {
+                        let inverse_transform = path_transform.inverse();
+                        let cache_key = (t.cache_key(), inverse_transform).cache_key();
+
+                        if !self.tiling_patterns.contains(cache_key) {
+                            self.with_dummy(|r| {
+                                t.interpret(r, Affine::translate((-t.bbox.x0, -t.bbox.y0)));
+                            });
+                        }
+
+                        self.tiling_patterns
+                            .insert_with(cache_key, || CachedTilingPattern {
+                                transform: inverse_transform,
+                                tiling_pattern: *t.clone(),
+                            })
+                    }
+                };
+
+                // The opacity of a shading pattern is applied to its colors.
+                let opacity = match p.as_ref() {
+                    Pattern::Shading(_) => 1.0,
+                    Pattern::Tiling(t) => t.opacity,
+                };
+
+                (format!("url(#{id})"), opacity)
+            }
+        }
+    }
 }
 
-fn rgba_to_hex(color: [f32; 4]) -> String {
-    let r = (color[0].clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
-    let g = (color[1].clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
-    let b = (color[2].clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
+#[derive(Clone)]
+pub(crate) struct CachedTilingPattern<'a> {
+    pub(crate) transform: Affine,
+    pub(crate) tiling_pattern: TilingPattern<'a>,
+}
 
-    format!("#{r:02x}{g:02x}{b:02x}")
+pub(crate) struct CachedShadingPattern {
+    pub(crate) transform: Affine,
+    pub(crate) paint: CachedShadingPaint,
+    pub(crate) clip_path: Option<Id>,
+    pub(crate) bbox: Rect,
+}
+
+pub(crate) enum CachedShadingPaint {
+    Raster { shading: Id },
+    NativeGradient { gradient: Id },
+}
+
+pub(crate) struct CachedNativeGradient {
+    pub(crate) gradient: SvgGradient,
+}
+
+pub(crate) struct CachedShading {
+    pub(crate) pattern: ShadingPattern,
+    pub(crate) bbox: Rect,
 }
 
 fn gradient_key(gradient: &SvgGradient) -> u128 {
@@ -444,4 +436,12 @@ fn write_gradient(xml: &mut xmlwriter::XmlWriter, id: &str, gradient: &SvgGradie
     }
 
     xml.end_element();
+}
+
+fn rgba_to_hex(color: [f32; 4]) -> String {
+    let r = (color[0].clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
+    let g = (color[1].clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
+    let b = (color[2].clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
+
+    format!("#{r:02x}{g:02x}{b:02x}")
 }
