@@ -114,12 +114,10 @@ impl Type0Font {
             && let Some(cc) = character_collection.as_ref()
             && let Some(ucs2_name) = cc.family.ucs2_cmap()
             && let Some(data) = (cmap_resolver)(ucs2_name)
+            && let Some(ucs2_cmap) = CMap::parse(data, &**cmap_resolver)
         {
-            let resolver = cmap_resolver.clone();
-            if let Some(ucs2_cmap) = CMap::parse(data, move |n| (resolver)(n)) {
-                to_unicode = Some(ucs2_cmap);
-                to_unicode_is_cid_indexed = true;
-            }
+            to_unicode = Some(ucs2_cmap);
+            to_unicode_is_cid_indexed = true;
         }
 
         let postscript_name = dict
@@ -550,11 +548,7 @@ fn read_encoding(object: &Object<'_>, cmap_resolver: &CMapResolverFn, depth: u32
             match cmap_type {
                 hayro_cmap::CMapName::IdentityH => Some(CMap::identity_h()),
                 hayro_cmap::CMapName::IdentityV => Some(CMap::identity_v()),
-                _ => {
-                    let data = (cmap_resolver)(cmap_type)?;
-                    let resolver = cmap_resolver.clone();
-                    CMap::parse(data, move |n| (resolver)(n))
-                }
+                _ => CMap::parse((cmap_resolver)(cmap_type)?, &**cmap_resolver),
             }
         }
         Object::Stream(s) => {
@@ -565,9 +559,7 @@ fn read_encoding(object: &Object<'_>, cmap_resolver: &CMapResolverFn, depth: u32
                 return CMap::parse_with_base(&s.decoded_data().ok()?, base);
             }
 
-            let decoded = s.decoded_data().ok()?;
-            let resolver = cmap_resolver.clone();
-            CMap::parse(&decoded, move |n| (resolver)(n))
+            CMap::parse(&s.decoded_data().ok()?, &**cmap_resolver)
         }
         _ => None,
     }

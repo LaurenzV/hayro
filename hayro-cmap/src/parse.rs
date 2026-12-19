@@ -10,11 +10,10 @@ use crate::{
     MAX_NESTING_DEPTH, Metadata, PartitionedRanges, Range, WritingMode,
 };
 
-pub(crate) fn parse_inner<'a>(
-    data: &[u8],
-    get_cmap: impl Fn(CMapName<'_>) -> Option<&'a [u8]> + Clone + 'a,
-    depth: u32,
-) -> Option<CMap> {
+pub(crate) fn parse_inner<'a, F>(data: &[u8], get_cmap: &F, depth: u32) -> Option<CMap>
+where
+    F: Fn(CMapName<'_>) -> Option<&'a [u8]> + ?Sized,
+{
     if depth >= MAX_NESTING_DEPTH {
         return None;
     }
@@ -24,15 +23,15 @@ pub(crate) fn parse_inner<'a>(
         return bcmap::parse(data, get_cmap, depth);
     }
 
-    parse_text(data, None, |name| {
-        parse_inner(get_cmap(name)?, get_cmap.clone(), depth + 1)
+    parse_text(data, None, &|name| {
+        parse_inner(get_cmap(name)?, get_cmap, depth + 1)
     })
 }
 
 pub(crate) fn parse_text(
     data: &[u8],
     supplied_base: Option<CMap>,
-    get_cmap: impl Fn(CMapName<'_>) -> Option<CMap>,
+    get_cmap: &dyn Fn(CMapName<'_>) -> Option<CMap>,
 ) -> Option<CMap> {
     let mut scanner = Scanner::new(data);
     let mut ctx = Context {

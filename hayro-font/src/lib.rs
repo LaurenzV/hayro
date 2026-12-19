@@ -683,7 +683,7 @@ fn glyph_name_to_unicode(name: &str, is_zapf_dingbats: bool) -> Option<BfString>
         }
     }
 
-    bf_string_from_str(&out)
+    BfString::from_string(out)
 }
 
 fn unicode_from_name(name: &str) -> Option<char> {
@@ -707,10 +707,7 @@ fn read_to_unicode(dict: &Dict<'_>, cmap_resolver: &CMapResolverFn) -> Option<CM
                 .and_then(|name| (cmap_resolver)(CMapName::from_bytes(name.as_ref())))
                 .map(|d| Cow::Owned(d.to_vec()))
         })
-        .and_then(|data| {
-            let cmap_resolver = cmap_resolver.clone();
-            CMap::parse(&data, move |name| (cmap_resolver)(name))
-        })
+        .and_then(|data| CMap::parse(&data, &**cmap_resolver))
 }
 
 fn normalized_glyph_name(mut name: &str) -> &str {
@@ -777,15 +774,6 @@ fn parse_uppercase_hex(digits: &[u8]) -> Option<u32> {
 
         Some(value * 16 + u32::from(digit))
     })
-}
-
-fn bf_string_from_str(s: &str) -> Option<BfString> {
-    let mut chars = s.chars();
-    match (chars.next(), chars.next()) {
-        (Some(c), None) => Some(BfString::Char(c)),
-        (Some(_), Some(_)) => Some(BfString::String(s.to_string())),
-        (None, _) => None,
-    }
 }
 
 #[cfg(test)]

@@ -45,16 +45,16 @@ pub struct CMap {
 
 impl CMap {
     /// Parse a cmap, resolving `usecmap` references via `get_cmap`.
-    pub fn parse<'a>(
-        data: &[u8],
-        get_cmap: impl Fn(CMapName<'_>) -> Option<&'a [u8]> + Clone + 'a,
-    ) -> Option<Self> {
+    pub fn parse<'a, F>(data: &[u8], get_cmap: &F) -> Option<Self>
+    where
+        F: Fn(CMapName<'_>) -> Option<&'a [u8]> + ?Sized,
+    {
         parse::parse_inner(data, get_cmap, 0)
     }
 
     /// Parse a cmap that is based on `base`, ignoring its own `usecmap`.
     pub fn parse_with_base(data: &[u8], base: Self) -> Option<Self> {
-        parse::parse_text(data, Some(base), |_| None)
+        parse::parse_text(data, Some(base), &|_| None)
     }
 
     /// Create an Identity-H cmap.
@@ -96,30 +96,30 @@ impl CMap {
     pub fn lookup_cid_code(&self, code: u32, byte_len: u8) -> Option<Cid> {
         // Codespace ranges are deliberately not checked first, matching Acrobat.
         for cmap in self.chain() {
-            if let Some(entry) = find_in_ranges(cmap.cid_ranges.get(byte_len)?, code) {
+            if let Some(entry) = find_cid_range(cmap.cid_ranges.get(byte_len)?, code) {
                 return entry.cid_start.checked_add(code - entry.range.start);
             }
         }
 
         for cmap in self.chain() {
-            if let Some(entry) = find_in_ranges(cmap.notdef_ranges.get(byte_len)?, code) {
+            if let Some(entry) = find_cid_range(cmap.notdef_ranges.get(byte_len)?, code) {
                 return Some(entry.cid_start);
             }
         }
 
         // Some files map text codes via bf chars (pdfjs_bug920426).
-        for cmap in self.chain() {
-            if let Some(BfString::Char(lookup)) = cmap.lookup_bf_string_inner(code, false) {
-                return Some(lookup as u32);
-            }
-        }
-
-        None
+        self.chain()
+            .find_map(|cmap| match cmap.bf_entry(code)?.bf_string(code)? {
+                BfString::Char(c) => Some(u32::from(c)),
+                BfString::String(_) => None,
+            })
     }
 
     /// Look up the bf string of a character code.
     pub fn lookup_bf_string(&self, code: u32) -> Option<BfString> {
-        self.lookup_bf_string_inner(code, true)
+        self.chain()
+            .find_map(|cmap| cmap.bf_entry(code))?
+            .bf_string(code)
     }
 
     fn chain(&self) -> impl Iterator<Item = &Self> {
@@ -161,36 +161,8 @@ impl CMap {
         }
     }
 
-    fn lookup_bf_string_inner(&self, code: u32, recurse: bool) -> Option<BfString> {
-        if let Some(entry) = find_in_ranges(&self.bf_entries, code) {
-            let offset = u16::try_from(code - entry.range.start).ok()?;
-
-            fn decode_utf16(units: &[u16]) -> Option<BfString> {
-                let mut iter = core::char::decode_utf16(units.iter().copied());
-                let first = iter.next()?.ok()?;
-
-                if iter.next().is_none() {
-                    Some(BfString::Char(first))
-                } else {
-                    let s = String::from_utf16(units).ok()?;
-                    Some(BfString::String(s))
-                }
-            }
-
-            return if offset == 0 {
-                Some(decode_utf16(&entry.dst_base)?)
-            } else {
-                let mut units = entry.dst_base.clone();
-                *units.last_mut()? = units.last()?.checked_add(offset)?;
-                Some(decode_utf16(&units)?)
-            };
-        }
-
-        if recurse {
-            self.base.as_ref()?.lookup_bf_string(code)
-        } else {
-            None
-        }
+    fn bf_entry(&self, code: u32) -> Option<&BfRange> {
+        find_in_ranges(&self.bf_entries, code, |entry| &entry.range)
     }
 }
 
@@ -641,12 +613,6 @@ impl CidRange {
     }
 }
 
-impl HasRange for CidRange {
-    fn range(&self) -> &Range {
-        &self.range
-    }
-}
-
 /// A Unicode value decoded from a cmap.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BfString {
@@ -654,6 +620,18 @@ pub enum BfString {
     Char(char),
     /// A UTF-8 string.
     String(String),
+}
+
+impl BfString {
+    /// Create a `BfString` from a string, or return `None` if the string is empty.
+    pub fn from_string(s: String) -> Option<Self> {
+        let mut chars = s.chars();
+        match (chars.next(), chars.next()) {
+            (Some(c), None) => Some(Self::Char(c)),
+            (Some(_), Some(_)) => Some(Self::String(s)),
+            (None, _) => None,
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -701,22 +679,40 @@ struct BfRange {
     pub(crate) dst_base: Vec<u16>,
 }
 
-impl HasRange for BfRange {
-    fn range(&self) -> &Range {
-        &self.range
+impl BfRange {
+    fn bf_string(&self, code: u32) -> Option<BfString> {
+        let offset = u16::try_from(code - self.range.start).ok()?;
+        let (last, rest) = self.dst_base.split_last()?;
+        let units = rest
+            .iter()
+            .copied()
+            .chain(core::iter::once(last.checked_add(offset)?));
+
+        let mut chars = core::char::decode_utf16(units.clone());
+        let first = chars.next()?.ok()?;
+
+        if chars.next().is_none() {
+            return Some(BfString::Char(first));
+        }
+
+        let s = core::char::decode_utf16(units)
+            .collect::<Result<String, _>>()
+            .ok()?;
+
+        Some(BfString::String(s))
     }
 }
 
 const MAX_NESTING_DEPTH: u32 = 16;
 
-trait HasRange {
-    fn range(&self) -> &Range;
+fn find_cid_range(ranges: &[CidRange], code: u32) -> Option<&CidRange> {
+    find_in_ranges(ranges, code, |entry| &entry.range)
 }
 
-fn find_in_ranges<T: HasRange>(entries: &[T], code: u32) -> Option<&T> {
+fn find_in_ranges<T>(entries: &[T], code: u32, range: impl Fn(&T) -> &Range) -> Option<&T> {
     let idx = entries
         .binary_search_by(|entry| {
-            let r = entry.range();
+            let r = range(entry);
             if code < r.start {
                 core::cmp::Ordering::Greater
             } else if code > r.end {
@@ -751,7 +747,7 @@ endcodespacerange
         let mut data = Vec::new();
         data.extend_from_slice(PREAMBLE);
         data.extend_from_slice(body);
-        CMap::parse(&data, |_| None).unwrap()
+        CMap::parse(&data, &|_| None).unwrap()
     }
 
     #[test]
@@ -770,7 +766,7 @@ end def
 /WMode 0 def
 endcmap"#;
 
-        let cmap = CMap::parse(data, |_| None).unwrap();
+        let cmap = CMap::parse(data, &|_| None).unwrap();
         let cc = cmap.metadata().character_collection.as_ref().unwrap();
         assert_eq!(cc.family, CidFamily::AdobeJapan1);
         assert_eq!(cc.supplement, 6);
@@ -793,7 +789,7 @@ end def
 /WMode 1 def
 "#;
 
-        let cmap = CMap::parse(data, |_| None).unwrap();
+        let cmap = CMap::parse(data, &|_| None).unwrap();
         assert_eq!(cmap.metadata().writing_mode, Some(WritingMode::Vertical));
         assert_eq!(
             cmap.metadata().name.as_deref(),
@@ -956,7 +952,7 @@ CMapName currentdict /CMap defineresource pop
 end
 end
 "#;
-        let cmap = CMap::parse(data, |_| None).unwrap();
+        let cmap = CMap::parse(data, &|_| None).unwrap();
         let cc = cmap.metadata().character_collection.as_ref().unwrap();
         assert_eq!(
             cc.family,
@@ -1015,7 +1011,7 @@ endcodespacerange
 endcidrange
 "#;
 
-        let cmap = CMap::parse(child_data, |name| {
+        let cmap = CMap::parse(child_data, &|name| {
             if name.to_bytes() == b"Base" {
                 Some(base_data.as_slice())
             } else {
@@ -1067,7 +1063,7 @@ endcodespacerange
 endcidrange
 "#;
 
-        let cmap = CMap::parse(child_data, |name| {
+        let cmap = CMap::parse(child_data, &|name| {
             if name.to_bytes() == b"Base" {
                 Some(base_data.as_slice())
             } else {
@@ -1102,7 +1098,7 @@ endnotdefchar
 
     #[test]
     fn normal_cid_precedes_child_notdef() {
-        let base = CMap::parse(b"1 begincidchar <01> 17 endcidchar", |_| None).unwrap();
+        let base = CMap::parse(b"1 begincidchar <01> 17 endcidchar", &|_| None).unwrap();
         let cmap =
             CMap::parse_with_base(b"1 beginnotdefrange <01> <02> 42 endnotdefrange", base).unwrap();
         assert_eq!(cmap.lookup_cid_code(1, 1), Some(17));
@@ -1273,7 +1269,7 @@ endcodespacerange
 endbfrange
 endcmap
 "#;
-        let cmap = CMap::parse(data, |_| None).unwrap();
+        let cmap = CMap::parse(data, &|_| None).unwrap();
         assert_eq!(cmap.metadata().name, None);
         assert_eq!(cmap.metadata().character_collection, None);
         assert_eq!(cmap.metadata().writing_mode, None);
@@ -1298,7 +1294,7 @@ endcodespacerange
 <0000> <0000> <6881>
 endbfrange
 "#;
-        let cmap = CMap::parse(data, |_| None).unwrap();
+        let cmap = CMap::parse(data, &|_| None).unwrap();
         let cc = cmap.metadata().character_collection.as_ref().unwrap();
         assert_eq!(
             cc.family,
@@ -1360,7 +1356,7 @@ endcidrange
 endnotdefrange
 "#;
 
-        let cmap = CMap::parse(child_data, |name| {
+        let cmap = CMap::parse(child_data, &|name| {
             (name.to_bytes() == b"Base").then_some(base_data.as_slice())
         })
         .unwrap();
@@ -1432,13 +1428,13 @@ mod bcmap_tests {
     fn bcmap_usecmap_cycle() {
         let data: &[u8] = b"bcmap\x01\x00\x00\x00\x12\x09\x00\x00\x00\x08Foo";
 
-        assert!(CMap::parse(data, |_| Some(data)).is_none());
+        assert!(CMap::parse(data, &|_| Some(data)).is_none());
     }
 
     #[test]
     fn embedded_h_cmap() {
         let data = load_embedded(CMapName::H).expect("embedded H cmap not found");
-        let cmap = CMap::parse(data, get_embedded_cmap).expect("failed to parse H cmap");
+        let cmap = CMap::parse(data, &get_embedded_cmap).expect("failed to parse H cmap");
         assert_eq!(cmap.metadata().writing_mode, None);
         assert_eq!(
             cmap.metadata().character_collection,
@@ -1455,7 +1451,7 @@ mod bcmap_tests {
     fn embedded_90ms_rksj_h() {
         let data =
             load_embedded(CMapName::N90msRksjH).expect("embedded 90ms-RKSJ-H cmap not found");
-        let cmap = CMap::parse(data, get_embedded_cmap).expect("failed to parse 90ms-RKSJ-H cmap");
+        let cmap = CMap::parse(data, &get_embedded_cmap).expect("failed to parse 90ms-RKSJ-H cmap");
         assert_eq!(
             cmap.metadata().character_collection,
             Some(CharacterCollection {
@@ -1470,7 +1466,7 @@ mod bcmap_tests {
     #[test]
     fn embedded_v_cmap() {
         let data = load_embedded(CMapName::V).expect("embedded V cmap not found");
-        let cmap = CMap::parse(data, get_embedded_cmap).expect("failed to parse V cmap");
+        let cmap = CMap::parse(data, &get_embedded_cmap).expect("failed to parse V cmap");
         assert_eq!(cmap.metadata().writing_mode, Some(WritingMode::Vertical));
         assert_eq!(
             cmap.metadata().character_collection,
@@ -1485,7 +1481,7 @@ mod bcmap_tests {
     #[test]
     fn embedded_gbk_euc_h() {
         let data = load_embedded(CMapName::GbkEucH).expect("embedded GBK-EUC-H not found");
-        let cmap = CMap::parse(data, get_embedded_cmap).expect("failed to parse GBK-EUC-H");
+        let cmap = CMap::parse(data, &get_embedded_cmap).expect("failed to parse GBK-EUC-H");
         assert_eq!(
             cmap.metadata().character_collection,
             Some(CharacterCollection {
@@ -1503,7 +1499,7 @@ mod bcmap_tests {
     #[test]
     fn embedded_ksc_euc_h() {
         let data = load_embedded(CMapName::KscEucH).unwrap();
-        let cmap = CMap::parse(data, get_embedded_cmap).unwrap();
+        let cmap = CMap::parse(data, &get_embedded_cmap).unwrap();
         assert_eq!(
             cmap.metadata().character_collection,
             Some(CharacterCollection {
@@ -1521,7 +1517,7 @@ mod bcmap_tests {
     #[test]
     fn embedded_b5pc_h() {
         let data = load_embedded(CMapName::B5pcH).unwrap();
-        let cmap = CMap::parse(data, get_embedded_cmap).unwrap();
+        let cmap = CMap::parse(data, &get_embedded_cmap).unwrap();
         assert_eq!(
             cmap.metadata().character_collection,
             Some(CharacterCollection {
@@ -1540,7 +1536,7 @@ mod bcmap_tests {
     #[test]
     fn embedded_unijis_utf16_h() {
         let data = load_embedded(CMapName::UniJisUtf16H).unwrap();
-        let cmap = CMap::parse(data, get_embedded_cmap).unwrap();
+        let cmap = CMap::parse(data, &get_embedded_cmap).unwrap();
         assert_eq!(
             cmap.metadata().character_collection,
             Some(CharacterCollection {
@@ -1558,7 +1554,7 @@ mod bcmap_tests {
     #[test]
     fn embedded_identity_h() {
         let data = load_embedded(CMapName::IdentityH).expect("embedded Identity-H not found");
-        let cmap = CMap::parse(data, get_embedded_cmap).expect("failed to parse Identity-H cmap");
+        let cmap = CMap::parse(data, &get_embedded_cmap).expect("failed to parse Identity-H cmap");
         assert_eq!(cmap.metadata().writing_mode, None);
         assert_eq!(
             cmap.metadata().character_collection,
@@ -1575,7 +1571,7 @@ mod bcmap_tests {
     #[test]
     fn embedded_identity_v() {
         let data = load_embedded(CMapName::IdentityV).expect("embedded Identity-V not found");
-        let cmap = CMap::parse(data, get_embedded_cmap).expect("failed to parse Identity-V cmap");
+        let cmap = CMap::parse(data, &get_embedded_cmap).expect("failed to parse Identity-V cmap");
         assert_eq!(cmap.metadata().writing_mode, Some(WritingMode::Vertical));
         assert_eq!(
             cmap.metadata().character_collection,
@@ -1592,7 +1588,7 @@ mod bcmap_tests {
     #[test]
     fn embedded_adobe_gb1_ucs2() {
         let data = load_embedded(CMapName::AdobeGb1Ucs2).unwrap();
-        let cmap = CMap::parse(data, get_embedded_cmap).unwrap();
+        let cmap = CMap::parse(data, &get_embedded_cmap).unwrap();
         assert_eq!(
             cmap.metadata().character_collection,
             Some(CharacterCollection {
@@ -1620,7 +1616,7 @@ mod bcmap_tests {
     #[test]
     fn embedded_adobe_japan1_ucs2() {
         let data = load_embedded(CMapName::AdobeJapan1Ucs2).unwrap();
-        let cmap = CMap::parse(data, get_embedded_cmap).unwrap();
+        let cmap = CMap::parse(data, &get_embedded_cmap).unwrap();
         assert_eq!(
             cmap.metadata().character_collection,
             Some(CharacterCollection {
@@ -1655,7 +1651,7 @@ mod bcmap_tests {
     #[test]
     fn embedded_adobe_korea1_ucs2() {
         let data = load_embedded(CMapName::AdobeKorea1Ucs2).unwrap();
-        let cmap = CMap::parse(data, get_embedded_cmap).unwrap();
+        let cmap = CMap::parse(data, &get_embedded_cmap).unwrap();
         assert_eq!(
             cmap.metadata().character_collection,
             Some(CharacterCollection {
@@ -1684,7 +1680,7 @@ mod bcmap_tests {
     #[test]
     fn embedded_adobe_cns1_ucs2() {
         let data = load_embedded(CMapName::AdobeCns1Ucs2).unwrap();
-        let cmap = CMap::parse(data, get_embedded_cmap).unwrap();
+        let cmap = CMap::parse(data, &get_embedded_cmap).unwrap();
         assert_eq!(
             cmap.metadata().character_collection,
             Some(CharacterCollection {
@@ -1711,7 +1707,7 @@ mod bcmap_tests {
     #[test]
     fn embedded_eten_b5_h() {
         let data = load_embedded(CMapName::ETenB5H).unwrap();
-        let cmap = CMap::parse(data, get_embedded_cmap).unwrap();
+        let cmap = CMap::parse(data, &get_embedded_cmap).unwrap();
         assert_eq!(
             cmap.metadata().character_collection,
             Some(CharacterCollection {
