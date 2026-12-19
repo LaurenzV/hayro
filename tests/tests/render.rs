@@ -140,6 +140,10 @@ pub(crate) fn load_pdf(path: &str) -> Pdf {
     try_load_pdf(path, "").unwrap()
 }
 
+pub(crate) fn read(path: &str) -> Vec<u8> {
+    std::fs::read(WORKSPACE_PATH.join(path)).unwrap()
+}
+
 fn render_svg(pdf: &Pdf, name: &str, range: Option<RangeInclusive<usize>>) -> Vec<RgbaImage> {
     let cache = hayro_svg::RenderCache::new();
     let interpreter_settings = interpreter_settings();

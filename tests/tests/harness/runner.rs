@@ -35,7 +35,7 @@ impl Test {
         }
     }
 
-    pub(crate) fn unit(name: &str, run: fn()) -> Self {
+    pub(crate) fn unit(name: impl Into<String>, run: impl Fn() + Send + Sync + 'static) -> Self {
         Self::new(name, vec![], move || {
             run();
             Outcome::Passed

@@ -1,6 +1,6 @@
-use crate::WORKSPACE_PATH;
 use crate::fonts::interpreter_settings;
 use crate::harness::runner::Test;
+use crate::render::load_pdf;
 use hayro::hayro_interpret::font::GlyphRun;
 use hayro::hayro_interpret::hayro_cmap::BfString;
 use hayro::hayro_interpret::kurbo::{Affine, BezPath, Rect};
@@ -8,83 +8,45 @@ use hayro::hayro_interpret::{
     ClipPath, Context, Device, DrawMode, DrawProps, Image, ImageDrawProps, InterpreterCache,
     TransparencyGroup, interpret_page,
 };
-use hayro_syntax::Pdf;
 use hayro_syntax::object::{Dict, Object};
 use std::fmt::Write;
 
 pub(crate) fn tests() -> Vec<Test> {
-    let units: [(&str, fn()); 9] = [
-        ("text::glyph_names", glyph_names),
-        ("text::type3_glyph_names", type3_glyph_names),
-        ("text::zapf_dingbats", zapf_dingbats),
-        ("text::tex_glyph_names", tex_glyph_names),
-        ("text::marked_content", marked_content),
-        ("text::clip_mode", clip_mode),
-        ("text::to_unicode_cid_ranges", to_unicode_cid_ranges),
-        ("text::embedded_cid_font_ucs2", embedded_cid_font_ucs2),
-        ("text::symbolic_truetype", symbolic_truetype),
+    let texts = [
+        ("glyph_names", "Menu: Waffles, Café & Coffee-Shop"),
+        ("type3_glyph_names", "Hello, Type 3!"),
+        ("zapf_dingbats", "✔ ★ ☎"),
+        ("tex_glyph_names", "⌊ℓ⌋"),
+        (
+            "marked_content",
+            r#"<P /MCID 0>Hi</><Span /MCID 1 /ActualText "fi">x</><Artifact>.</>"#,
+        ),
+        ("clip_mode", "Clip and fill"),
+        ("to_unicode_cid_ranges", "HI"),
+        ("embedded_cid_font_ucs2", "가나다あいう"),
     ];
 
-    units.map(|(name, run)| Test::unit(name, run)).into()
+    texts
+        .into_iter()
+        .map(|(name, expected)| {
+            Test::unit(format!("text::{name}"), move || {
+                assert_eq!(page_text(&format!("pdfs/text/{name}.pdf")), expected);
+            })
+        })
+        .chain([Test::unit("text::symbolic_truetype", symbolic_truetype)])
+        .collect()
 }
 
-fn glyph_names() {
-    let file = &read("pdfs/text/glyph_names.pdf");
-
-    assert_eq!(page_text(file), "Menu: Waffles, Café & Coffee-Shop");
-}
-
-fn type3_glyph_names() {
-    let file = &read("pdfs/text/type3_glyph_names.pdf");
-
-    assert_eq!(page_text(file), "Hello, Type 3!");
-}
-
-fn zapf_dingbats() {
-    let file = &read("pdfs/text/zapf_dingbats.pdf");
-
-    assert_eq!(page_text(file), "✔ ★ ☎");
-}
-
-fn tex_glyph_names() {
-    let file = &read("pdfs/text/tex_glyph_names.pdf");
-
-    assert_eq!(page_text(file), "⌊ℓ⌋");
-}
-
-fn marked_content() {
-    let file = &read("pdfs/text/marked_content.pdf");
-
-    assert_eq!(
-        page_text(file),
-        r#"<P /MCID 0>Hi</><Span /MCID 1 /ActualText "fi">x</><Artifact>.</>"#
+fn symbolic_truetype() {
+    let text = page_text("pdfs/custom/font_truetype_7.pdf");
+    assert!(
+        text.starts_with("١تﺎﻴﻠﻛ تاﺮﻴﻴﻐﺗ"),
+        "unexpected text: {text}"
     );
 }
 
-fn clip_mode() {
-    let file = &read("pdfs/text/clip_mode.pdf");
-
-    assert_eq!(page_text(file), "Clip and fill");
-}
-
-fn to_unicode_cid_ranges() {
-    let file = &read("pdfs/text/to_unicode_cid_ranges.pdf");
-
-    assert_eq!(page_text(file), "HI");
-}
-
-fn embedded_cid_font_ucs2() {
-    let file = &read("pdfs/text/embedded_cid_font_ucs2.pdf");
-
-    assert_eq!(page_text(file), "가나다あいう");
-}
-
-fn read(path: &str) -> Vec<u8> {
-    std::fs::read(WORKSPACE_PATH.join(path)).unwrap()
-}
-
-fn page_text(file: &[u8]) -> String {
-    let pdf = Pdf::new(file.to_vec()).unwrap();
+fn page_text(path: &str) -> String {
+    let pdf = load_pdf(path);
     let cache = InterpreterCache::new();
     let mut context = Context::new(
         Affine::IDENTITY,
@@ -97,16 +59,6 @@ fn page_text(file: &[u8]) -> String {
     interpret_page(&pdf.pages()[0], &mut context, &mut collector);
 
     collector.0
-}
-
-fn symbolic_truetype() {
-    let file = &read("pdfs/custom/font_truetype_7.pdf");
-
-    let text = page_text(file);
-    assert!(
-        text.starts_with("١تﺎﻴﻠﻛ تاﺮﻴﻴﻐﺗ"),
-        "unexpected text: {text}"
-    );
 }
 
 #[derive(Default)]
