@@ -33,17 +33,19 @@ pub(crate) fn decode_into(data: &[u8], out: &mut Vec<u8>) -> Option<()> {
                         b'(' => out.push(b'('),
                         b')' => out.push(b')'),
                         b'\\' => out.push(b'\\'),
-                        b'\n' | b'\r' => {
-                            r.skip_eol();
+                        b'\n' => {}
+                        b'\r' => {
+                            r.eat(|b| b == b'\n');
                         }
                         _ => out.push(next),
                     }
                 }
             }
             b'(' | b')' => out.push(byte),
-            b'\n' | b'\r' => {
+            b'\n' => out.push(b'\n'),
+            b'\r' => {
                 out.push(b'\n');
-                r.skip_eol();
+                r.eat(|b| b == b'\n');
             }
             other => out.push(other),
         }
