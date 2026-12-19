@@ -17,7 +17,7 @@ This crate forbids unsafe code via a crate-level attribute.
 
 use crate::cid::Type0Font;
 use crate::generated::{glyph_names, tex_glyph_names, zapf_dings};
-use crate::standard_font::style_from_name_and_descriptor;
+use crate::standard_font::{StandardFontFamily, style_from_name_and_descriptor};
 use crate::true_type::TrueTypeFont;
 use crate::type1::Type1Font;
 use crate::util::{CacheKey, hash128};
@@ -420,28 +420,15 @@ pub struct FallbackFontQuery {
 impl FallbackFontQuery {
     /// Return the standard font that best matches the query.
     pub fn pick_standard_font(&self) -> StandardFont {
-        if self.is_fixed_pitch {
-            match (self.is_bold, self.is_italic) {
-                (true, true) => StandardFont::CourierBoldOblique,
-                (true, false) => StandardFont::CourierBold,
-                (false, true) => StandardFont::CourierOblique,
-                (false, false) => StandardFont::Courier,
-            }
+        let family = if self.is_fixed_pitch {
+            StandardFontFamily::Courier
         } else if !self.is_serif {
-            match (self.is_bold, self.is_italic) {
-                (true, true) => StandardFont::HelveticaBoldOblique,
-                (true, false) => StandardFont::HelveticaBold,
-                (false, true) => StandardFont::HelveticaOblique,
-                (false, false) => StandardFont::Helvetica,
-            }
+            StandardFontFamily::Helvetica
         } else {
-            match (self.is_bold, self.is_italic) {
-                (true, true) => StandardFont::TimesBoldItalic,
-                (true, false) => StandardFont::TimesBold,
-                (false, true) => StandardFont::TimesItalic,
-                (false, false) => StandardFont::TimesRoman,
-            }
-        }
+            StandardFontFamily::Times
+        };
+
+        StandardFont::from_style(family, self.is_bold, self.is_italic)
     }
 
     fn new(dict: &Dict<'_>, descriptor: &Dict<'_>, widths: impl IntoIterator<Item = f32>) -> Self {
