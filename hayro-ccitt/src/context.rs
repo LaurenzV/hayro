@@ -1,6 +1,6 @@
 use crate::bit_reader::BitReader;
 use crate::codes::Mode;
-use crate::{DecodeError, DecodeSettings, Decoder, Result};
+use crate::{DecodeError, DecodeSettings, Result, RowSink};
 use alloc::vec;
 use alloc::vec::Vec;
 
@@ -72,8 +72,8 @@ impl<'a> DecoderContext<'a> {
     }
 
     #[inline(always)]
-    pub(crate) fn next_line(&mut self, decoder: &mut impl Decoder) {
-        decoder.push_row(&self.coding_changes);
+    pub(crate) fn next_line(&mut self, sink: &mut impl RowSink) {
+        sink.push_row(&self.coding_changes);
         core::mem::swap(&mut self.ref_changes, &mut self.coding_changes);
         self.coding_changes.clear();
         self.pixels_decoded = 0;

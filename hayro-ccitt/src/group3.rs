@@ -1,11 +1,11 @@
 use crate::bit_reader::BitReader;
 use crate::context::{DecoderContext, decode_1d_line, decode_2d_line};
-use crate::{DecodeError, Decoder, EncodingMode, Result};
+use crate::{DecodeError, EncodingMode, Result, RowSink};
 
 pub(crate) fn decode(
     ctx: &mut DecoderContext<'_>,
     reader: &mut BitReader<'_>,
-    decoder: &mut impl Decoder,
+    sink: &mut impl RowSink,
 ) -> Result<()> {
     let two_d = ctx.settings.encoding == EncodingMode::Group3_2D;
     // PDF producers often set `end_of_line` wrongly, so always look for an EOL.
@@ -32,7 +32,7 @@ pub(crate) fn decode(
             recover(ctx, reader, line_start, e)?;
         }
 
-        ctx.next_line(decoder);
+        ctx.next_line(sink);
 
         if finish_line(ctx, reader)? {
             break;

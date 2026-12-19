@@ -1,11 +1,11 @@
 use crate::bit_reader::BitReader;
 use crate::context::{DecoderContext, decode_2d_line};
-use crate::{DecodeError, Decoder, Result};
+use crate::{DecodeError, Result, RowSink};
 
 pub(crate) fn decode(
     ctx: &mut DecoderContext<'_>,
     reader: &mut BitReader<'_>,
-    decoder: &mut impl Decoder,
+    sink: &mut impl RowSink,
 ) -> Result<()> {
     loop {
         ctx.check_cancelled()?;
@@ -32,7 +32,7 @@ pub(crate) fn decode(
 
             if ctx.pixels_decoded > 0 {
                 ctx.fill_line_white();
-                ctx.next_line(decoder);
+                ctx.next_line(sink);
             }
 
             if e == DecodeError::UnexpectedEof {
@@ -42,7 +42,7 @@ pub(crate) fn decode(
             return Err(e);
         }
 
-        ctx.next_line(decoder);
+        ctx.next_line(sink);
 
         if ctx.settings.rows_are_byte_aligned {
             reader.align();

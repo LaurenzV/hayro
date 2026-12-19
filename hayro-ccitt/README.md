@@ -13,7 +13,7 @@ used for bi-level (black and white) images in PDF documents and fax transmission
 
 The main entry point is the [`decode`] function, which takes encoded data and
 [`DecodeSettings`], and outputs each decoded row as a list of color changes
-through a [`Decoder`] trait that can be implemented according to your needs.
+through the [`RowSink`] trait that can be implemented according to your needs.
 
 The crate is `no_std` compatible but requires an allocator to be available.
 
@@ -29,7 +29,7 @@ Licensed under either of
 at your option.
 
 [`decode`]: https://docs.rs/hayro-ccitt/latest/hayro_ccitt/fn.decode.html
-[`Decoder`]: https://docs.rs/hayro-ccitt/latest/hayro_ccitt/trait.Decoder.html
+[`RowSink`]: https://docs.rs/hayro-ccitt/latest/hayro_ccitt/trait.RowSink.html
 [`DecodeSettings`]: https://docs.rs/hayro-ccitt/latest/hayro_ccitt/struct.DecodeSettings.html
 
 <!-- cargo-rdme end -->

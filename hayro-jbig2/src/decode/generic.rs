@@ -266,7 +266,7 @@ pub(crate) fn decode_bitmap_mmr(
         y: u32,
     }
 
-    impl hayro_ccitt::Decoder for BitmapDecoder<'_> {
+    impl hayro_ccitt::RowSink for BitmapDecoder<'_> {
         #[inline]
         fn push_row(&mut self, changes: &[u32]) {
             let stride = self.bitmap.stride as usize;
