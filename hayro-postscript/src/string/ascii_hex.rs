@@ -1,46 +1,14 @@
-// Keep in sync with `hayro-syntax/src/filter/ascii_hex.rs`.
-
 use crate::reader::is_whitespace;
 use alloc::vec::Vec;
 
 pub(crate) fn decode_into(data: &[u8], out: &mut Vec<u8>) -> Option<()> {
-    let has_whitespace = data.iter().any(|&b| is_whitespace(b));
-
     out.reserve(data.len().div_ceil(2));
 
-    if !has_whitespace {
-        let mut i = 0;
-        while i + 1 < data.len() {
-            out.push(decode_hex_digit(data[i])? << 4 | decode_hex_digit(data[i + 1])?);
-            i += 2;
-        }
-        if i < data.len() {
-            out.push(decode_hex_digit(data[i])? << 4);
-        }
-    } else {
-        let mut iter = data.iter().copied();
-        let mut read_byte = || -> Option<u8> {
-            loop {
-                let b = iter.next()?;
-                if !is_whitespace(b) {
-                    return Some(b);
-                }
-            }
-        };
+    let mut digits = data.iter().copied().filter(|&b| !is_whitespace(b));
 
-        loop {
-            match (read_byte(), read_byte()) {
-                (Some(hi), Some(lo)) => {
-                    out.push(decode_hex_digit(hi)? << 4 | decode_hex_digit(lo)?);
-                }
-                (Some(hi), None) => {
-                    out.push(decode_hex_digit(hi)? << 4);
-
-                    break;
-                }
-                (None, _) => break,
-            }
-        }
+    while let Some(hi) = digits.next() {
+        let lo = digits.next().map_or(Some(0), decode_hex_digit)?;
+        out.push(decode_hex_digit(hi)? << 4 | lo);
     }
 
     Some(())
