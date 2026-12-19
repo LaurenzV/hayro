@@ -1,4 +1,4 @@
-use super::xobject_oc;
+use super::with_optional_content;
 use crate::context::Context;
 use crate::device::Device;
 use crate::interpret::state::PaintTarget;
@@ -60,23 +60,23 @@ impl<'a> FormXObject<'a> {
         context: &mut Context<'a>,
         device: &mut impl Device<'a>,
     ) {
-        if !context.ocg_state.is_visible() {
-            return;
-        }
-
         if !context.begin_nested_interpretation() {
             return;
         }
 
-        let has_oc = xobject_oc(&self.dict, context);
-        if !context.ocg_state.is_visible() {
-            if has_oc {
-                context.ocg_state.end_marked_content();
-            }
-            context.end_nested_interpretation();
-            return;
-        }
+        with_optional_content(&self.dict, context, |context| {
+            self.draw_inner(resources, context, device);
+        });
 
+        context.end_nested_interpretation();
+    }
+
+    fn draw_inner(
+        &self,
+        resources: &Resources<'a>,
+        context: &mut Context<'a>,
+        device: &mut impl Device<'a>,
+    ) {
         let iter = TypedIter::new(self.decoded.as_ref());
 
         context.path.clear();
@@ -124,11 +124,5 @@ impl<'a> FormXObject<'a> {
 
         context.pop_root_transform();
         context.restore_state(device);
-
-        if has_oc {
-            context.ocg_state.end_marked_content();
-        }
-
-        context.end_nested_interpretation();
     }
 }
