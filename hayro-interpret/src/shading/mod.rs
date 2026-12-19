@@ -79,20 +79,18 @@ impl Shading {
                 let domain = dict.get::<[f32; 2]>(DOMAIN).unwrap_or([0.0, 1.0]);
                 let function = read_function(dict, &color_space)?;
                 let extend = dict.get::<[bool; 2]>(EXTEND).unwrap_or([false, false]);
-                let (coords, invalid) = if shading_num == 2 {
+                let (geometry, invalid) = if shading_num == 2 {
                     let read = dict.get::<[f32; 4]>(COORDS)?;
                     let invalid = (read[0] - read[2]).is_nearly_zero()
                         && (read[1] - read[3]).is_nearly_zero();
-                    ([read[0], read[1], read[2], read[3], 0.0, 0.0], invalid)
+                    (RadialAxialGeometry::Axial(read), invalid)
                 } else {
                     let read = dict.get::<[f32; 6]>(COORDS)?;
                     let invalid = (read[0] - read[3]).is_nearly_zero()
                         && (read[1] - read[4]).is_nearly_zero()
                         && (read[2] - read[5]).is_nearly_zero();
-                    (read, invalid)
+                    (RadialAxialGeometry::Radial(read), invalid)
                 };
-
-                let axial = shading_num == 2;
 
                 let shading_type = if invalid {
                     ShadingType::Dummy
@@ -101,8 +99,7 @@ impl Shading {
                         domain,
                         function,
                         extend,
-                        coords,
-                        axial,
+                        geometry,
                     }
                 };
 
@@ -197,16 +194,14 @@ pub enum ShadingType {
     },
     /// A radial-axial shading.
     RadialAxial {
-        /// `x0 y0 x1 y1` for axial shadings, `x0 y0 r0 x1 y1 r1` for radial ones.
-        coords: [f32; 6],
+        /// The coordinates of the shading.
+        geometry: RadialAxialGeometry,
         /// The domain of the shading.
         domain: [f32; 2],
         /// The function forming the basis of the shading.
         function: ShadingFunction,
         /// The extends in the left/right direction of the shading.
         extend: [bool; 2],
-        /// Whether the shading is axial or radial.
-        axial: bool,
     },
     /// A triangle-mesh shading.
     TriangleMesh {
@@ -224,6 +219,15 @@ pub enum ShadingType {
     },
     /// A dummy shading that should just be drawn transparent.
     Dummy,
+}
+
+/// The coordinates of an axial or radial shading.
+#[derive(Debug, Clone, Copy)]
+pub enum RadialAxialGeometry {
+    /// `x0 y0 x1 y1` of an axial shading.
+    Axial([f32; 4]),
+    /// `x0 y0 r0 x1 y1 r1` of a radial shading.
+    Radial([f32; 6]),
 }
 
 /// The function supplied to a shading.
