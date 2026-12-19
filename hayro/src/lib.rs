@@ -32,6 +32,7 @@ This crate has two default features:
 #![deny(missing_docs)]
 
 use fearless_simd::Level;
+use glyph::OutlineCache;
 use glyph_cache::GlyphCache;
 use hayro_interpret::Device;
 use hayro_interpret::FillRule;
@@ -48,7 +49,6 @@ use pic_scale::Scaler;
 use rustc_hash::FxHashMap;
 use std::cell::RefCell;
 use std::ops::RangeInclusive;
-use std::rc::Rc;
 
 pub use hayro_interpret;
 pub use hayro_interpret::hayro_syntax;
@@ -157,20 +157,15 @@ pub fn render_into<'a>(
 #[derive(Default)]
 pub struct RenderCache<'a> {
     pub(crate) interpreter_cache: InterpreterCache<'a>,
-    pub(crate) outline_cache: Rc<RefCell<OutlineCache>>,
-    pub(crate) glyph_cache: Rc<RefCell<GlyphCache>>,
+    pub(crate) outline_cache: RefCell<OutlineCache>,
+    pub(crate) glyph_cache: RefCell<GlyphCache>,
     pub(crate) hinting_cache: HintingCache,
 }
 
 impl<'a> RenderCache<'a> {
     /// Create a new render cache.
     pub fn new() -> Self {
-        Self {
-            interpreter_cache: InterpreterCache::new(),
-            outline_cache: Rc::new(RefCell::new(FxHashMap::default())),
-            glyph_cache: Rc::new(RefCell::new(GlyphCache::default())),
-            hinting_cache: HintingCache::new(),
-        }
+        Self::default()
     }
 }
 
@@ -256,36 +251,30 @@ pub fn render_pdf(
     Some(rendered)
 }
 
-struct GlobalState {
+struct GlobalState<'a> {
     level: Level,
-    outline_cache: Rc<RefCell<OutlineCache>>,
-    glyph_cache: Rc<RefCell<GlyphCache>>,
-    hinting_cache: HintingCache,
+    outline_cache: &'a RefCell<OutlineCache>,
+    glyph_cache: &'a RefCell<GlyphCache>,
+    hinting_cache: &'a HintingCache,
     scaler: Scaler,
-    force_image_interpolation: bool,
-    aliasing_threshold: Option<u8>,
-    hinting: bool,
-    glyph_caching: bool,
+    settings: RenderSettings,
 }
 
-impl GlobalState {
-    fn new(cache: &RenderCache<'_>, settings: &RenderSettings) -> Self {
+impl<'a> GlobalState<'a> {
+    fn new(cache: &'a RenderCache<'_>, settings: &RenderSettings) -> Self {
         Self {
             level: Level::new(),
-            outline_cache: cache.outline_cache.clone(),
-            glyph_cache: cache.glyph_cache.clone(),
-            hinting_cache: cache.hinting_cache.clone(),
+            outline_cache: &cache.outline_cache,
+            glyph_cache: &cache.glyph_cache,
+            hinting_cache: &cache.hinting_cache,
             scaler: Scaler::new(image::RESAMPLING_FUNCTION),
-            force_image_interpolation: settings.force_image_interpolation,
-            aliasing_threshold: settings.aliasing_threshold,
-            hinting: settings.hinting,
-            glyph_caching: settings.glyph_caching,
+            settings: *settings,
         }
     }
 }
 
 struct Renderer<'a> {
-    global: &'a GlobalState,
+    global: &'a GlobalState<'a>,
     pub(crate) ctx: &'a mut RenderContext,
     pub(crate) inside_pattern: bool,
     pub(crate) soft_mask_cache: FxHashMap<u128, Mask>,
@@ -293,7 +282,7 @@ struct Renderer<'a> {
 }
 
 impl<'r> Renderer<'r> {
-    fn new(ctx: &'r mut RenderContext, global: &'r GlobalState) -> Self {
+    fn new(ctx: &'r mut RenderContext, global: &'r GlobalState<'r>) -> Self {
         Self {
             global,
             ctx,
@@ -319,7 +308,7 @@ impl<'r> Renderer<'r> {
             ..*self.ctx.render_settings()
         };
         let mut ctx = RenderContext::new_with(width, height, settings);
-        ctx.set_aliasing_threshold(self.global.aliasing_threshold);
+        ctx.set_aliasing_threshold(self.global.settings.aliasing_threshold);
         draw(&mut Renderer::new(&mut ctx, self.global));
 
         let mut pixmap = Pixmap::new(width, height);
@@ -415,5 +404,3 @@ fn convert_blend_mode(blend_mode: BlendMode) -> peniko::BlendMode {
 
     peniko::BlendMode::new(mix, Compose::SrcOver)
 }
-
-type OutlineCache = FxHashMap<(u128, u32), Option<Rc<BezPath>>>;

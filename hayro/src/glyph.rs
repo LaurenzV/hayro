@@ -4,7 +4,10 @@ use hayro_interpret::font::{Glyph, GlyphRun, OutlineGlyph};
 use hayro_interpret::hayro_cmap::WritingMode;
 use hayro_interpret::{DrawMode, DrawProps, FillRule, Paint, StrokeProps};
 use kurbo::{Affine, BezPath, Rect, Shape};
+use rustc_hash::FxHashMap;
 use std::rc::Rc;
+
+pub(crate) type OutlineCache = FxHashMap<(u128, u32), Option<Rc<BezPath>>>;
 
 const MIN_HINTING_PPEM: f64 = 4.0;
 const MAX_HINTING_PPEM: f64 = 128.0;
@@ -111,8 +114,8 @@ impl Renderer<'_> {
             Paint::Color(color) => {
                 let color = convert_color(color);
                 let hint = self.hint(glyph_run);
-                let use_cache = self.global.glyph_caching
-                    && self.global.aliasing_threshold.is_none()
+                let use_cache = self.global.settings.glyph_caching
+                    && self.global.settings.aliasing_threshold.is_none()
                     && glyph_run.writing_mode() == WritingMode::Horizontal;
                 self.ctx.set_paint_transform(Affine::IDENTITY);
                 self.ctx.set_fill_rule(convert_fill_rule(FillRule::NonZero));
@@ -216,7 +219,7 @@ impl Renderer<'_> {
     // TODO: Also hint stroked and clipping text, which can be off from hinted fills.
     // TODO: Don't hint text that is filled with a pattern.
     fn hint(&self, glyph_run: &GlyphRun<'_, '_>) -> bool {
-        self.global.hinting && glyph_run.writing_mode() == WritingMode::Horizontal
+        self.global.settings.hinting && glyph_run.writing_mode() == WritingMode::Horizontal
     }
 
     fn fill_outline(
@@ -247,7 +250,7 @@ impl Renderer<'_> {
         ppem: f32,
     ) -> Option<Rc<BezPath>> {
         self.cached_path(id, ppem, || {
-            glyph.hinted_outline(ppem, &self.global.hinting_cache)
+            glyph.hinted_outline(ppem, self.global.hinting_cache)
         })
     }
 

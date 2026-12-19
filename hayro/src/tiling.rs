@@ -29,7 +29,7 @@ impl Renderer<'_> {
             sampler: ImageSampler {
                 x_extend: x.extend,
                 y_extend: y.extend,
-                quality: if self.global.aliasing_threshold.is_some() {
+                quality: if self.global.settings.aliasing_threshold.is_some() {
                     ImageQuality::Low
                 } else {
                     ImageQuality::Medium
