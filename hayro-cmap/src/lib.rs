@@ -126,6 +126,29 @@ impl CMap {
         core::iter::successors(Some(self), |cmap| cmap.base())
     }
 
+    fn empty() -> Self {
+        Self {
+            metadata: Metadata {
+                character_collection: None,
+                name: None,
+                writing_mode: None,
+            },
+            codespace_ranges: Vec::new(),
+            cid_ranges: PartitionedRanges::new(),
+            notdef_ranges: PartitionedRanges::new(),
+            bf_entries: Vec::new(),
+            base: None,
+        }
+    }
+
+    fn finish(mut self) -> Self {
+        self.cid_ranges.sort();
+        self.notdef_ranges.sort();
+        self.bf_entries.sort_by_key(|a| a.range.start);
+
+        self
+    }
+
     fn identity(writing_mode: WritingMode, name: &[u8]) -> Self {
         Self {
             metadata: Metadata {

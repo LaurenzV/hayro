@@ -24,11 +24,9 @@ pub(super) static BUNDLE: LazyLock<Bundle> = LazyLock::new(|| {
 
     while !reader.at_end() {
         let start = reader.position();
+        let file_len = super::file_len(&decompressed[start..]).unwrap();
 
-        reader.read_bytes(6).unwrap();
-        let file_len = reader.read_u32().unwrap() as usize;
-
-        reader.read_bytes(file_len - 10).unwrap();
+        reader.read_bytes(file_len).unwrap();
         entries.push(start..start + file_len);
     }
 

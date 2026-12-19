@@ -11,7 +11,7 @@ pub use embedded::load_embedded;
 
 use crate::bcmap::embedded::BUNDLE;
 use crate::{
-    BfRange, CMap, CMapName, CharacterCollection, CidFamily, CidRange, CodespaceRange, Metadata,
+    BfRange, CMap, CMapName, CharacterCollection, CidFamily, CidRange, CodespaceRange,
     PartitionedRanges, Range, WritingMode, parse,
 };
 use huffman::HuffmanTable;
@@ -53,22 +53,11 @@ where
         return None;
     }
 
-    let mut reader = Reader::new(data);
-    reader.read_bytes(6)?;
-
-    let file_len = reader.read_u32()? as usize;
-
+    let file_len = file_len(data)?;
     let delta_table = &BUNDLE.delta_table;
     let count_table = &BUNDLE.count_table;
 
-    let mut cmap_name = None;
-    let mut character_collection = None;
-    let mut writing_mode = None;
-    let mut base: Option<Box<CMap>> = None;
-    let mut codespace_ranges = Vec::new();
-    let mut cid_ranges = PartitionedRanges::new();
-    let mut notdef_ranges = PartitionedRanges::new();
-    let mut bf_entries = Vec::new();
+    let mut cmap = CMap::empty();
 
     let mut reader = Reader::new(data.get(BCMAP_FILE_HEADER_SIZE..file_len)?);
 
@@ -80,7 +69,7 @@ where
 
         match seg_type {
             SEGMENT_NAME => {
-                cmap_name = Some(Vec::from(payload));
+                cmap.metadata.name = Some(Vec::from(payload));
             }
             SEGMENT_CID_SYSTEM_INFO => {
                 let mut r = Reader::new(payload);
@@ -91,7 +80,7 @@ where
                 r.read_u8()?;
                 let supplement = r.read_u16()? as i32;
 
-                character_collection = Some(CharacterCollection {
+                cmap.metadata.character_collection = Some(CharacterCollection {
                     family: CidFamily::from_registry_ordering(&registry, &ordering),
                     supplement,
                 });
@@ -99,49 +88,55 @@ where
             SEGMENT_USECMAP => {
                 let base_data = get_cmap(CMapName::from_bytes(payload))?;
 
-                base = Some(Box::new(parse::parse_inner(
+                cmap.base = Some(Box::new(parse::parse_inner(
                     base_data,
                     get_cmap,
                     depth + 1,
                 )?));
             }
             SEGMENT_WMODE => {
-                writing_mode = match payload.first()? {
+                cmap.metadata.writing_mode = match payload.first()? {
                     0 => Some(WritingMode::Horizontal),
                     1 => Some(WritingMode::Vertical),
                     _ => None,
                 };
             }
             SEGMENT_CODESPACE => {
-                parse_codespace(payload, &mut codespace_ranges)?;
+                parse_codespace(payload, &mut cmap.codespace_ranges)?;
             }
             SEGMENT_NOTDEF => {
-                parse_notdef(payload, &mut notdef_ranges)?;
+                parse_notdef(payload, &mut cmap.notdef_ranges)?;
             }
             SEGMENT_RANGE_1B | SEGMENT_RANGE_2B | SEGMENT_RANGE_3B | SEGMENT_RANGE_4B => {
                 let bw = seg_type.div_ceil(2) as usize;
-                parse_cid_segment(payload, &mut cid_ranges, bw, delta_table, Some(count_table))?;
+                parse_cid_segment(
+                    payload,
+                    &mut cmap.cid_ranges,
+                    bw,
+                    delta_table,
+                    Some(count_table),
+                )?;
             }
             SEGMENT_SINGLE_1B | SEGMENT_SINGLE_2B | SEGMENT_SINGLE_3B | SEGMENT_SINGLE_4B => {
                 let bw = seg_type.div_ceil(2) as usize;
-                parse_cid_segment(payload, &mut cid_ranges, bw, delta_table, None)?;
+                parse_cid_segment(payload, &mut cmap.cid_ranges, bw, delta_table, None)?;
             }
             SEGMENT_BF_RANGE_VARIABLE => {
                 parse_bf_segment(
                     payload,
-                    &mut bf_entries,
+                    &mut cmap.bf_entries,
                     delta_table,
                     Some(count_table),
                     None,
                 )?;
             }
             SEGMENT_BF_SINGLE_VARIABLE => {
-                parse_bf_segment(payload, &mut bf_entries, delta_table, None, None)?;
+                parse_bf_segment(payload, &mut cmap.bf_entries, delta_table, None, None)?;
             }
             SEGMENT_BF_RANGE_1U => {
                 parse_bf_segment(
                     payload,
-                    &mut bf_entries,
+                    &mut cmap.bf_entries,
                     delta_table,
                     Some(count_table),
                     Some(1),
@@ -150,23 +145,23 @@ where
             SEGMENT_BF_RANGE_2U => {
                 parse_bf_segment(
                     payload,
-                    &mut bf_entries,
+                    &mut cmap.bf_entries,
                     delta_table,
                     Some(count_table),
                     Some(2),
                 )?;
             }
             SEGMENT_BF_SINGLE_1U => {
-                parse_bf_segment(payload, &mut bf_entries, delta_table, None, Some(1))?;
+                parse_bf_segment(payload, &mut cmap.bf_entries, delta_table, None, Some(1))?;
             }
             SEGMENT_BF_SINGLE_2U => {
-                parse_bf_segment(payload, &mut bf_entries, delta_table, None, Some(2))?;
+                parse_bf_segment(payload, &mut cmap.bf_entries, delta_table, None, Some(2))?;
             }
             SEGMENT_BF_SINGLE_3U => {
-                parse_bf_segment(payload, &mut bf_entries, delta_table, None, Some(3))?;
+                parse_bf_segment(payload, &mut cmap.bf_entries, delta_table, None, Some(3))?;
             }
             SEGMENT_BF_SINGLE_4U => {
-                parse_bf_segment(payload, &mut bf_entries, delta_table, None, Some(4))?;
+                parse_bf_segment(payload, &mut cmap.bf_entries, delta_table, None, Some(4))?;
             }
             _ => {
                 return None;
@@ -174,22 +169,13 @@ where
         }
     }
 
-    cid_ranges.sort();
-    notdef_ranges.sort();
-    bf_entries.sort_by_key(|a| a.range.start);
+    Some(cmap.finish())
+}
 
-    Some(CMap {
-        metadata: Metadata {
-            character_collection,
-            name: cmap_name,
-            writing_mode,
-        },
-        codespace_ranges,
-        cid_ranges,
-        notdef_ranges,
-        bf_entries,
-        base,
-    })
+pub(super) fn file_len(data: &[u8]) -> Option<usize> {
+    let len = data.get(6..BCMAP_FILE_HEADER_SIZE)?.try_into().ok()?;
+
+    Some(u32::from_be_bytes(len) as usize)
 }
 
 fn parse_codespace(payload: &[u8], ranges: &mut Vec<CodespaceRange>) -> Option<()> {
