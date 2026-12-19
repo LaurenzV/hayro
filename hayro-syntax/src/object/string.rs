@@ -213,37 +213,16 @@ fn read_literal<'a>(r: &mut Reader<'a>) -> Option<StringInner<'a>> {
                 let next = r.read_byte()?;
 
                 if is_octal_digit(next) {
-                    let second = r.read_byte();
-                    let third = r.read_byte();
+                    let mut code = next - b'0';
 
-                    let bytes = match (second, third) {
-                        (Some(n1), Some(n2)) => match (is_octal_digit(n1), is_octal_digit(n2)) {
-                            (true, true) => [next, n1, n2],
-                            (true, _) => {
-                                r.jump(r.offset() - 1);
-                                [b'0', next, n1]
-                            }
-                            _ => {
-                                r.jump(r.offset() - 2);
-                                [b'0', b'0', next]
-                            }
-                        },
-                        (Some(n1), None) => {
-                            if is_octal_digit(n1) {
-                                [b'0', next, n1]
-                            } else {
-                                r.jump(r.offset() - 1);
-                                [b'0', b'0', next]
-                            }
-                        }
-                        _ => [b'0', b'0', next],
-                    };
-
-                    let str = core::str::from_utf8(&bytes).unwrap();
-
-                    if let Ok(num) = u8::from_str_radix(str, 8) {
-                        result.push(num);
+                    for _ in 0..2 {
+                        let Some(digit) = r.eat(is_octal_digit) else {
+                            break;
+                        };
+                        code = code.wrapping_mul(8).wrapping_add(digit - b'0');
                     }
+
+                    result.push(code);
                 } else {
                     match next {
                         b'n' => result.push(0xA),
@@ -529,6 +508,17 @@ mod tests {
         assert_eq!(read(b"(a\r\rb)"), b"a\n\nb");
         assert_eq!(read(b"(a\\\n\nb)"), b"a\nb");
         assert_eq!(read(b"(a\\\r\n\r\nb)"), b"a\nb");
+    }
+
+    #[test]
+    fn literal_string_octal_overflow() {
+        assert_eq!(
+            Reader::new(b"(\\777\\400)")
+                .read_without_context::<String<'_>>()
+                .unwrap()
+                .as_bytes(),
+            b"\xFF\x00"
+        );
     }
 
     #[test]
