@@ -66,10 +66,6 @@ impl<'a> SvgRenderer<'a> {
                 let outline = glyph.outline();
                 let glyph_id = glyph.identifier().glyph_key();
                 let (cache_key, glyph_path, use_transform, paint_transform) = match mode {
-                    DrawMode::Fill(_) => {
-                        let transform = props.transform * glyph_transform;
-                        (glyph_id, outline.clone(), transform, transform)
-                    }
                     // TODO: Figure out how to better merge transform and glyph transform for stroked glyphs.
                     DrawMode::Stroke(_) => (
                         hash128(&(glyph_id, glyph_transform.cache_key())),
@@ -77,8 +73,9 @@ impl<'a> SvgRenderer<'a> {
                         props.transform,
                         props.transform,
                     ),
-                    DrawMode::Invisible => {
-                        unreachable!()
+                    DrawMode::Fill(_) | DrawMode::Invisible => {
+                        let transform = props.transform * glyph_transform;
+                        (glyph_id, outline.clone(), transform, transform)
                     }
                 };
 
@@ -91,28 +88,12 @@ impl<'a> SvgRenderer<'a> {
                     .write_attribute_fmt("xlink:href", format_args!("#{id}"));
                 self.write_transform(use_transform);
 
-                match mode {
-                    DrawMode::Fill(_) => {
-                        self.write_paint(
-                            &props.paint,
-                            || outline.bounding_box(),
-                            paint_transform,
-                            None,
-                        );
-                    }
-                    DrawMode::Stroke(s) => {
-                        self.write_stroke_properties(s);
-                        self.write_paint(
-                            &props.paint,
-                            || outline.bounding_box(),
-                            paint_transform,
-                            Some(s),
-                        );
-                    }
-                    DrawMode::Invisible => {
-                        unreachable!()
-                    }
-                }
+                self.write_mode_paint(
+                    mode,
+                    &props.paint,
+                    || outline.bounding_box(),
+                    paint_transform,
+                );
                 self.xml.end_element();
             }
             Glyph::Type3(glyph) => {
