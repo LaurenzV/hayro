@@ -104,12 +104,7 @@ pub(crate) fn render_pdf(
                 Pixels::Rgba8(data) => RgbaImage::from_raw(width, height, data).unwrap(),
             };
 
-            if args().store {
-                let dir = WORKSPACE_PATH.join("store/pdf");
-                let _ = std::fs::create_dir_all(&dir);
-
-                std::fs::write(dir.join(format!("{name}_{idx}.png")), encode_png(&page)).unwrap();
-            }
+            store(&format!("pdf/{name}_{idx}.png"), || encode_png(&page));
 
             page
         })
@@ -136,6 +131,19 @@ pub(crate) fn render_pages(
         .collect()
 }
 
+pub(crate) fn store(file: &str, data: impl FnOnce() -> Vec<u8>) {
+    if !args().store {
+        return;
+    }
+
+    let path = WORKSPACE_PATH.join("store").join(file);
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+
+    std::fs::write(path, data()).unwrap();
+}
+
 pub(crate) fn load_pdf(path: &str) -> Pdf {
     try_load_pdf(path, "").unwrap()
 }
@@ -156,12 +164,7 @@ fn render_svg(pdf: &Pdf, name: &str, range: Option<RangeInclusive<usize>>) -> Ve
         .map(|(idx, page)| {
             let svg = hayro_svg::convert(page, &cache, &interpreter_settings, &render_settings);
 
-            if args().store {
-                let dir = WORKSPACE_PATH.join("store/svg");
-                let _ = std::fs::create_dir_all(&dir);
-
-                std::fs::write(dir.join(format!("{name}_{idx}.svg")), svg.as_bytes()).unwrap();
-            }
+            store(&format!("svg/{name}_{idx}.svg"), || svg.as_bytes().to_vec());
 
             let tree = Tree::from_data(svg.as_bytes(), &Options::default(), &Resolvers::default())
                 .unwrap();
