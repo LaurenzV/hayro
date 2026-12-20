@@ -39,7 +39,6 @@ use hayro_interpret::FillRule;
 use hayro_interpret::InterpreterCache;
 use hayro_interpret::InterpreterSettings;
 use hayro_interpret::font::{GlyphRun, HintingCache};
-use hayro_interpret::hayro_syntax::Pdf;
 use hayro_interpret::hayro_syntax::page::Page;
 use hayro_interpret::util::{RectExt, TransformExt, x_y_advances};
 use hayro_interpret::{BlendMode, Context, DrawMode, DrawProps, ImageDrawProps, TransparencyGroup};
@@ -48,14 +47,13 @@ use kurbo::{Affine, BezPath, Rect};
 use pic_scale::Scaler;
 use rustc_hash::FxHashMap;
 use std::cell::RefCell;
-use std::ops::RangeInclusive;
 
 pub use hayro_interpret;
 pub use hayro_interpret::hayro_syntax;
 pub use kurbo;
 pub use vello_cpu;
 
-use vello_cpu::color::palette::css::{TRANSPARENT, WHITE};
+use vello_cpu::color::palette::css::TRANSPARENT;
 use vello_cpu::color::{AlphaColor, Srgb};
 use vello_cpu::peniko::{Compose, Fill, Mix};
 use vello_cpu::{Mask, Pixmap, RenderContext, peniko};
@@ -212,43 +210,6 @@ impl Default for PixmapSettings {
             bg_color: TRANSPARENT,
         }
     }
-}
-
-#[doc(hidden)]
-pub fn render_pdf(
-    pdf: &Pdf,
-    scale: f32,
-    settings: InterpreterSettings,
-    render_settings: &RenderSettings,
-    range: Option<RangeInclusive<usize>>,
-) -> Option<Vec<Pixmap>> {
-    let cache = RenderCache::new();
-    let rendered = pdf
-        .pages()
-        .iter()
-        .enumerate()
-        .flat_map(|(idx, page)| {
-            if range.clone().is_some_and(|range| !range.contains(&idx)) {
-                return None;
-            }
-
-            let pixmap = render(
-                page,
-                &cache,
-                &settings,
-                render_settings,
-                &PixmapSettings {
-                    x_scale: scale,
-                    y_scale: scale,
-                    bg_color: WHITE,
-                },
-            );
-
-            Some(pixmap)
-        })
-        .collect();
-
-    Some(rendered)
 }
 
 struct GlobalState<'a> {
