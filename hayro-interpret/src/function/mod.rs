@@ -3,6 +3,7 @@ mod type2;
 mod type3;
 mod type4;
 
+use crate::color::AlphaColor;
 use crate::function::type0::Type0;
 use crate::function::type2::Type2;
 use crate::function::type3::Type3;
@@ -169,6 +170,48 @@ impl Function {
 
 /// A transfer function.
 #[derive(Clone, Debug)]
+pub enum ActiveTransferFunction {
+    /// A single transfer function applied to all components.
+    Single(TransferFunction),
+    /// Four transfer functions, one for each component.
+    Four([TransferFunction; 4]),
+}
+
+impl ActiveTransferFunction {
+    /// Apply the transfer function to the RGB channels of a color.
+    pub fn apply(&self, color: &AlphaColor) -> AlphaColor {
+        let mut rgba = color.components();
+
+        match self {
+            Self::Single(f) => {
+                for c in &mut rgba[..3] {
+                    *c = f.apply_f32(*c);
+                }
+            }
+            Self::Four(functions) => {
+                for (i, f) in functions[..3].iter().enumerate() {
+                    rgba[i] = f.apply_f32(rgba[i]);
+                }
+            }
+        }
+
+        AlphaColor::new(rgba)
+    }
+
+    pub(crate) fn apply_to(&self, values: &mut [u8]) {
+        match self {
+            Self::Single(function) => function.apply_to(values),
+            Self::Four(functions) => {
+                for (channel, function) in functions[..3].iter().enumerate() {
+                    function.apply_to_stride(&mut values[channel..], 3);
+                }
+            }
+        }
+    }
+}
+
+/// A transfer function.
+#[derive(Clone, Debug)]
 pub struct TransferFunction {
     function: Function,
     samples: Arc<OnceLock<[u8; 256]>>,
@@ -187,7 +230,7 @@ impl TransferFunction {
         }
     }
 
-    pub(crate) fn apply_to_stride(&self, values: &mut [u8], stride: usize) {
+    fn apply_to_stride(&self, values: &mut [u8], stride: usize) {
         let samples = self.samples();
 
         for value in values.iter_mut().step_by(stride) {
@@ -195,7 +238,7 @@ impl TransferFunction {
         }
     }
 
-    pub(crate) fn apply_f32(&self, value: f32) -> f32 {
+    fn apply_f32(&self, value: f32) -> f32 {
         self.samples()[(value * 255.0 + 0.5) as u8 as usize] as f32 / 255.0
     }
 

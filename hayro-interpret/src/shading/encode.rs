@@ -1,8 +1,8 @@
 //! Encoding shading patterns for easy sampling.
 
 use crate::color::{AlphaColor, ColorSpace};
+use crate::function::ActiveTransferFunction;
 use crate::function::MAX_COMPONENTS;
-use crate::interpret::state::ActiveTransferFunction;
 use crate::pattern::ShadingPattern;
 use crate::shading::gradient::function_lut;
 use crate::shading::raster::canvas::Canvas;
