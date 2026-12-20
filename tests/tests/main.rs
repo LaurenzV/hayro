@@ -56,27 +56,9 @@ fn main() {
     let mut ui = Ui::new();
     ui.header(&suites, tests.len(), jobs.min(tests.len()));
 
-    let mut unavailable = assets::fetch(&tests, args.offline, &mut ui);
-    let (blocked, runnable): (Vec<_>, Vec<_>) = tests
-        .into_iter()
-        .partition(|test| unavailable.contains_key(&test.name));
-
-    ui.tests_started(runnable.len() + blocked.len());
-    let mut not_run = vec![];
-    for test in blocked {
-        let outcome = unavailable.remove(&test.name).unwrap();
-        let result = runner::TestResult {
-            name: test.name,
-            outcome,
-            pages: vec![],
-            duration: Default::default(),
-        };
-        ui.finished(&result);
-        not_run.push(result);
-    }
-
-    let mut results = runner::run(runnable, jobs, &mut ui);
-    results.append(&mut not_run);
+    let unavailable = assets::fetch(&tests, args.offline, &mut ui);
+    ui.tests_started(tests.len());
+    let results = runner::run(tests, &unavailable, jobs, &mut ui);
     if let Some(dir) = &args.ci {
         references::write_lockfile(dir);
     }
