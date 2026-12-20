@@ -1,7 +1,6 @@
-use crate::{Renderer, convert_fill_rule};
-use hayro_interpret::util::x_y_advances;
+use crate::{Renderer, convert_fill_rule, max_scale};
 use hayro_interpret::{DrawMode, DrawProps, FillRule, StrokeProps};
-use kurbo::{Affine, BezPath, Rect, Shape};
+use kurbo::{BezPath, Rect, Shape};
 use std::f64::consts::SQRT_2;
 use vello_cpu::RenderContext;
 
@@ -12,7 +11,7 @@ impl Renderer<'_> {
         let threshold = if is_text { 0.25 } else { 1.0 };
 
         // Text gets a lower minimum width, since 1.0 makes it look bold at low resolutions.
-        let min_factor = max_factor(self.ctx.transform());
+        let min_factor = max_scale(self.ctx.transform()) as f32;
         let mut line_width = stroke_props.line_width.max(0.01 / min_factor);
         let transformed_width = line_width * min_factor;
 
@@ -134,12 +133,6 @@ impl Renderer<'_> {
             DrawMode::Invisible => {}
         }
     }
-}
-
-fn max_factor(transform: &Affine) -> f32 {
-    let (x_advance, y_advance) = x_y_advances(transform);
-
-    x_advance.length().max(y_advance.length()) as f32
 }
 
 fn single_segment_outline(path: &BezPath, stroke: &kurbo::Stroke) -> Option<BezPath> {

@@ -1,6 +1,5 @@
 use crate::{Renderer, convert_blend_mode};
 use hayro_interpret::{BlendMode, CacheKey, MaskType, SoftMask};
-use kurbo::Rect;
 use vello_cpu::Mask;
 use vello_cpu::color::palette::css::BLACK;
 use vello_cpu::color::{AlphaColor, Srgb};
@@ -56,9 +55,8 @@ impl Renderer<'_> {
                 renderer
                     .ctx
                     .set_paint(AlphaColor::<Srgb>::new(bg_color.components()));
-                renderer
-                    .ctx
-                    .fill_rect(&Rect::new(0.0, 0.0, width as f64, height as f64));
+                let target = renderer.target();
+                renderer.ctx.fill_rect(&target);
                 renderer.ctx.push_layer(None, None, None, None, None);
             }
 
