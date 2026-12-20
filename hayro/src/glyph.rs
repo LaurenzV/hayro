@@ -137,7 +137,7 @@ impl Renderer<'_> {
             }
             Paint::Pattern(_) => {
                 let outlines = self.transformed_fill_outlines(glyph_run, props.transform);
-                let bbox = || Self::outline_bbox(&outlines);
+                let bbox = || outline_bbox(&outlines);
                 self.with_paint(&props.paint, bbox, false, |r| {
                     r.ctx.set_fill_rule(convert_fill_rule(FillRule::NonZero));
                     for outline in &outlines {
@@ -158,7 +158,7 @@ impl Renderer<'_> {
         self.set_stroke_properties(stroke_props, true);
 
         let outlines = self.transformed_outlines(glyph_run);
-        let bbox = || Self::outline_bbox(&outlines);
+        let bbox = || outline_bbox(&outlines);
         self.with_paint(&props.paint, bbox, true, |r| {
             for outline in &outlines {
                 r.ctx.stroke_path(outline);
@@ -172,6 +172,7 @@ impl Renderer<'_> {
         transform: Affine,
     ) -> Vec<BezPath> {
         let inverse = transform.inverse();
+        let hint = self.hint(glyph_run);
 
         glyph_run
             .glyphs()
@@ -185,7 +186,7 @@ impl Renderer<'_> {
                     outline,
                     outline.identifier().glyph_key(),
                     transform * glyph.transform(),
-                    self.hint(glyph_run),
+                    hint,
                 );
                 Some(inverse * glyph_transform * path.as_ref().clone())
             })
@@ -205,15 +206,6 @@ impl Renderer<'_> {
                 Some(glyph.transform() * outline.as_ref().clone())
             })
             .collect()
-    }
-
-    fn outline_bbox(outlines: &[BezPath]) -> Rect {
-        outlines
-            .iter()
-            .filter(|outline| !outline.elements().is_empty())
-            .map(Shape::bounding_box)
-            .reduce(|bbox, glyph_bbox| bbox.union(glyph_bbox))
-            .unwrap_or(Rect::ZERO)
     }
 
     // TODO: Also hint stroked and clipping text, which can be off from hinted fills.
@@ -278,4 +270,13 @@ impl Renderer<'_> {
             .insert(key, path.clone());
         path
     }
+}
+
+fn outline_bbox(outlines: &[BezPath]) -> Rect {
+    outlines
+        .iter()
+        .filter(|outline| !outline.elements().is_empty())
+        .map(Shape::bounding_box)
+        .reduce(|bbox, glyph_bbox| bbox.union(glyph_bbox))
+        .unwrap_or(Rect::ZERO)
 }
