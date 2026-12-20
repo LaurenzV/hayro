@@ -1,8 +1,8 @@
-use crate::canvas::{Canvas, bounds};
 use crate::color::ColorComponents;
-use crate::encode::EncodedShadingPattern;
 use crate::function::MAX_COMPONENTS;
-use crate::gradient::{ColorLut, function_lut};
+use crate::shading::encode::EncodedShadingPattern;
+use crate::shading::gradient::{ColorLut, function_lut};
+use crate::shading::raster::canvas::{Canvas, bounds};
 use crate::shading::{Patch, ShadingFunction, ShadingType, Triangle};
 use kurbo::{Affine, Point, Rect};
 

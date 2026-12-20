@@ -445,17 +445,6 @@ pub(crate) trait ToLuma {
     fn to_luma(&self, input: &mut [u8]) -> Option<()>;
 }
 
-pub(crate) fn lerp_color(c0: [f32; 4], c1: [f32; 4], t: f32) -> [f32; 4] {
-    [0, 1, 2, 3].map(|i| c0[i] + (c1[i] - c0[i]) * t)
-}
-
-pub(crate) fn color_error(c0: [f32; 4], c1: [f32; 4]) -> f32 {
-    c0.iter()
-        .zip(c1)
-        .map(|(a, b)| (a - b).abs())
-        .fold(0.0, f32::max)
-}
-
 const MAX_COLOR_SPACE_DEPTH: u8 = 32;
 
 #[derive(Debug, Clone)]
