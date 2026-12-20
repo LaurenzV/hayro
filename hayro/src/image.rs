@@ -115,11 +115,11 @@ impl Renderer<'_> {
         }
 
         self.ctx
-            .set_aliasing_threshold(self.global.aliasing_threshold);
+            .set_aliasing_threshold(self.global.settings.aliasing_threshold);
     }
 
     fn draw_raster(&mut self, image: ImageData, alpha: Option<LumaData>) {
-        let force_interpolation = self.global.force_image_interpolation;
+        let force_interpolation = self.global.settings.force_image_interpolation;
         let interpolate = image.interpolate() || force_interpolation;
         let size = (image.width(), image.height());
 
@@ -224,7 +224,7 @@ impl Renderer<'_> {
     }
 
     fn draw_colored_alpha(&mut self, color: [u8; 3], alpha: LumaData) {
-        let interpolate = alpha.interpolate || self.global.force_image_interpolation;
+        let interpolate = alpha.interpolate || self.global.settings.force_image_interpolation;
         let size = (alpha.width, alpha.height);
         let target = self.resize_target(size);
 
