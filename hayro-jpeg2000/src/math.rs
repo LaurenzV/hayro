@@ -808,6 +808,13 @@ impl<const N: usize> SimdBuffer<N> {
         &self.data[..self.original_len]
     }
 
+    pub(crate) fn swap_data(&mut self, data: &mut Vec<f32>) {
+        debug_assert_eq!(data.len(), self.original_len);
+
+        core::mem::swap(&mut self.data, data);
+        self.data.resize(Self::padded_len(self.original_len), 0.0);
+    }
+
     fn padded_len(original_len: usize) -> usize {
         let remainder = original_len % N;
         let padding = N - remainder;
