@@ -568,18 +568,18 @@ fn cielab_to_rgb<S: Simd>(
         .unwrap_or((1 << (bit_depth - 2)) + (1 << (bit_depth - 3)));
 
     // Copied from OpenJPEG.
-    let min_l = -(rl as f32 * ol as f32) / ((1 << prec0) - 1) as f32;
+    let min_l = -(rl as f32 * ol as f32) / ((1_u32 << prec0) - 1) as f32;
     let max_l = min_l + rl as f32;
-    let min_a = -(ra as f32 * oa as f32) / ((1 << prec1) - 1) as f32;
+    let min_a = -(ra as f32 * oa as f32) / ((1_u32 << prec1) - 1) as f32;
     let max_a = min_a + ra as f32;
-    let min_b = -(rb as f32 * ob as f32) / ((1 << prec2) - 1) as f32;
+    let min_b = -(rb as f32 * ob as f32) / ((1_u32 << prec2) - 1) as f32;
     let max_b = min_b + rb as f32;
 
     let bit_max = (1_u32 << bit_depth) - 1;
 
-    let divisor_l = ((1 << prec0) - 1) as f32;
-    let divisor_a = ((1 << prec1) - 1) as f32;
-    let divisor_b = ((1 << prec2) - 1) as f32;
+    let divisor_l = ((1_u32 << prec0) - 1) as f32;
+    let divisor_a = ((1_u32 << prec1) - 1) as f32;
+    let divisor_b = ((1_u32 << prec2) - 1) as f32;
 
     let scale_l_final = bit_max as f32 / 100.0;
     let scale_ab_final = bit_max as f32 / 255.0;
