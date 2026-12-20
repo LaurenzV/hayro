@@ -17,7 +17,7 @@ This crate has two default features:
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]
 
-use crate::clip::CachedClipPath;
+use crate::clip::{CachedClipPath, ClipShape};
 use crate::glyph::CachedType3Glyph;
 use crate::mask::MaskKind;
 use crate::paint::{CachedShading, CachedShadingPattern, CachedTilingPattern};
@@ -338,32 +338,13 @@ impl<'a> Device<'a> for SvgRenderer<'a> {
     }
 
     fn push_clip_path(&mut self, clip_path: &ClipPath) {
-        let parent = self.active_clips.last().copied();
-        let clip_id =
-            self.clip_paths
-                .insert_with(hash128(&(clip_path.cache_key(), parent)), || {
-                    CachedClipPath::Path {
-                        path: clip_path.path.clone(),
-                        fill_rule: clip_path.fill,
-                        parent,
-                    }
-                });
-
-        self.active_clips.push(clip_id);
+        self.push_clip(clip_path.cache_key(), || {
+            ClipShape::Path(clip_path.path.clone(), clip_path.fill)
+        });
     }
 
     fn push_clip_rect(&mut self, rect: &Rect) {
-        let parent = self.active_clips.last().copied();
-        let clip_id = self
-            .clip_paths
-            .insert_with(hash128(&(rect.cache_key(), parent)), || {
-                CachedClipPath::Rect {
-                    rect: *rect,
-                    parent,
-                }
-            });
-
-        self.active_clips.push(clip_id);
+        self.push_clip(rect.cache_key(), || ClipShape::Rect(*rect));
     }
 
     fn push_transparency_group(&mut self, group: TransparencyGroup<'a>) {
