@@ -3,13 +3,12 @@ use crate::GlyphId;
 use crate::generated::{glyph_names, mac_os_roman, mac_roman};
 use crate::outline::{OutlineFontData, OutlineSource};
 use crate::program::{CmapPlatform, CmapSubtable, FontProgram, ProgramKind};
-use crate::simple::{Encoding, SimpleEncoding};
+use crate::simple::{Encoding, SimpleEncoding, Widths};
 use crate::standard_font::{StandardFont, StandardKind, select_standard_font};
 use crate::{
     FontFlags, glyph_name_to_unicode, read_to_unicode, strip_subset_prefix, unicode_from_name,
 };
 use hayro_cmap::{BfString, CMap};
-use hayro_syntax::object::Array;
 use hayro_syntax::object::Dict;
 use hayro_syntax::object::Name;
 use hayro_syntax::object::Stream;
@@ -97,32 +96,6 @@ impl TrueTypeFont {
     }
 }
 
-#[derive(Debug, Clone, Copy)]
-pub(crate) enum Width {
-    Value(f32),
-    Missing,
-}
-
-pub(crate) fn read_widths(dict: &Dict<'_>, descriptor: &Dict<'_>) -> Option<(Vec<Width>, f32)> {
-    let mut widths = Vec::new();
-
-    let first_char = dict.get::<usize>(FIRST_CHAR);
-    let last_char = dict.get::<usize>(LAST_CHAR);
-    let widths_arr = dict.get::<Array<'_>>(WIDTHS);
-    let missing_width = descriptor.get::<f32>(MISSING_WIDTH).unwrap_or(0.0);
-
-    if let (Some(fc), Some(lc), Some(w)) = (first_char, last_char, widths_arr) {
-        let count = lc.checked_sub(fc)?.checked_add(1)?;
-        widths = vec![Width::Missing; 256];
-
-        for (slot, w) in widths.iter_mut().skip(fc).zip(w.iter::<f32>().take(count)) {
-            *slot = Width::Value(w);
-        }
-    }
-
-    Some((widths, missing_width))
-}
-
 #[derive(Debug)]
 enum Kind {
     Embedded(EmbeddedKind),
@@ -132,8 +105,7 @@ enum Kind {
 #[derive(Debug)]
 struct EmbeddedKind {
     base_font: FontProgram,
-    widths: Vec<Width>,
-    missing_width: f32,
+    widths: Widths,
     font_flags: Option<FontFlags>,
     encoding: SimpleEncoding,
     code_to_glyph: Box<[GlyphId; 256]>,
@@ -149,7 +121,7 @@ impl EmbeddedKind {
             .get::<u32>(FLAGS)
             .map(FontFlags::from_bits_truncate);
 
-        let (widths, missing_width) = read_widths(dict, &descriptor)?;
+        let widths = Widths::new(dict, &descriptor)?;
         let encoding = SimpleEncoding::new(dict);
         let base_font = descriptor
             .get::<Stream<'_>>(FONT_FILE2)
@@ -167,7 +139,6 @@ impl EmbeddedKind {
         let mut kind = Self {
             base_font,
             widths,
-            missing_width,
             font_flags,
             encoding,
             code_to_glyph: Box::new([GlyphId::NOTDEF; 256]),
@@ -290,14 +261,11 @@ impl EmbeddedKind {
     }
 
     fn glyph_width(&self, code: u8) -> f32 {
-        match self.widths.get(code as usize).copied() {
-            Some(Width::Value(w)) => w,
-            Some(Width::Missing) => self.missing_width,
-            _ => self
-                .base_font
+        self.widths.get(code).unwrap_or_else(|| {
+            self.base_font
                 .advance_width(self.map_code(code))
-                .unwrap_or(0.0),
-        }
+                .unwrap_or(0.0)
+        })
     }
 }
 
@@ -307,42 +275,4 @@ fn glyph_num_string(s: &str) -> Option<u32> {
     }
 
     s[1..].parse::<u32>().ok()
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{Width, read_widths};
-    use hayro_syntax::Pdf;
-    use hayro_syntax::object::Dict;
-
-    fn widths(font: &str) -> Vec<Width> {
-        let pdf_bytes = format!(
-            "%PDF-1.4\n\
-1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n\
-2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj\n\
-3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 1 1] /Font << {font} >> >> endobj\n\
-trailer << /Root 1 0 R >>\n%%EOF"
-        );
-        let pdf = Pdf::new(pdf_bytes.into_bytes()).unwrap();
-        let dict = pdf.pages()[0].raw().get::<Dict<'_>>(b"Font").unwrap();
-
-        read_widths(&dict, &dict).unwrap().0
-    }
-
-    #[test]
-    fn widths_are_indexed_by_code() {
-        let widths = widths("/FirstChar 254 /LastChar 256 /Widths [100 200 300]");
-
-        assert_eq!(widths.len(), 256);
-        assert!(matches!(widths[253], Width::Missing));
-        assert!(matches!(widths[254], Width::Value(100.0)));
-        assert!(matches!(widths[255], Width::Value(200.0)));
-    }
-
-    #[test]
-    fn widths_with_huge_first_char() {
-        let widths = widths("/FirstChar 4000000000 /LastChar 4000000000 /Widths [100]");
-
-        assert!(widths.iter().all(|w| matches!(w, Width::Missing)));
-    }
 }

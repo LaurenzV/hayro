@@ -1,9 +1,8 @@
 use crate::GlyphId;
 use crate::outline::OutlineSource;
 use crate::program::FontProgram;
-use crate::simple::{SimpleEncoding, non_nul_to_unicode};
+use crate::simple::{SimpleEncoding, Widths, non_nul_to_unicode};
 use crate::standard_font::{StandardFont, StandardKind, select_standard_font};
-use crate::true_type::{Width, read_widths};
 use crate::{FontLoader, ProgramLoader};
 use crate::{glyph_name_to_unicode, normalized_glyph_name, read_to_unicode};
 use hayro_cmap::{BfString, CMap};
@@ -97,8 +96,7 @@ enum Kind {
 struct EmbeddedKind {
     program: FontProgram,
     encoding: SimpleEncoding,
-    widths: Vec<Width>,
-    missing_width: f32,
+    widths: Widths,
     standard_font: Option<StandardFont>,
 }
 
@@ -111,14 +109,13 @@ impl EmbeddedKind {
         let program = loader.programs.load(&data)?;
 
         let encoding = SimpleEncoding::new(dict);
-        let (widths, missing_width) = read_widths(dict, &descriptor)?;
+        let widths = Widths::new(dict, &descriptor)?;
         let standard_font = select_standard_font(dict, &descriptor).map(|(f, _)| f);
 
         Some(Self {
             program,
             encoding,
             widths,
-            missing_width,
             standard_font,
         })
     }
@@ -145,15 +142,11 @@ impl EmbeddedKind {
     }
 
     fn glyph_width(&self, code: u8) -> Option<f32> {
-        match self.widths.get(code as usize).copied() {
-            Some(Width::Value(w)) => Some(w),
-            Some(Width::Missing) => Some(self.missing_width),
-            _ => {
-                let sf = self.standard_font?;
-                self.code_to_ps_name(code)
-                    .and_then(|name| sf.get_width(name))
-            }
-        }
+        self.widths.get(code).or_else(|| {
+            let sf = self.standard_font?;
+            self.code_to_ps_name(code)
+                .and_then(|name| sf.get_width(name))
+        })
     }
 
     fn char_code_to_unicode(&self, code: u8) -> Option<BfString> {
