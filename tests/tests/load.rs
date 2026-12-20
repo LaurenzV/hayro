@@ -267,3 +267,15 @@ fn encrypted_no_metadata_encryption() {
 
     assert!(stream.decoded().unwrap().starts_with(b"<?xpacket begin="));
 }
+
+#[expect(dead_code)]
+fn load_errors_are_exhaustive(error: &LoadPdfError) {
+    match error {
+        LoadPdfError::Decryption(d) => match d {
+            DecryptionError::PasswordProtected => {}
+            DecryptionError::InvalidEncryption => {}
+            DecryptionError::UnsupportedAlgorithm => {}
+        },
+        LoadPdfError::Invalid => {}
+    }
+}
