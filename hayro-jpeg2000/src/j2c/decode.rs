@@ -420,6 +420,23 @@ fn store<'a>(
     if scale_x == 1 && scale_y == 1 {
         let skip_x = image_x_offset.saturating_sub(idwt_output.rect.x0);
         let skip_y = image_y_offset.saturating_sub(idwt_output.rect.y0);
+        let output_x = resolution_tile.rect.x0.saturating_sub(image_x_offset);
+        let output_y = resolution_tile.rect.y0.saturating_sub(image_y_offset);
+
+        if skip_x == 0
+            && skip_y == 0
+            && output_x == 0
+            && output_y == 0
+            && idwt_output.rect.width() == header.size_data.image_width()
+            && idwt_output.rect.height() == header.size_data.image_height()
+            && idwt_output.coefficients.len() == channel_data.container.truncated().len()
+        {
+            channel_data
+                .container
+                .swap_data(&mut idwt_output.coefficients);
+
+            return Ok(());
+        }
 
         let input_row_iter = idwt_output
             .coefficients
@@ -430,15 +447,13 @@ fn store<'a>(
         let output_row_iter = channel_data
             .container
             .chunks_exact_mut(header.size_data.image_width() as usize)
-            .skip(resolution_tile.rect.y0.saturating_sub(image_y_offset) as usize);
+            .skip(output_y as usize);
 
         for (input_row, output_row) in input_row_iter.zip(output_row_iter) {
             cancel.check()?;
 
             let input_row = &input_row[skip_x as usize..];
-            let output_row = &mut output_row
-                [resolution_tile.rect.x0.saturating_sub(image_x_offset) as usize..]
-                [..input_row.len()];
+            let output_row = &mut output_row[output_x as usize..][..input_row.len()];
 
             output_row.copy_from_slice(input_row);
         }
