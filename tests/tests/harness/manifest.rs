@@ -3,29 +3,19 @@ use serde_json::{Map, Value};
 use std::ops::RangeInclusive;
 use std::sync::LazyLock;
 
-const MANIFESTS: [(&str, bool); 5] = [
-    ("custom", false),
-    ("pdfjs", true),
-    ("pdfbox", true),
-    ("pdfium", true),
-    ("corpus", true),
-];
+const MANIFESTS: [&str; 5] = ["custom", "pdfjs", "pdfbox", "pdfium", "corpus"];
 
 static ENTRIES: LazyLock<Vec<Entry>> = LazyLock::new(|| {
     let mut entries = vec![];
 
-    for (kind, downloaded_by_default) in MANIFESTS {
+    for kind in MANIFESTS {
         let path = WORKSPACE_PATH.join(format!("manifest_{kind}.json"));
         let manifest = std::fs::read_to_string(&path)
             .unwrap_or_else(|err| panic!("couldn't read {}: {err}", path.display()));
         let values: Vec<Value> = serde_json::from_str(&manifest)
             .unwrap_or_else(|err| panic!("couldn't parse {}: {err}", path.display()));
 
-        entries.extend(
-            values
-                .iter()
-                .map(|value| Entry::parse(value, kind, downloaded_by_default)),
-        );
+        entries.extend(values.iter().map(|value| Entry::parse(value, kind)));
     }
 
     entries
@@ -49,7 +39,7 @@ pub(crate) struct Entry {
 }
 
 impl Entry {
-    fn parse(value: &Value, kind: &'static str, downloaded_by_default: bool) -> Self {
+    fn parse(value: &Value, kind: &'static str) -> Self {
         let empty = Map::new();
         let (id, fields) = match value {
             Value::String(id) => (id.as_str(), &empty),
@@ -64,22 +54,15 @@ impl Entry {
             format!("{kind}_{stub}")
         };
 
-        let downloaded = fields
-            .get("link")
-            .and_then(Value::as_bool)
-            .unwrap_or(downloaded_by_default);
+        let downloaded =
+            kind != "custom" || fields.get("link").and_then(Value::as_bool) == Some(true);
         let file = if downloaded {
             format!("downloads/{kind}/{id}.pdf")
         } else {
-            let file = fields
+            fields
                 .get("file")
                 .and_then(Value::as_str)
-                .unwrap_or_default();
-            if kind == "custom" {
-                file.to_string()
-            } else {
-                format!("pdfs/{kind}/{}", file.trim_start_matches("pdfs/"))
-            }
+                .map_or_else(|| format!("pdfs/custom/{id}.pdf"), str::to_string)
         };
 
         Self {
