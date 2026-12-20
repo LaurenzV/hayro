@@ -8,211 +8,43 @@ use hayro_syntax::{Filter, Pdf};
 use hayro_write::ExtractionQuery;
 use pdf_writer::{Content, Finish, Name, Rect, Ref};
 
-const TESTS: &[WriteTest] = &[
-    (
-        "write_page_basic_1",
-        "write_page_basic_1",
-        "pdfs/custom/clip_path_evenodd.pdf",
-        &[0],
-        Kind::Page,
-    ),
-    (
-        "write_page_basic_2",
-        "write_page_basic_2",
-        "pdfs/custom/integration_coat_of_arms.pdf",
-        &[0],
-        Kind::Page,
-    ),
-    (
-        "write_page_basic_with_xobject",
-        "write_page_basic_with_xobject",
-        "pdfs/custom/xobject_1.pdf",
-        &[0],
-        Kind::Page,
-    ),
-    (
-        "write_page_basic_with_text",
-        "write_page_basic_with_text",
-        "pdfs/custom/pdftc_900k_0156_page_2.pdf",
-        &[0],
-        Kind::Page,
-    ),
-    (
-        "write_page_with_shading",
-        "write_page_shading",
-        "downloads/pdfbox/1915_17.pdf",
-        &[0],
-        Kind::Page,
-    ),
-    (
-        "write_page_duplicated_page",
-        "write_page_duplicated_page",
-        "pdfs/custom/integration_diagram.pdf",
-        &[0, 0],
-        Kind::Page,
-    ),
-    (
-        "write_page_mediabox_1",
-        "write_page_mediabox_1",
-        "pdfs/custom/page_media_box_bottom_left.pdf",
-        &[0],
-        Kind::Page,
-    ),
-    (
-        "write_page_rotation",
-        "write_page_rotation",
-        "pdfs/custom/page_rotation_270.pdf",
-        &[0],
-        Kind::Page,
-    ),
-    (
-        "write_page_multiple_pages_1",
-        "write_page_multiple_pages_1",
-        "downloads/pdfbox/1772.pdf",
-        &[0, 2, 1, 6, 8, 0],
-        Kind::Page,
-    ),
-    (
-        "write_page_multiple_pages_2",
-        "write_page_multiple_pages_2",
-        "downloads/pdfbox/2191.pdf",
-        &[0, 1, 7],
-        Kind::Page,
-    ),
-    (
-        "write_page_missing_ref",
-        "write_page_missing_ref",
-        "downloads/pdfbox/5992_1.pdf",
-        &[0],
-        Kind::Page,
-    ),
-    (
-        "write_page_with_inherited_resources_1",
-        "write_page_with_inherited_resource",
-        "downloads/pdfbox/5910.pdf",
-        &[0],
-        Kind::Page,
-    ),
-    (
-        "write_page_with_inherited_resources_2",
-        "write_page_with_inherited_resources_2",
-        "downloads/pdfjs/issue17065.pdf",
-        &[0],
-        Kind::Page,
-    ),
-    (
-        "write_page_with_encryption_1",
-        "write_page_with_encryption_1",
-        "downloads/custom/issue10_1.pdf",
-        &[0],
-        Kind::Page,
-    ),
-    (
-        "write_page_with_properties",
-        "write_page_with_properties",
-        "downloads/pdfbox/3754.pdf",
-        &[0],
-        Kind::Page,
-    ),
-    (
-        "write_xobject_basic_1",
-        "write_xobject_basic_1",
-        "pdfs/custom/clip_path_evenodd.pdf",
-        &[0],
-        Kind::XObject,
-    ),
-    (
-        "write_xobject_basic_2",
-        "write_xobject_basic_2",
-        "pdfs/custom/integration_coat_of_arms.pdf",
-        &[0],
-        Kind::XObject,
-    ),
-    (
-        "write_xobject_mediabox_1",
-        "write_xobject_mediabox_1",
-        "pdfs/custom/page_media_box_bottom_left.pdf",
-        &[0],
-        Kind::XObject,
-    ),
-    (
-        "write_xobject_mediabox_2",
-        "write_xobject_mediabox_2",
-        "pdfs/custom/page_media_box_top_left.pdf",
-        &[0],
-        Kind::XObject,
-    ),
-    (
-        "write_xobject_mediabox_3",
-        "write_xobject_mediabox_3",
-        "pdfs/custom/page_media_box_zoomed_out.pdf",
-        &[0],
-        Kind::XObject,
-    ),
-    (
-        "write_xobject_rotation_none",
-        "write_xobject_rotation_none",
-        "pdfs/custom/page_rotation_none.pdf",
-        &[0],
-        Kind::XObject,
-    ),
-    (
-        "write_xobject_rotation_90",
-        "write_xobject_rotation_90",
-        "pdfs/custom/page_rotation_90.pdf",
-        &[0],
-        Kind::XObject,
-    ),
-    (
-        "write_xobject_rotation_180",
-        "write_xobject_rotation_180",
-        "pdfs/custom/page_rotation_180.pdf",
-        &[0],
-        Kind::XObject,
-    ),
-    (
-        "write_xobject_rotation_270",
-        "write_xobject_rotation_270",
-        "pdfs/custom/page_rotation_270.pdf",
-        &[0],
-        Kind::XObject,
-    ),
-    (
-        "write_xobject_rotation_and_cropbox",
-        "write_xobject_rotation_and_cropbox",
-        "downloads/pdfbox/1697.pdf",
-        &[0],
-        Kind::XObject,
-    ),
-    (
-        "write_xobject_contents_array",
-        "write_xobject_contents_array",
-        "downloads/pdfbox/1084.pdf",
-        &[0],
-        Kind::XObject,
-    ),
+#[rustfmt::skip]
+const PAGE_TESTS: &[WriteTest] = &[
+    entry("write_page_basic_1", "pdfs/custom/clip_path_evenodd.pdf", &[0]),
+    entry("write_page_basic_2", "pdfs/custom/integration_coat_of_arms.pdf", &[0]),
+    entry("write_page_basic_with_xobject", "pdfs/custom/xobject_1.pdf", &[0]),
+    entry("write_page_basic_with_text", "pdfs/custom/pdftc_900k_0156_page_2.pdf", &[0]),
+    entry("write_page_with_shading", "downloads/pdfbox/1915_17.pdf", &[0])
+        .with_snapshot("write_page_shading"),
+    entry("write_page_duplicated_page", "pdfs/custom/integration_diagram.pdf", &[0, 0]),
+    entry("write_page_mediabox_1", "pdfs/custom/page_media_box_bottom_left.pdf", &[0]),
+    entry("write_page_rotation", "pdfs/custom/page_rotation_270.pdf", &[0]),
+    entry("write_page_multiple_pages_1", "downloads/pdfbox/1772.pdf", &[0, 2, 1, 6, 8, 0]),
+    entry("write_page_multiple_pages_2", "downloads/pdfbox/2191.pdf", &[0, 1, 7]),
+    entry("write_page_missing_ref", "downloads/pdfbox/5992_1.pdf", &[0]),
+    entry("write_page_with_inherited_resources_1", "downloads/pdfbox/5910.pdf", &[0])
+        .with_snapshot("write_page_with_inherited_resource"),
+    entry("write_page_with_inherited_resources_2", "downloads/pdfjs/issue17065.pdf", &[0]),
+    entry("write_page_with_encryption_1", "downloads/custom/issue10_1.pdf", &[0]),
+    entry("write_page_with_properties", "downloads/pdfbox/3754.pdf", &[0]),
+];
+
+#[rustfmt::skip]
+const XOBJECT_TESTS: &[WriteTest] = &[
+    entry("write_xobject_basic_1", "pdfs/custom/clip_path_evenodd.pdf", &[0]),
+    entry("write_xobject_basic_2", "pdfs/custom/integration_coat_of_arms.pdf", &[0]),
+    entry("write_xobject_mediabox_1", "pdfs/custom/page_media_box_bottom_left.pdf", &[0]),
+    entry("write_xobject_mediabox_2", "pdfs/custom/page_media_box_top_left.pdf", &[0]),
+    entry("write_xobject_mediabox_3", "pdfs/custom/page_media_box_zoomed_out.pdf", &[0]),
+    entry("write_xobject_rotation_none", "pdfs/custom/page_rotation_none.pdf", &[0]),
+    entry("write_xobject_rotation_90", "pdfs/custom/page_rotation_90.pdf", &[0]),
+    entry("write_xobject_rotation_180", "pdfs/custom/page_rotation_180.pdf", &[0]),
+    entry("write_xobject_rotation_270", "pdfs/custom/page_rotation_270.pdf", &[0]),
+    entry("write_xobject_rotation_and_cropbox", "downloads/pdfbox/1697.pdf", &[0]),
+    entry("write_xobject_contents_array", "downloads/pdfbox/1084.pdf", &[0]),
 ];
 
 pub(crate) fn tests() -> Vec<Test> {
-    let snapshots = TESTS.iter().map(|&(name, snapshot, file, pages, kind)| {
-        snapshot_test(format!("write::{name}"), file, "", move |hayro_pdf| {
-            let buf = match kind {
-                Kind::Page => extract_pages_to_pdf(hayro_pdf, pages),
-                Kind::XObject => extract_pages_as_xobject_to_pdf(hayro_pdf, pages),
-            };
-
-            if crate::harness::args::args().store {
-                let dir = crate::WORKSPACE_PATH.join("store");
-                let _ = std::fs::create_dir_all(&dir);
-                std::fs::write(dir.join(format!("{snapshot}.pdf")), &buf).unwrap();
-            }
-
-            let pdf = Pdf::new(buf).unwrap();
-            let rendered = render_pdf(&pdf, snapshot, &RenderSettings::default(), None);
-            check(Suite::Write, "custom", snapshot, rendered, 0)
-        })
-    });
-
     let units: [(&str, fn()); 5] = [
         (
             "write::dont_cache_page_references",
@@ -233,23 +65,61 @@ pub(crate) fn tests() -> Vec<Test> {
         ),
     ];
 
+    let snapshots = [
+        (PAGE_TESTS, extract_pages_to_pdf as Extract),
+        (XOBJECT_TESTS, extract_pages_as_xobject_to_pdf),
+    ]
+    .into_iter()
+    .flat_map(|(tests, extract)| tests.iter().map(move |test| snapshot(test, extract)));
+
     snapshots
         .chain(units.map(|(name, run)| Test::unit(name, run)))
         .collect()
 }
 
-type WriteTest = (
-    &'static str,
-    &'static str,
-    &'static str,
-    &'static [usize],
-    Kind,
-);
+struct WriteTest {
+    name: &'static str,
+    snapshot: &'static str,
+    file: &'static str,
+    pages: &'static [usize],
+}
 
-#[derive(Clone, Copy)]
-enum Kind {
-    Page,
-    XObject,
+type Extract = fn(&Pdf, &[usize]) -> Vec<u8>;
+
+impl WriteTest {
+    const fn with_snapshot(self, snapshot: &'static str) -> Self {
+        Self { snapshot, ..self }
+    }
+}
+
+const fn entry(name: &'static str, file: &'static str, pages: &'static [usize]) -> WriteTest {
+    WriteTest {
+        name,
+        snapshot: name,
+        file,
+        pages,
+    }
+}
+
+fn snapshot(test: &'static WriteTest, extract: Extract) -> Test {
+    snapshot_test(
+        format!("write::{}", test.name),
+        test.file,
+        "",
+        move |hayro_pdf| {
+            let buf = extract(hayro_pdf, test.pages);
+
+            if crate::harness::args::args().store {
+                let dir = crate::WORKSPACE_PATH.join("store");
+                let _ = std::fs::create_dir_all(&dir);
+                std::fs::write(dir.join(format!("{}.pdf", test.snapshot)), &buf).unwrap();
+            }
+
+            let pdf = Pdf::new(buf).unwrap();
+            let rendered = render_pdf(&pdf, test.snapshot, &RenderSettings::default(), None);
+            check(Suite::Write, "custom", test.snapshot, rendered, 0)
+        },
+    )
 }
 
 fn dont_cache_page_references() {
