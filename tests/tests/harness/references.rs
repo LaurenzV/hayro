@@ -73,8 +73,7 @@ pub(crate) fn load(hash: &str) -> Result<(RgbaImage, PathBuf), String> {
 
         let _guard = DOWNLOAD.lock().unwrap_or_else(PoisonError::into_inner);
         if !path.exists() {
-            let relative = path.strip_prefix(&*WORKSPACE_PATH).unwrap();
-            assets::download_reference(hash, relative)
+            assets::download_reference(hash, &path)
                 .map_err(|err| format!("couldn't be downloaded: {err}"))?;
         }
     }

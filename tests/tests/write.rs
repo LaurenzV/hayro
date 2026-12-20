@@ -1,6 +1,6 @@
 use crate::harness::runner::Test;
 use crate::harness::snapshot::{Suite, check};
-use crate::render::{load_pdf, render_pdf, snapshot_test};
+use crate::render::{load_pdf, render_pdf, snapshot_test, store};
 use hayro::RenderSettings;
 use hayro_syntax::object::dict::keys::{DECODE_PARMS, FILTER, GROUP};
 use hayro_syntax::object::{Dict, Stream};
@@ -109,11 +109,7 @@ fn snapshot(test: &'static WriteTest, extract: Extract) -> Test {
         move |hayro_pdf| {
             let buf = extract(hayro_pdf, test.pages);
 
-            if crate::harness::args::args().store {
-                let dir = crate::WORKSPACE_PATH.join("store");
-                let _ = std::fs::create_dir_all(&dir);
-                std::fs::write(dir.join(format!("{}.pdf", test.snapshot)), &buf).unwrap();
-            }
+            store(&format!("{}.pdf", test.snapshot), || buf.clone());
 
             let pdf = Pdf::new(buf).unwrap();
             let rendered = render_pdf(&pdf, test.snapshot, &RenderSettings::default(), None);
