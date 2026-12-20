@@ -2,7 +2,7 @@
 
 use crate::context::{Context, NestedContext};
 use crate::device::Device;
-use crate::interpret::state::State;
+use crate::interpret::state::{PaintTarget, State};
 use crate::util::hash128;
 use crate::{CacheKey, Paint};
 use hayro_cmap::{BfString, WritingMode};
@@ -148,7 +148,7 @@ pub(crate) fn get_glyph<'a>(
     match font.glyph(glyph, char_code) {
         FontGlyph::Outline(outline) => Glyph::Outline(outline),
         FontGlyph::Type3(glyph) => Glyph::Type3(Box::new(Type3Glyph {
-            stroke_paint: ctx.get_paint(true),
+            stroke_paint: ctx.get_paint(PaintTarget::Stroke),
             glyph,
             state: ctx.snapshot(),
             bbox: ctx.bbox(),

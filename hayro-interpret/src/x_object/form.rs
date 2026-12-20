@@ -1,6 +1,7 @@
 use super::xobject_oc;
 use crate::context::Context;
 use crate::device::Device;
+use crate::interpret::state::PaintTarget;
 use crate::{ClipPath, FillRule, interpret};
 use hayro_syntax::content::TypedIter;
 use hayro_syntax::object::Dict;
@@ -78,22 +79,22 @@ impl<'a> FormXObject<'a> {
 
         let iter = TypedIter::new(self.decoded.as_ref());
 
-        context.path_mut().truncate(0);
+        context.path.clear();
         context.save_state();
         context.pre_concat_affine(self.matrix);
         context.push_root_transform();
 
         if self.is_transparency_group {
             device.push_transparency_group(
-                context.fill_paint().alpha,
+                context.paint(PaintTarget::Fill).alpha,
                 std::mem::take(&mut context.compositing_mut().soft_mask),
                 std::mem::take(&mut context.compositing_mut().blend_mode),
                 self.isolated,
                 self.knockout,
             );
 
-            context.fill_paint_mut().alpha = 1.0;
-            context.stroke_paint_mut().alpha = 1.0;
+            context.paint_mut(PaintTarget::Fill).alpha = 1.0;
+            context.paint_mut(PaintTarget::Stroke).alpha = 1.0;
         }
 
         device.push_clip_path(&ClipPath {

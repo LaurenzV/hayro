@@ -5,7 +5,7 @@ use crate::cache::Cache;
 use crate::color::ColorSpace;
 use crate::context::Context;
 use crate::device::Device;
-use crate::interpret::state::ActiveTransferFunction;
+use crate::interpret::state::{ActiveTransferFunction, PaintTarget};
 use crate::{BlendMode, CacheKey, Image, ImageDrawProps, RasterImage, StencilImage};
 use hayro_syntax::object::dict::keys::*;
 use hayro_syntax::object::{Object, Stream};
@@ -122,7 +122,7 @@ impl<'a> ImageXObject<'a> {
         }
 
         device.push_transparency_group(
-            context.fill_paint().alpha,
+            context.paint(PaintTarget::Fill).alpha,
             std::mem::take(&mut soft_mask),
             blend_mode,
             false,
@@ -130,11 +130,11 @@ impl<'a> ImageXObject<'a> {
         );
 
         // The transparency group already applies the fill alpha.
-        context.fill_paint_mut().alpha = 1.0;
+        context.paint_mut(PaintTarget::Fill).alpha = 1.0;
 
         let image = if self.kind.is_mask() {
             Image::Stencil(StencilImage {
-                paint: context.get_paint(false),
+                paint: context.get_paint(PaintTarget::Fill),
                 image_xobject: self.clone(),
             })
         } else {
