@@ -1,7 +1,6 @@
-use crate::harness::assets::FALLBACK_FONTS;
-use crate::harness::runner::{Outcome, Test};
+use crate::harness::runner::Test;
 use crate::harness::snapshot::{Suite, check};
-use crate::{interpreter_settings, load_pdf, render_pdf, try_load_pdf};
+use crate::{interpreter_settings, load_pdf, render_pdf, snapshot_test};
 use hayro::RenderSettings;
 use hayro_syntax::object::dict::keys::{DECODE_PARMS, FILTER, GROUP};
 use hayro_syntax::object::{Dict, Stream};
@@ -196,17 +195,10 @@ const TESTS: &[WriteTest] = &[
 
 pub(crate) fn tests() -> Vec<Test> {
     let snapshots = TESTS.iter().map(|&(name, snapshot, file, pages, kind)| {
-        let mut files = vec![file.to_string()];
-        files.extend(FALLBACK_FONTS.map(String::from));
-
-        Test::new(format!("write::{name}"), files, move || {
-            let hayro_pdf = match try_load_pdf(file, "") {
-                Ok(pdf) => pdf,
-                Err(err) => return Outcome::Failed(err),
-            };
+        snapshot_test(format!("write::{name}"), file, "", move |hayro_pdf| {
             let buf = match kind {
-                Kind::Page => extract_pages_to_pdf(&hayro_pdf, pages),
-                Kind::XObject => extract_pages_as_xobject_to_pdf(&hayro_pdf, pages),
+                Kind::Page => extract_pages_to_pdf(hayro_pdf, pages),
+                Kind::XObject => extract_pages_as_xobject_to_pdf(hayro_pdf, pages),
             };
 
             if crate::harness::args::args().store {

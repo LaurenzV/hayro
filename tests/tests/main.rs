@@ -1,5 +1,6 @@
 use crate::harness::args::Args;
-use crate::harness::runner::Test;
+use crate::harness::assets::FALLBACK_FONTS;
+use crate::harness::runner::{Outcome, Test};
 use crate::harness::snapshot::encode_png;
 use crate::harness::ui::Ui;
 use crate::harness::{args, assets, references, report, runner, ui};
@@ -40,6 +41,21 @@ fn try_load_pdf(path: &str, password: &str) -> Result<Pdf, String> {
         .map_err(|err| format!("couldn't read {path}: {err}"))?;
     Pdf::new_with_password(content, password)
         .map_err(|err| format!("couldn't load {path}: {err:?}"))
+}
+
+fn snapshot_test(
+    name: String,
+    file: &'static str,
+    password: &'static str,
+    test: impl Fn(&Pdf) -> Outcome + Send + Sync + 'static,
+) -> Test {
+    let mut files = vec![file.to_string()];
+    files.extend(FALLBACK_FONTS.map(String::from));
+
+    Test::new(name, files, move || match try_load_pdf(file, password) {
+        Ok(pdf) => test(&pdf),
+        Err(err) => Outcome::Failed(err),
+    })
 }
 
 fn interpreter_settings() -> InterpreterSettings {
