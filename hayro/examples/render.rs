@@ -36,7 +36,7 @@ fn main() {
         font_resolver: Arc::new(move |query| match query {
             FontQuery::Standard(s) => {
                 let name = pick_standard_font(s);
-                load_asset(name).or_else(|| Some(s.get_font_data()))
+                load_asset(name).or_else(|| Some(s.font_data()))
             }
             FontQuery::Fallback(f) => {
                 if let Some(cc) = &f.character_collection {
@@ -65,7 +65,7 @@ fn main() {
                         _ => {
                             let name = pick_standard_font(&f.pick_standard_font());
                             return load_asset(name)
-                                .or_else(|| Some(f.pick_standard_font().get_font_data()));
+                                .or_else(|| Some(f.pick_standard_font().font_data()));
                         }
                     };
 
@@ -75,7 +75,7 @@ fn main() {
                 }
 
                 let name = pick_standard_font(&f.pick_standard_font());
-                load_asset(name).or_else(|| Some(f.pick_standard_font().get_font_data()))
+                load_asset(name).or_else(|| Some(f.pick_standard_font().font_data()))
             }
         }),
         ..Default::default()

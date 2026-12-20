@@ -77,7 +77,7 @@ impl FallbackFontQuery {
                 .map(|n| n.as_str().to_string()),
             font_stretch: descriptor
                 .get::<Name<'_>>(FONT_STRETCH)
-                .map(|n| FontStretch::from_string(n.as_str()))
+                .map(|n| FontStretch::from_name(n.as_str()))
                 .unwrap_or(FontStretch::Normal),
             font_weight: descriptor.get::<u32>(FONT_WEIGHT).unwrap_or(400),
             is_fixed_pitch: flags.contains(FontFlags::FIXED_PITCH) && has_uniform_widths(widths),
@@ -133,7 +133,7 @@ pub enum FontStretch {
 }
 
 impl FontStretch {
-    fn from_string(s: &str) -> Self {
+    fn from_name(s: &str) -> Self {
         match s {
             "UltraCondensed" => Self::UltraCondensed,
             "ExtraCondensed" => Self::ExtraCondensed,
