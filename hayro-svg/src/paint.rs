@@ -103,14 +103,7 @@ impl<'a> SvgRenderer<'a> {
         self.xml.start_element("defs");
         self.xml.write_attribute("id", "tiling-pattern");
 
-        let patterns = self
-            .tiling_patterns
-            .iter()
-            .map(|i| (i.0, i.1.clone()))
-            .collect::<Vec<_>>();
-
-        for (id, pattern) in patterns {
-            let pattern = pattern.clone();
+        for (id, pattern) in self.tiling_patterns.entries() {
             let bbox_origin = Affine::translate((
                 pattern.tiling_pattern.bbox.x0,
                 pattern.tiling_pattern.bbox.y0,
@@ -148,12 +141,10 @@ impl<'a> SvgRenderer<'a> {
             return;
         }
 
-        let shadings = std::mem::take(&mut self.shadings);
-
         self.xml.start_element("defs");
         self.xml.write_attribute("id", "shading");
 
-        for (id, shading) in shadings.iter() {
+        for (id, shading) in self.shadings.entries() {
             let encoded = shading.pattern.encode();
             let texture = encoded.render_texture(shading.bbox, 1.0);
             let image = DynamicImage::ImageRgba8(
@@ -315,6 +306,7 @@ pub(crate) enum CachedShadingPaint {
     NativeGradient { gradient: Id },
 }
 
+#[derive(Clone)]
 pub(crate) struct CachedShading {
     pub(crate) pattern: ShadingPattern,
     pub(crate) bbox: Rect,
