@@ -308,11 +308,24 @@ impl<'r> Renderer<'r> {
         !bbox.overlaps(target)
     }
 
-    fn child_context(&self, width: u16, height: u16) -> RenderContext {
-        let mut ctx =
-            RenderContext::new_with(width, height, derive_settings(self.ctx.render_settings()));
+    fn render_offscreen(
+        &self,
+        width: u16,
+        height: u16,
+        draw: impl FnOnce(&mut Renderer<'_>),
+    ) -> Pixmap {
+        let settings = vello_cpu::RenderSettings {
+            num_threads: 0,
+            ..*self.ctx.render_settings()
+        };
+        let mut ctx = RenderContext::new_with(width, height, settings);
         ctx.set_aliasing_threshold(self.global.aliasing_threshold);
-        ctx
+        draw(&mut Renderer::new(&mut ctx, self.global));
+
+        let mut pixmap = Pixmap::new(width, height);
+        ctx.flush();
+        ctx.render(&mut pixmap, &mut vello_cpu::Resources::default());
+        pixmap
     }
 
     fn apply_draw_props(&mut self, props: &DrawProps<'_>) {
@@ -370,13 +383,6 @@ impl<'a, 'r> Device<'a> for Renderer<'r> {
         draw_mode: &DrawMode,
     ) {
         Self::draw_glyph_run(self, glyph_run, props, draw_mode);
-    }
-}
-
-fn derive_settings(settings: &vello_cpu::RenderSettings) -> vello_cpu::RenderSettings {
-    vello_cpu::RenderSettings {
-        num_threads: 0,
-        ..*settings
     }
 }
 

@@ -105,6 +105,8 @@ impl Renderer<'_> {
     }
 
     fn fill_outline_run(&mut self, glyph_run: &GlyphRun<'_, '_>, props: &DrawProps<'_>) {
+        self.apply_draw_props(props);
+
         match &props.paint {
             Paint::Color(color) => {
                 let color = color.to_rgba().to_rgba8();
@@ -113,7 +115,8 @@ impl Renderer<'_> {
                 let use_cache = self.global.glyph_caching
                     && self.global.aliasing_threshold.is_none()
                     && glyph_run.writing_mode() == WritingMode::Horizontal;
-                let clip_path = self.begin_fill_run(props, Rect::ZERO);
+                self.ctx.set_paint_transform(Affine::IDENTITY);
+                self.ctx.set_fill_rule(convert_fill_rule(FillRule::NonZero));
                 for glyph in glyph_run.glyphs() {
                     let Glyph::Outline(outline) = &**glyph else {
                         continue;
@@ -129,15 +132,16 @@ impl Renderer<'_> {
                         self.ctx.fill_path(path.as_ref());
                     }
                 }
-                self.finish_run(clip_path);
             }
             Paint::Pattern(_) => {
                 let outlines = self.transformed_fill_outlines(glyph_run, props.transform);
-                let clip_path = self.begin_fill_run(props, Self::outline_bbox(&outlines));
-                for outline in &outlines {
-                    self.ctx.fill_path(outline);
-                }
-                self.finish_run(clip_path);
+                let bbox = || Self::outline_bbox(&outlines);
+                self.with_paint(&props.paint, bbox, false, |r| {
+                    r.ctx.set_fill_rule(convert_fill_rule(FillRule::NonZero));
+                    for outline in &outlines {
+                        r.ctx.fill_path(outline);
+                    }
+                });
             }
         }
     }
@@ -148,65 +152,16 @@ impl Renderer<'_> {
         props: &DrawProps<'_>,
         stroke_props: &StrokeProps,
     ) {
-        match &props.paint {
-            Paint::Color(_) => {
-                let clip_path = self.begin_stroke_run(props, stroke_props, Rect::ZERO);
-                for glyph in glyph_run.glyphs() {
-                    let Glyph::Outline(outline) = &**glyph else {
-                        continue;
-                    };
-
-                    let outline = self.cached_outline(outline, outline.identifier().glyph_key());
-                    let outline = glyph.transform() * outline.as_ref().clone();
-                    self.ctx.stroke_path(&outline);
-                }
-                self.finish_run(clip_path);
-            }
-            Paint::Pattern(_) => {
-                let outlines = self.transformed_outlines(glyph_run);
-                let clip_path =
-                    self.begin_stroke_run(props, stroke_props, Self::outline_bbox(&outlines));
-                for outline in &outlines {
-                    self.ctx.stroke_path(outline);
-                }
-                self.finish_run(clip_path);
-            }
-        }
-    }
-
-    fn begin_fill_run(&mut self, props: &DrawProps<'_>, bbox: Rect) -> Option<BezPath> {
-        self.ctx.set_fill_rule(convert_fill_rule(FillRule::NonZero));
-        self.apply_draw_props(props);
-
-        let clip_path = self.set_paint(&props.paint, || bbox, false);
-        if let Some(clip_path) = clip_path.as_ref() {
-            self.push_clip_path_inner(clip_path, FillRule::NonZero);
-        }
-
-        clip_path
-    }
-
-    fn begin_stroke_run(
-        &mut self,
-        props: &DrawProps<'_>,
-        stroke_props: &StrokeProps,
-        bbox: Rect,
-    ) -> Option<BezPath> {
         self.apply_draw_props(props);
         self.set_stroke_properties(stroke_props, true);
 
-        let clip_path = self.set_paint(&props.paint, || bbox, true);
-        if let Some(clip_path) = clip_path.as_ref() {
-            self.push_clip_path_inner(clip_path, FillRule::NonZero);
-        }
-
-        clip_path
-    }
-
-    fn finish_run(&mut self, clip_path: Option<BezPath>) {
-        if clip_path.is_some() {
-            self.ctx.pop_clip();
-        }
+        let outlines = self.transformed_outlines(glyph_run);
+        let bbox = || Self::outline_bbox(&outlines);
+        self.with_paint(&props.paint, bbox, true, |r| {
+            for outline in &outlines {
+                r.ctx.stroke_path(outline);
+            }
+        });
     }
 
     fn transformed_fill_outlines(
