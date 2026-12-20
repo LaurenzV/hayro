@@ -1,4 +1,5 @@
 use crate::WORKSPACE_PATH;
+use crate::fonts::fallback_fonts;
 use crate::harness::runner::{Outcome, Test};
 use crate::harness::ui::Ui;
 use std::collections::{BTreeSet, HashMap};
@@ -6,15 +7,6 @@ use std::path::Path;
 use std::sync::LazyLock;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
-
-pub(crate) const FALLBACK_FONTS: [&str; 6] = [
-    "assets/NotoSansCJKjp-Bold.otf",
-    "assets/NotoSansCJKjp-Regular.otf",
-    "assets/NotoSansCJKkr-Bold.otf",
-    "assets/NotoSansCJKkr-Regular.otf",
-    "assets/NotoSansCJKsc-Bold.otf",
-    "assets/NotoSansCJKsc-Regular.otf",
-];
 
 pub(crate) fn fetch(tests: &[Test], offline: bool, ui: &mut Ui) -> HashMap<String, Outcome> {
     let missing: BTreeSet<&str> = tests
@@ -80,7 +72,7 @@ pub(crate) fn download_reference(hash: &str, file: &Path) -> Result<u64, String>
 fn url(file: &str) -> Option<String> {
     if let Some(path) = file.strip_prefix("downloads/") {
         Some(format!("{BASE_URL}/{path}"))
-    } else if FALLBACK_FONTS.contains(&file) {
+    } else if fallback_fonts().any(|font| font == file) {
         let name = file.strip_prefix("assets/")?;
         Some(format!("{BASE_URL}/fonts/{name}"))
     } else {

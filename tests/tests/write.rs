@@ -1,6 +1,6 @@
 use crate::harness::runner::Test;
 use crate::harness::snapshot::{Suite, check};
-use crate::{interpreter_settings, load_pdf, render_pdf, snapshot_test};
+use crate::render::{load_pdf, render_pdf, snapshot_test};
 use hayro::RenderSettings;
 use hayro_syntax::object::dict::keys::{DECODE_PARMS, FILTER, GROUP};
 use hayro_syntax::object::{Dict, Stream};
@@ -208,13 +208,7 @@ pub(crate) fn tests() -> Vec<Test> {
             }
 
             let pdf = Pdf::new(buf).unwrap();
-            let rendered = render_pdf(
-                &pdf,
-                snapshot,
-                interpreter_settings(),
-                &RenderSettings::default(),
-                None,
-            );
+            let rendered = render_pdf(&pdf, snapshot, &RenderSettings::default(), None);
             check(Suite::Write, "custom", snapshot, rendered, 0)
         })
     });

@@ -1,194 +1,21 @@
 use crate::harness::args::Args;
-use crate::harness::assets::FALLBACK_FONTS;
-use crate::harness::runner::{Outcome, Test};
-use crate::harness::snapshot::encode_png;
+use crate::harness::runner::Test;
 use crate::harness::ui::Ui;
 use crate::harness::{args, assets, references, report, runner, ui};
-use hayro::RenderSettings;
-use hayro::hayro_interpret::InterpreterSettings;
-use hayro::hayro_interpret::font::{FontData, FontQuery, StandardFont};
-use hayro::hayro_interpret::hayro_cmap::CidFamily;
-use hayro::vello_cpu::Pixels;
-use hayro::vello_cpu::peniko::ImageAlphaType;
-use hayro_svg::SvgRenderSettings;
-use hayro_syntax::Pdf;
 use hayro_syntax::{DecryptionError, LoadPdfError};
-use image::buffer::ConvertBuffer;
-use image::{RgbImage, RgbaImage};
-use resvg::tiny_skia::{Color, Pixmap, PixmapPaint};
-use resvg::usvg::{Options, Resolvers, Transform, Tree};
 use std::collections::BTreeMap;
-use std::ops::RangeInclusive;
 use std::path::PathBuf;
-use std::sync::{Arc, LazyLock};
+use std::sync::LazyLock;
 
+mod fonts;
 mod harness;
 mod load;
-mod raster;
-mod svg;
+mod render;
 mod text;
 mod write;
 
 static WORKSPACE_PATH: LazyLock<PathBuf> =
     LazyLock::new(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")));
-
-fn load_pdf(path: &str) -> Pdf {
-    try_load_pdf(path, "").unwrap()
-}
-
-fn try_load_pdf(path: &str, password: &str) -> Result<Pdf, String> {
-    let content = std::fs::read(WORKSPACE_PATH.join(path))
-        .map_err(|err| format!("couldn't read {path}: {err}"))?;
-    Pdf::new_with_password(content, password)
-        .map_err(|err| format!("couldn't load {path}: {err:?}"))
-}
-
-fn snapshot_test(
-    name: String,
-    file: &'static str,
-    password: &'static str,
-    test: impl Fn(&Pdf) -> Outcome + Send + Sync + 'static,
-) -> Test {
-    let mut files = vec![file.to_string()];
-    files.extend(FALLBACK_FONTS.map(String::from));
-
-    Test::new(name, files, move || match try_load_pdf(file, password) {
-        Ok(pdf) => test(&pdf),
-        Err(err) => Outcome::Failed(err),
-    })
-}
-
-fn interpreter_settings() -> InterpreterSettings {
-    InterpreterSettings {
-        font_resolver: Arc::new(|query| match query {
-            FontQuery::Standard(s) => Some((get_standard(s)?, 0)),
-            FontQuery::Fallback(f) => {
-                if let Some(data) = get_noto_fallback(f) {
-                    return Some((data, 0));
-                }
-
-                Some((get_standard(&f.pick_standard_font())?, 0))
-            }
-        }),
-        ..Default::default()
-    }
-}
-
-fn svg_render_settings() -> SvgRenderSettings {
-    SvgRenderSettings {
-        bg_color: [0, 0, 0, 0],
-    }
-}
-
-fn render_pixmaps(
-    pdf: &Pdf,
-    settings: &InterpreterSettings,
-    render_settings: &RenderSettings,
-    range: Option<RangeInclusive<usize>>,
-) -> Vec<hayro::vello_cpu::Pixmap> {
-    let cache = hayro::RenderCache::new();
-    let pixmap_settings = hayro::PixmapSettings {
-        x_scale: 1.0,
-        y_scale: 1.0,
-        bg_color: hayro::vello_cpu::color::palette::css::WHITE,
-    };
-
-    pdf.pages()
-        .iter()
-        .enumerate()
-        .filter(|(idx, _)| range.as_ref().is_none_or(|range| range.contains(idx)))
-        .map(|(_, page)| hayro::render(page, &cache, settings, render_settings, &pixmap_settings))
-        .collect()
-}
-
-fn render_pdf(
-    pdf: &Pdf,
-    name: &str,
-    settings: InterpreterSettings,
-    render_settings: &RenderSettings,
-    range: Option<RangeInclusive<usize>>,
-) -> Vec<RgbaImage> {
-    render_pixmaps(pdf, &settings, render_settings, range)
-        .into_iter()
-        .enumerate()
-        .map(|(idx, pixmap)| {
-            let (width, height) = (u32::from(pixmap.width()), u32::from(pixmap.height()));
-            let page = match pixmap.try_take_rgb8(ImageAlphaType::Alpha) {
-                Pixels::Rgb8(data) => RgbImage::from_raw(width, height, data).unwrap().convert(),
-                Pixels::Rgba8(data) => RgbaImage::from_raw(width, height, data).unwrap(),
-            };
-
-            if args::args().store {
-                let dir = WORKSPACE_PATH.join("store/pdf");
-                let _ = std::fs::create_dir_all(&dir);
-
-                std::fs::write(dir.join(format!("{name}_{idx}.png")), encode_png(&page)).unwrap();
-            }
-
-            page
-        })
-        .collect()
-}
-
-fn render_svg(
-    pdf: &Pdf,
-    name: &str,
-    interpreter_settings: InterpreterSettings,
-    render_settings: SvgRenderSettings,
-    range: Option<RangeInclusive<usize>>,
-) -> Vec<RgbaImage> {
-    let cache = hayro_svg::RenderCache::new();
-    pdf.pages()
-        .iter()
-        .enumerate()
-        .flat_map(|(idx, p)| {
-            if range.clone().is_some_and(|range| !range.contains(&idx)) {
-                return None;
-            }
-
-            let svg = hayro_svg::convert(p, &cache, &interpreter_settings, &render_settings);
-
-            if args::args().store {
-                let dir = WORKSPACE_PATH.join("store/svg");
-                let _ = std::fs::create_dir_all(&dir);
-
-                std::fs::write(dir.join(format!("{name}_{idx}.svg")), svg.as_bytes()).unwrap();
-            }
-
-            let tree = Tree::from_data(svg.as_bytes(), &Options::default(), &Resolvers::default())
-                .unwrap();
-            let mut rendered = Pixmap::new(
-                tree.size().width().ceil() as u32,
-                tree.size().height().ceil() as u32,
-            )
-            .unwrap();
-            resvg::render(&tree, Transform::default(), &mut rendered.as_mut());
-
-            // A workaround for https://github.com/linebender/resvg/issues/1069
-            let mut composited = Pixmap::new(rendered.width(), rendered.height()).unwrap();
-            composited.fill(Color::from_rgba8(255, 255, 255, 255));
-            composited.draw_pixmap(
-                0,
-                0,
-                rendered.as_ref(),
-                &PixmapPaint::default(),
-                Transform::default(),
-                None,
-            );
-
-            let data = composited
-                .pixels()
-                .iter()
-                .flat_map(|pixel| {
-                    let pixel = pixel.demultiply();
-                    [pixel.red(), pixel.green(), pixel.blue(), pixel.alpha()]
-                })
-                .collect();
-
-            Some(RgbaImage::from_raw(composited.width(), composited.height(), data).unwrap())
-        })
-        .collect::<Vec<_>>()
-}
 
 fn main() {
     if std::env::args().any(|arg| arg == "--bench") {
@@ -264,11 +91,10 @@ fn main() {
 }
 
 fn collect(args: &Args) -> (Vec<Test>, usize) {
-    let (raster, ignored) = raster::tests();
+    let (snapshots, ignored) = render::tests();
 
-    let mut tests: Vec<Test> = raster
+    let mut tests: Vec<Test> = snapshots
         .into_iter()
-        .chain(svg::tests())
         .chain(write::tests())
         .chain(load::tests())
         .chain(text::tests())
@@ -294,88 +120,4 @@ fn visibility() {
             LoadPdfError::Invalid => {}
         }
     }
-}
-
-// Liberation fonts instead of `embed-fonts`, since they have better coverage.
-fn get_standard(font: &StandardFont) -> Option<FontData> {
-    match font {
-        StandardFont::Helvetica => Some(Arc::new(
-            &include_bytes!("../assets/LiberationSans-Regular.ttf")[..],
-        )),
-        StandardFont::HelveticaBold => Some(Arc::new(
-            &include_bytes!("../assets/LiberationSans-Bold.ttf")[..],
-        )),
-        StandardFont::HelveticaOblique => Some(Arc::new(
-            &include_bytes!("../assets/LiberationSans-Italic.ttf")[..],
-        )),
-        StandardFont::HelveticaBoldOblique => Some(Arc::new(
-            &include_bytes!("../assets/LiberationSans-BoldItalic.ttf")[..],
-        )),
-        StandardFont::Courier => Some(Arc::new(
-            &include_bytes!("../assets/LiberationMono-Regular.ttf")[..],
-        )),
-        StandardFont::CourierBold => Some(Arc::new(
-            &include_bytes!("../assets/LiberationMono-Bold.ttf")[..],
-        )),
-        StandardFont::CourierOblique => Some(Arc::new(
-            &include_bytes!("../assets/LiberationMono-Italic.ttf")[..],
-        )),
-        StandardFont::CourierBoldOblique => Some(Arc::new(
-            &include_bytes!("../assets/LiberationMono-BoldItalic.ttf")[..],
-        )),
-        StandardFont::TimesRoman => Some(Arc::new(
-            &include_bytes!("../assets/LiberationSerif-Regular.ttf")[..],
-        )),
-        StandardFont::TimesBold => Some(Arc::new(
-            &include_bytes!("../assets/LiberationSerif-Bold.ttf")[..],
-        )),
-        StandardFont::TimesItalic => Some(Arc::new(
-            &include_bytes!("../assets/LiberationSerif-Italic.ttf")[..],
-        )),
-        StandardFont::TimesBoldItalic => Some(Arc::new(
-            &include_bytes!("../assets/LiberationSerif-BoldItalic.ttf")[..],
-        )),
-        StandardFont::ZapfDingBats => Some(Arc::new(
-            &include_bytes!("../../hayro-font/assets/FoxitDingbats.pfb")[..],
-        )),
-        StandardFont::Symbol => Some(Arc::new(
-            &include_bytes!("../../hayro-font/assets/FoxitSymbol.pfb")[..],
-        )),
-    }
-}
-
-fn get_noto_fallback(query: &hayro::hayro_interpret::font::FallbackFontQuery) -> Option<FontData> {
-    let family = &query.character_collection.as_ref()?.family;
-
-    let name = match family {
-        CidFamily::AdobeGB1 | CidFamily::AdobeCNS1 => {
-            if query.is_bold {
-                "NotoSansCJKsc-Bold.otf"
-            } else {
-                "NotoSansCJKsc-Regular.otf"
-            }
-        }
-        CidFamily::AdobeJapan1 => {
-            if query.is_bold {
-                "NotoSansCJKjp-Bold.otf"
-            } else {
-                "NotoSansCJKjp-Regular.otf"
-            }
-        }
-        CidFamily::AdobeKorea1 => {
-            if query.is_bold {
-                "NotoSansCJKkr-Bold.otf"
-            } else {
-                "NotoSansCJKkr-Regular.otf"
-            }
-        }
-        _ => return None,
-    };
-
-    read_font(name)
-}
-
-fn read_font(name: &str) -> Option<FontData> {
-    let path = WORKSPACE_PATH.join("assets").join(name);
-    Some(Arc::new(std::fs::read(&path).ok()?))
 }
