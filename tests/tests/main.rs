@@ -68,6 +68,7 @@ fn main() {
         let result = runner::TestResult {
             name: test.name,
             outcome,
+            pages: vec![],
             duration: Default::default(),
         };
         ui.finished(&result);
