@@ -114,6 +114,7 @@ fn build_decompositions(
         // Fast path that requests pre-zeroed memory from the OS where available.
         storage.coefficients = vec![0.0; max_coefficients];
     } else {
+        storage.coefficients.clear();
         cancel.resize(&mut storage.coefficients, max_coefficients)?;
     }
 

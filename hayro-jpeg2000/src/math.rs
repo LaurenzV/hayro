@@ -6,7 +6,7 @@ pub(crate) const MAX_SIMD_WIDTH: usize = 16;
 #[cfg(feature = "jxl-simd")]
 mod inner {
     use core::ops::{Add, Mul, Sub};
-    use jxl_simd::{F32SimdVec, I32SimdVec, ScalarDescriptor, SimdDescriptor, U8SimdVec};
+    use jxl_simd::{F32SimdVec, I32SimdVec, ScalarDescriptor, SimdDescriptor, SimdMask, U8SimdVec};
 
     pub(crate) trait Simd: SimdDescriptor {
         const LANES: usize = <Self::F32Vec as F32SimdVec>::LEN;
@@ -256,6 +256,35 @@ mod inner {
     }
 
     #[inline(always)]
+    pub(crate) fn reconstruct_coefficients<S: Simd>(
+        simd: S,
+        coefficients: &[i32],
+        bit_positions: &[i32],
+        irreversible: bool,
+        step: f32,
+        out: &mut [f32],
+    ) {
+        let coefficients = S::I32Vec::load(simd, coefficients);
+        let bit_positions = S::I32Vec::load(simd, bit_positions);
+        let zero = S::F32Vec::zero(simd);
+
+        let magnitude = coefficients & S::I32Vec::splat(simd, i32::MAX);
+        let sign = coefficients & S::I32Vec::splat(simd, i32::MIN);
+        let mut offset = (bit_positions + S::I32Vec::splat(simd, 126))
+            .shl::<23, 23>()
+            .bitcast_to_f32();
+        if !irreversible {
+            offset = bit_positions.eq_zero().if_then_else_f32(zero, offset);
+        }
+
+        let value = ((magnitude.as_f32() + offset).bitcast_to_i32() | sign).bitcast_to_f32();
+        magnitude
+            .eq_zero()
+            .if_then_else_f32(zero, value * S::F32Vec::splat(simd, step))
+            .store(out);
+    }
+
+    #[inline(always)]
     fn convert_to_u8_slice<S: Simd>(simd: S, values: &[f32], scale: f32, out: &mut [u8]) {
         let scale = S::F32Vec::splat(simd, scale);
         let half = S::F32Vec::splat(simd, 0.5);
@@ -410,6 +439,35 @@ mod inner {
                 inner: self.inner * rhs,
             }
         }
+    }
+
+    #[inline(always)]
+    pub(crate) fn reconstruct_coefficients<S: Simd>(
+        simd: S,
+        coefficients: &[i32],
+        bit_positions: &[i32],
+        irreversible: bool,
+        step: f32,
+        out: &mut [f32],
+    ) {
+        use fearless_simd::{Bytes, f32x8, i32x8};
+
+        let coefficients = i32x8::from_slice(simd, &coefficients[..LANES]);
+        let bit_positions = i32x8::from_slice(simd, &bit_positions[..LANES]);
+        let zero = i32x8::splat(simd, 0);
+        let zero_f32 = f32x8::splat(simd, 0.0);
+
+        let magnitude = coefficients & i32x8::splat(simd, i32::MAX);
+        let sign = coefficients & i32x8::splat(simd, i32::MIN);
+        let mut offset: f32x8<S> = ((bit_positions + i32x8::splat(simd, 126)) << 23).bitcast();
+        if !irreversible {
+            offset = simd.select_f32x8(simd.simd_eq_i32x8(bit_positions, zero), zero_f32, offset);
+        }
+
+        let unsigned: i32x8<S> = (simd.cvt_f32_i32x8(magnitude) + offset).bitcast();
+        let value: f32x8<S> = (unsigned | sign).bitcast();
+        simd.select_f32x8(simd.simd_eq_i32x8(magnitude, zero), zero_f32, value * step)
+            .store_slice(&mut out[..LANES]);
     }
 
     const THREE_WAY: [[[u8; 16]; 3]; 3] = three_way_indices();
@@ -697,6 +755,22 @@ mod inner {
         }
     }
 
+    #[inline(always)]
+    pub(crate) fn reconstruct_coefficients<S: Simd>(
+        _simd: S,
+        coefficients: &[i32],
+        bit_positions: &[i32],
+        irreversible: bool,
+        step: f32,
+        out: &mut [f32],
+    ) {
+        for ((out, &coefficient), &bit_position) in
+            out[..LANES].iter_mut().zip(coefficients).zip(bit_positions)
+        {
+            *out = super::reconstruct_coefficient(coefficient, bit_position, irreversible, step);
+        }
+    }
+
     macro_rules! simd_dispatch {
         ($level:expr, $simd:ident => $body:expr) => {{
             let _ = $level;
@@ -881,6 +955,29 @@ pub(crate) fn pow2i(exp: i32) -> f32 {
 
 #[inline(always)]
 #[cfg_attr(any(feature = "simd", feature = "jxl-simd"), allow(dead_code))]
+pub(crate) fn reconstruct_coefficient(
+    coefficient: i32,
+    bit_position: i32,
+    irreversible: bool,
+    step: f32,
+) -> f32 {
+    let magnitude = coefficient & i32::MAX;
+    if magnitude == 0 {
+        return 0.0;
+    }
+
+    let offset = if irreversible || bit_position != 0 {
+        f32::from_bits(((bit_position + 126) << 23) as u32)
+    } else {
+        0.0
+    };
+    let value = (magnitude as f32 + offset).to_bits() | (coefficient & i32::MIN) as u32;
+
+    f32::from_bits(value) * step
+}
+
+#[inline(always)]
+#[cfg_attr(any(feature = "simd", feature = "jxl-simd"), allow(dead_code))]
 fn min_f32(a: f32, b: f32) -> f32 {
     #[cfg(feature = "std")]
     {
@@ -1018,8 +1115,61 @@ mod tests {
         }
     }
 
+    fn verify_reconstruct<S: Simd>(simd: S) {
+        let magnitudes = [0, 1, 2, 3, 7, 100, 255, 1 << 20, (1 << 24) + 1, i32::MAX];
+        let len = S::LANES;
+
+        for irreversible in [false, true] {
+            for step in [1.0_f32, 0.0078125, 3.7] {
+                for start in 0..magnitudes.len() * 2 * 32 {
+                    let coefficients: Vec<i32> = (0..len)
+                        .map(|i| {
+                            let n = start + i * 7;
+                            let magnitude = magnitudes[n % magnitudes.len()];
+                            let sign = if (n / magnitudes.len()) % 2 == 1 {
+                                i32::MIN
+                            } else {
+                                0
+                            };
+                            magnitude | sign
+                        })
+                        .collect();
+                    let bit_positions: Vec<i32> =
+                        (0..len).map(|i| ((start + i * 3) % 32) as i32).collect();
+
+                    let mut out = vec![f32::NAN; len];
+                    reconstruct_coefficients(
+                        simd,
+                        &coefficients,
+                        &bit_positions,
+                        irreversible,
+                        step,
+                        &mut out,
+                    );
+
+                    for i in 0..len {
+                        let expected = reconstruct_coefficient(
+                            coefficients[i],
+                            bit_positions[i],
+                            irreversible,
+                            step,
+                        );
+                        assert_eq!(
+                            out[i].to_bits(),
+                            expected.to_bits(),
+                            "coefficient {:#x}, bit position {}, irreversible {irreversible}, step {step}",
+                            coefficients[i],
+                            bit_positions[i],
+                        );
+                    }
+                }
+            }
+        }
+    }
+
     fn verify_all<S: Simd>(simd: S) {
         verify_f32_ops(simd);
+        verify_reconstruct(simd);
         verify_interleave::<S, 1>(simd);
         verify_interleave::<S, 2>(simd);
         verify_interleave::<S, 3>(simd);
