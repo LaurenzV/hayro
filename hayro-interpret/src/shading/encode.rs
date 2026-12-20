@@ -8,7 +8,7 @@ use crate::shading::gradient::function_lut;
 use crate::shading::raster::canvas::Canvas;
 use crate::shading::raster::function::draw_function;
 use crate::shading::raster::mesh::draw_mesh;
-use crate::shading::{ShadingFunction, ShadingType};
+use crate::shading::{RadialAxialGeometry, ShadingFunction, ShadingType};
 use crate::util::x_y_advances;
 use kurbo::{Affine, Point, Rect};
 use std::sync::Arc;
@@ -16,49 +16,39 @@ use std::sync::Arc;
 impl ShadingPattern {
     /// Encode the shading pattern.
     pub fn encode(&self) -> EncodedShadingPattern {
-        let base_transform;
-
-        let shading_type = match self.shading.shading_type.as_ref() {
+        let (shading_type, base_transform) = match self.shading.shading_type.as_ref() {
             ShadingType::FunctionBased {
                 domain,
                 matrix,
                 function,
-            } => {
-                base_transform = (self.matrix * *matrix).inverse();
-                encode_function_shading(domain, function)
-            }
+            } => (
+                encode_function_shading(domain, function),
+                (self.matrix * *matrix).inverse(),
+            ),
             ShadingType::RadialAxial {
-                coords,
+                geometry,
                 domain,
                 function,
                 extend,
-                axial,
             } => {
                 let (encoded, initial_transform) =
-                    encode_axial_shading(*coords, *domain, function, *extend, *axial);
+                    encode_axial_shading(*geometry, *domain, function, *extend);
 
-                base_transform = initial_transform * self.matrix.inverse();
-
-                encoded
+                (encoded, initial_transform * self.matrix.inverse())
             }
-            ShadingType::TriangleMesh { .. } | ShadingType::PatchMesh { .. } => {
-                base_transform = self.matrix.inverse();
-
+            ShadingType::TriangleMesh { .. } | ShadingType::PatchMesh { .. } => (
                 EncodedShadingType::Mesh(EncodedMeshShading {
                     shading_type: self.shading.shading_type.clone(),
-                })
-            }
-            ShadingType::Dummy => {
-                base_transform = Affine::IDENTITY;
-
-                EncodedShadingType::Dummy(EncodedDummyShading)
-            }
+                }),
+                self.matrix.inverse(),
+            ),
+            ShadingType::Dummy => (EncodedShadingType::Dummy, Affine::IDENTITY),
         };
 
         let color_space = self.shading.color_space.clone();
 
         let background_color = match (&shading_type, &self.shading.background) {
-            (EncodedShadingType::Dummy(_), _) | (_, None) => AlphaColor::TRANSPARENT,
+            (EncodedShadingType::Dummy, _) | (_, None) => AlphaColor::TRANSPARENT,
             (_, Some(background)) => color_space.to_rgba(background, 1.0),
         };
 
@@ -115,7 +105,7 @@ impl EncodedShadingPattern {
             EncodedShadingType::Mesh(shading) => {
                 draw_mesh(&mut canvas, &shading.shading_type, transform, self);
             }
-            EncodedShadingType::Dummy(_) => {}
+            EncodedShadingType::Dummy => {}
         }
 
         canvas.pixels.into_iter().for_each(f);
@@ -184,7 +174,7 @@ pub enum EncodedShadingType {
     /// Triangle-mesh or patch-mesh shading.
     Mesh(EncodedMeshShading),
     /// Empty dummy shading.
-    Dummy(EncodedDummyShading),
+    Dummy,
 }
 
 /// Encoded function-based shading.
@@ -249,10 +239,6 @@ pub struct EncodedMeshShading {
     pub(crate) shading_type: Arc<ShadingType>,
 }
 
-/// Encoded dummy shading.
-#[derive(Clone, Debug)]
-pub struct EncodedDummyShading;
-
 /// A shading that was rasterized into a texture.
 pub struct ShadingTexture {
     /// The straight (non-premultiplied) RGBA8 pixel data, row-major.
@@ -282,36 +268,28 @@ pub(crate) enum RadialAxialParams {
 }
 
 fn encode_axial_shading(
-    coords: [f32; 6],
+    geometry: RadialAxialGeometry,
     domain: [f32; 2],
     function: &ShadingFunction,
     extend: [bool; 2],
-    is_axial: bool,
 ) -> (EncodedShadingType, Affine) {
-    let initial_transform;
-
-    let params = if is_axial {
-        let [x_0, y_0, x_1, y_1, _, _] = coords;
-
-        initial_transform = ts_from_line_to_line(
-            Point::new(x_0 as f64, y_0 as f64),
-            Point::new(x_1 as f64, y_1 as f64),
-            Point::ZERO,
-            Point::new(1.0, 0.0),
-        );
-
-        RadialAxialParams::Axial
-    } else {
-        let [x_0, y_0, r0, x_1, y_1, r_1] = coords;
-
-        initial_transform = Affine::translate((-x_0 as f64, -y_0 as f64));
-        let new_x1 = x_1 - x_0;
-        let new_y1 = y_1 - y_0;
-
-        let p1 = Point::new(new_x1 as f64, new_y1 as f64);
-        let r = Point::new(r0 as f64, r_1 as f64);
-
-        RadialAxialParams::Radial { p1, r }
+    let (params, initial_transform) = match geometry {
+        RadialAxialGeometry::Axial([x_0, y_0, x_1, y_1]) => (
+            RadialAxialParams::Axial,
+            ts_from_line_to_line(
+                Point::new(x_0 as f64, y_0 as f64),
+                Point::new(x_1 as f64, y_1 as f64),
+                Point::ZERO,
+                Point::new(1.0, 0.0),
+            ),
+        ),
+        RadialAxialGeometry::Radial([x_0, y_0, r0, x_1, y_1, r_1]) => (
+            RadialAxialParams::Radial {
+                p1: Point::new((x_1 - x_0) as f64, (y_1 - y_0) as f64),
+                r: Point::new(r0 as f64, r_1 as f64),
+            },
+            Affine::translate((-x_0 as f64, -y_0 as f64)),
+        ),
     };
 
     (
@@ -407,22 +385,9 @@ fn radial_pos(
     let t2 = (-b + sqrt_d) / (2.0 * a);
 
     let max = t1.max(t2);
-    let mut take_max = Some(max);
     let min = t1.min(t2);
-    let mut take_min = Some(min);
+    let take_max = Some(max).filter(|&t| !((!max_extend && t > 1.0) || r0 + dr * t < 0.0));
+    let take_min = Some(min).filter(|&t| !((!min_extend && t < 0.0) || r0 + dr * t < 0.0));
 
-    if (!min_extend && min < 0.0) || r0 + dr * min < 0.0 {
-        take_min = None;
-    }
-
-    if (!max_extend && max > 1.0) || r0 + dr * max < 0.0 {
-        take_max = None;
-    }
-
-    match (take_min, take_max) {
-        (Some(_), Some(max)) => Some(max),
-        (Some(min), None) => Some(min),
-        (None, Some(max)) => Some(max),
-        (None, None) => None,
-    }
+    take_max.or(take_min)
 }
