@@ -1,6 +1,6 @@
 use crate::WORKSPACE_PATH;
 use crate::harness::runner::{Outcome, Test};
-use crate::render::render_pages;
+use crate::render::{load_pdf, read, render_pages};
 use hayro::RenderSettings;
 use hayro::hayro_interpret::InterpreterSettings;
 use hayro_jpeg2000::{DecodeSettings, Image};
@@ -19,7 +19,7 @@ pub(crate) fn tests() -> Vec<Test> {
 
     let files = files.into_iter().filter_map(|path| {
         let loader: fn(&[u8]) = match path.extension()?.to_str()? {
-            "pdf" => load_pdf,
+            "pdf" => load_and_render_pdf,
             "jb2" => load_jbig2,
             "jp2" => load_jpeg2000,
             _ => return None,
@@ -68,7 +68,7 @@ pub(crate) fn tests() -> Vec<Test> {
         .collect()
 }
 
-fn load_pdf(file: &[u8]) {
+fn load_and_render_pdf(file: &[u8]) {
     let pdf = Pdf::new(file.to_vec());
 
     if let Ok(pdf) = pdf {
@@ -99,13 +99,8 @@ fn load_jpeg2000(file: &[u8]) {
     }
 }
 
-fn read(path: &str) -> Vec<u8> {
-    std::fs::read(WORKSPACE_PATH.join(path)).unwrap()
-}
-
 fn metadata_in_object_stream() {
-    let file = &read("pdfs/custom/metadata_in_object_stream_encrypted.pdf");
-    let pdf = Pdf::new(file.to_vec()).unwrap();
+    let pdf = load_pdf("pdfs/custom/metadata_in_object_stream_encrypted.pdf");
 
     let expected = Metadata {
         creation_date: Some(DateTime {
@@ -264,7 +259,7 @@ fn encrypted_unknown_cfm() {
 }
 
 fn encrypted_no_metadata_encryption() {
-    let pdf = Pdf::new(read("pdfs/custom/encrypted_no_metadata_encryption.pdf")).unwrap();
+    let pdf = load_pdf("pdfs/custom/encrypted_no_metadata_encryption.pdf");
     let stream = pdf
         .xref()
         .get::<Stream<'_>>(ObjectIdentifier::new(6, 0))
