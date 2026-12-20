@@ -1,4 +1,4 @@
-use super::{ColorSpace, ToLuma, ToRgb, U8Lookup};
+use super::{ColorSpace, ToLuma, ToRgb, U8Lookup, convert_with_lookup};
 use crate::cache::Cache;
 use hayro_syntax::object::array::FlexArrayIter;
 use hayro_syntax::object::{self, Object, Stream};
@@ -94,10 +94,7 @@ impl Indexed {
 
 impl ToRgb for Indexed {
     fn convert(&self, input: &[u8], output: &mut [u8]) -> Option<()> {
-        let lookup = self.u8_lookup()?;
-        for (input, output) in input.iter().zip(output.as_chunks_mut::<3>().0) {
-            output.copy_from_slice(&lookup[*input as usize]);
-        }
+        convert_with_lookup(self.u8_lookup()?, input, output);
 
         Some(())
     }

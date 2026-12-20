@@ -9,7 +9,6 @@ mod device_rgb;
 mod icc;
 mod indexed;
 mod lab;
-mod pattern;
 mod separation;
 
 use self::cal_gray::CalGray;
@@ -21,7 +20,6 @@ use self::device_rgb::DeviceRgb;
 use self::icc::ICCProfile;
 use self::indexed::Indexed;
 use self::lab::Lab;
-use self::pattern::Pattern;
 use self::separation::Separation;
 use crate::cache::{Cache, CacheKey};
 use hayro_syntax::object::Dict;
@@ -111,14 +109,12 @@ impl ColorSpace {
     }
 
     pub(crate) fn pattern() -> Self {
-        Self(Arc::new(ColorSpaceType::Pattern(Pattern::new(
-            Self::device_gray(),
-        ))))
+        Self(Arc::new(ColorSpaceType::Pattern(Self::device_gray())))
     }
 
     pub(crate) fn pattern_cs(&self) -> Option<Self> {
         match self.0.as_ref() {
-            ColorSpaceType::Pattern(pattern) => Some(pattern.color_space()),
+            ColorSpaceType::Pattern(pattern) => Some(pattern.clone()),
             _ => None,
         }
     }
@@ -141,7 +137,7 @@ impl ColorSpace {
     pub(crate) fn indexed_hival(&self) -> Option<u8> {
         match self.0.as_ref() {
             ColorSpaceType::Indexed(indexed) => Some(indexed.hival()),
-            ColorSpaceType::Pattern(pattern) => pattern.color_space().indexed_hival(),
+            ColorSpaceType::Pattern(pattern) => pattern.indexed_hival(),
             _ => None,
         }
     }
@@ -188,7 +184,7 @@ impl ColorSpace {
             }
             ColorSpaceType::Indexed(i) => smallvec![(0.0, i.hival() as f32)],
             ColorSpaceType::Separation(_) => smallvec![(0.0, 1.0)],
-            ColorSpaceType::Pattern(pattern) => pattern.color_space().component_ranges(),
+            ColorSpaceType::Pattern(pattern) => pattern.component_ranges(),
             ColorSpaceType::DeviceN(d) => smallvec![(0.0, 1.0); d.num_components as usize],
         }
     }
@@ -247,6 +243,14 @@ impl ColorSpace {
         encode_components(&input, &ranges)
     }
 
+    fn is_none(&self) -> bool {
+        match self.0.as_ref() {
+            ColorSpaceType::Separation(s) => s.is_none(),
+            ColorSpaceType::DeviceN(d) => d.is_none(),
+            _ => false,
+        }
+    }
+
     fn to_alpha_color(&self, input: &[f32], mut opacity: f32) -> Option<AlphaColor> {
         let mut output = [0; 3];
         self.convert_values(input, &mut output)?;
@@ -294,14 +298,6 @@ impl ToRgb for ColorSpace {
             ColorSpaceType::Lab(i) => i.convert_in_place(input),
             ColorSpaceType::Separation(i) => i.convert_in_place(input),
             ColorSpaceType::DeviceN(i) => i.convert_in_place(input),
-        }
-    }
-
-    fn is_none(&self) -> bool {
-        match self.0.as_ref() {
-            ColorSpaceType::Separation(s) => s.is_none(),
-            ColorSpaceType::DeviceN(d) => d.is_none(),
-            _ => false,
         }
     }
 }
@@ -436,9 +432,6 @@ pub(crate) trait ToRgb {
     fn convert_in_place(&self, _input: &mut [u8]) -> Option<()> {
         None
     }
-    fn is_none(&self) -> bool {
-        false
-    }
 }
 
 pub(crate) trait ToLuma {
@@ -452,7 +445,7 @@ enum ColorSpaceType {
     DeviceCmyk(DeviceCmyk),
     DeviceGray(DeviceGray),
     DeviceRgb(DeviceRgb),
-    Pattern(Pattern),
+    Pattern(ColorSpace),
     Indexed(Indexed),
     ICCBased(ICCProfile),
     CalGray(CalGray),
@@ -510,8 +503,8 @@ impl ColorSpaceType {
                         })
                 })
             }
-            CALGRAY => Some(Self::CalGray(CalGray::new(&iter.next::<Dict<'_>>()?)?)),
-            CALRGB => Some(Self::CalRgb(CalRgb::new(&iter.next::<Dict<'_>>()?)?)),
+            CALGRAY => Some(Self::CalGray(CalGray::new(&iter.next::<Dict<'_>>()?))),
+            CALRGB => Some(Self::CalRgb(CalRgb::new(&iter.next::<Dict<'_>>()?))),
             LAB => Some(Self::Lab(Lab::new(&iter.next::<Dict<'_>>()?)?)),
             INDEXED | I => Some(Self::Indexed(Indexed::new(iter, cache, depth + 1)?)),
             SEPARATION => Some(Self::Separation(Separation::new(iter, cache, depth + 1)?)),
@@ -521,7 +514,7 @@ impl ColorSpaceType {
                     .next::<Object<'_>>()
                     .and_then(|o| ColorSpace::new_nested(o, cache, depth + 1))
                     .unwrap_or(ColorSpace::device_rgb());
-                Some(Self::Pattern(Pattern::new(cs)))
+                Some(Self::Pattern(cs))
             }
             _ => Self::new_from_name(&family),
         }
@@ -533,9 +526,15 @@ impl ColorSpaceType {
             DEVICE_GRAY | G => Some(Self::DeviceGray(DeviceGray)),
             DEVICE_CMYK | CMYK => Some(Self::DeviceCmyk(DeviceCmyk)),
             CALCMYK => Some(Self::DeviceCmyk(DeviceCmyk)),
-            PATTERN => Some(Self::Pattern(Pattern::new(ColorSpace::device_rgb()))),
+            PATTERN => Some(Self::Pattern(ColorSpace::device_rgb())),
             _ => None,
         }
+    }
+}
+
+fn convert_with_lookup(lookup: &[[u8; 3]; 256], input: &[u8], output: &mut [u8]) {
+    for (input, output) in input.iter().zip(output.as_chunks_mut::<3>().0) {
+        output.copy_from_slice(&lookup[*input as usize]);
     }
 }
 
