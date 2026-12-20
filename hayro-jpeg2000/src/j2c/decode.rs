@@ -12,7 +12,7 @@ use super::{ComponentData, bitplane, build, idwt, mct, segment, tile};
 use crate::cancel::Cancel;
 use crate::error::{DecodingError, Result, TileError, ValidationError, bail};
 use crate::j2c::segment::MAX_BITPLANE_COUNT;
-use crate::math::SimdBuffer;
+use crate::math::{Level, SimdBuffer, dispatch};
 use crate::reader::BitReader;
 use core::ops::Range;
 
@@ -318,6 +318,8 @@ fn decode_sub_band_bitplanes(
         num_bitplanes as u8
     };
 
+    let level = Level::new();
+
     for precinct in sub_band
         .precincts
         .clone()
@@ -329,6 +331,11 @@ fn decode_sub_band_bitplanes(
             .map(|idx| &storage.code_blocks[idx])
         {
             cancel.check()?;
+
+            // Coefficients start out zeroed, which is what an empty code block decodes to.
+            if code_block.number_of_coding_passes == 0 {
+                continue;
+            }
 
             bitplane::decode(
                 code_block,
@@ -342,28 +349,29 @@ fn decode_sub_band_bitplanes(
 
             let x_offset = code_block.rect.x0 - sub_band.rect.x0;
             let y_offset = code_block.rect.y0 - sub_band.rect.y0;
+            let block_width = code_block.rect.width() as usize;
+            let sub_band_width = sub_band.rect.width() as usize;
+            let mut base_idx = y_offset as usize * sub_band_width + x_offset as usize;
 
             let base_store = &mut storage.coefficients[sub_band.coefficients.clone()];
-            let mut base_idx = (y_offset * sub_band.rect.width()) as usize + x_offset as usize;
 
-            for (coefficients, coefficient_states) in
-                tile_ctx.bit_plane_decode_context.coefficient_rows()
-            {
-                let out_row = &mut base_store[base_idx..];
-
-                for ((output, coefficient), coefficient_state) in
-                    out_row.iter_mut().zip(coefficients).zip(coefficient_states)
+            dispatch!(level, simd => {
+                for (coefficients, coefficient_states) in
+                    tile_ctx.bit_plane_decode_context.coefficient_rows()
                 {
-                    *output = coefficient.reconstructed(
-                        coefficient_state,
+                    bitplane::reconstruct_row(
+                        simd,
+                        &mut base_store[base_idx..][..block_width],
+                        coefficients,
+                        coefficient_states,
                         irreversible,
                         component_info.roi_shift,
+                        dequantization_step,
                     );
-                    *output *= dequantization_step;
-                }
 
-                base_idx += sub_band.rect.width() as usize;
-            }
+                    base_idx += sub_band_width;
+                }
+            });
         }
     }
 

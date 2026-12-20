@@ -6,6 +6,7 @@ use super::build::{CodeBlock, SubBandType};
 use super::codestream::CodeBlockStyle;
 use super::decode::{DecompositionStorage, TileDecodeContext};
 use crate::error::{DecodingError, Result, bail};
+use crate::math::{MAX_SIMD_WIDTH, Simd, reconstruct_coefficients};
 use crate::reader::BitReader;
 
 pub(crate) fn decode(
@@ -34,6 +35,50 @@ pub(crate) fn decode(
     .ok_or(DecodingError::CodeBlockDecodeFailure)?;
 
     Ok(())
+}
+
+#[inline(always)]
+pub(crate) fn reconstruct_row<S: Simd>(
+    simd: S,
+    output: &mut [f32],
+    coefficients: &[Coefficient],
+    states: &[CoefficientState],
+    irreversible: bool,
+    roi_shift: u8,
+    step: f32,
+) {
+    if roi_shift != 0 {
+        for ((output, coefficient), state) in output.iter_mut().zip(coefficients).zip(states) {
+            *output = coefficient.reconstructed(state, irreversible, roi_shift) * step;
+        }
+
+        return;
+    }
+
+    let mut bits = [0_i32; MAX_SIMD_WIDTH];
+    let mut bit_positions = [0_i32; MAX_SIMD_WIDTH];
+
+    let mut outputs = output.chunks_exact_mut(S::LANES);
+    let mut coefficients = coefficients.chunks_exact(S::LANES);
+    let mut states = states.chunks_exact(S::LANES);
+
+    for ((output, coefficients), states) in (&mut outputs).zip(&mut coefficients).zip(&mut states) {
+        load_lanes(coefficients, states, &mut bits, &mut bit_positions);
+        reconstruct_coefficients(simd, &bits, &bit_positions, irreversible, step, output);
+    }
+
+    let output = outputs.into_remainder();
+    if !output.is_empty() {
+        let mut values = [0.0_f32; MAX_SIMD_WIDTH];
+        load_lanes(
+            coefficients.remainder(),
+            states.remainder(),
+            &mut bits,
+            &mut bit_positions,
+        );
+        reconstruct_coefficients(simd, &bits, &bit_positions, irreversible, step, &mut values);
+        output.copy_from_slice(&values[..output.len()]);
+    }
 }
 
 const SIGNIFICANCE_SHIFT: u8 = 7;
@@ -296,12 +341,7 @@ impl BitPlaneDecodeBuffers {
 pub(crate) struct Coefficient(u32);
 
 impl Coefficient {
-    pub(crate) fn reconstructed(
-        &self,
-        state: &CoefficientState,
-        irreversible: bool,
-        roi_shift: u8,
-    ) -> f32 {
+    fn reconstructed(&self, state: &CoefficientState, irreversible: bool, roi_shift: u8) -> f32 {
         let mut magnitude = self.0 & !0x80000000;
         let mut bit_position = state.decoded_bit_position();
 
@@ -397,6 +437,24 @@ impl CoefficientState {
 
 // We only allow 31 bit planes because we need one bit for the sign.
 pub(crate) const BITPLANE_BIT_SIZE: u32 = size_of::<u32>() as u32 * 8 - 1;
+
+#[inline(always)]
+fn load_lanes(
+    coefficients: &[Coefficient],
+    states: &[CoefficientState],
+    bits: &mut [i32],
+    bit_positions: &mut [i32],
+) {
+    for (((bits, bit_position), coefficient), state) in bits
+        .iter_mut()
+        .zip(bit_positions.iter_mut())
+        .zip(coefficients)
+        .zip(states)
+    {
+        *bits = coefficient.0 as i32;
+        *bit_position = state.decoded_bit_position() as i32;
+    }
+}
 
 fn decode_inner(
     code_block: &CodeBlock,
