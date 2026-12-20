@@ -1,4 +1,3 @@
-use crate::context::Context;
 use crate::device::Device;
 use crate::font::{GlyphRun, Type3Glyph, UNITS_PER_EM};
 use crate::interpret::state::TextState;
@@ -19,10 +18,6 @@ pub(crate) fn render_glyph<'a>(
     paint: &Paint<'a>,
     device: &mut impl Device<'a>,
 ) -> Option<()> {
-    if glyph.nesting_depth > crate::context::MAX_NESTED_INTERPRETATION_DEPTH {
-        return None;
-    }
-
     let mut state = glyph.state.clone();
     let root_transform = transform
         * glyph_transform
@@ -32,6 +27,8 @@ pub(crate) fn render_glyph<'a>(
 
     // The text state is reset for glyph procedures, the graphics state is kept.
     state.text_state = TextState::default();
+
+    let mut context = glyph.nested.context(state, glyph.bbox)?;
 
     let program = glyph.glyph.program()?;
     let decoded = program.decoded_data().ok()?;
@@ -56,16 +53,6 @@ pub(crate) fn render_glyph<'a>(
 
         is_shape_glyph
     };
-
-    let mut context = Context::new_with(
-        state.ctm,
-        glyph.bbox,
-        &glyph.cache,
-        glyph.xref,
-        glyph.settings.clone(),
-        state,
-        glyph.nesting_depth,
-    );
 
     let resources = program
         .dict()

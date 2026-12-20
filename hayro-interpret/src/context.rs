@@ -6,7 +6,7 @@ use crate::interpret::stack::StateStack;
 use crate::interpret::state::{
     ClipType, CompositingState, PaintData, PaintState, State, TextState, TextStateFont,
 };
-use crate::ocg::OcgState;
+use crate::ocg::{OcgConfig, OcgState};
 use crate::util::{BezPathExt, Float64Ext};
 use crate::{
     ClipPath, Device, DrawProps, FillRule, InterpreterSettings, InterpreterWarning, Paint,
@@ -19,6 +19,7 @@ use hayro_syntax::page::Resources;
 use hayro_syntax::xref::XRef;
 use kurbo::{Affine, BezPath, PathEl, Point, Rect, Shape};
 use smallvec::smallvec;
+use std::sync::Arc;
 
 /// A per-page interpretation context that borrows shared data from an [`InterpreterCache`].
 pub struct Context<'a> {
@@ -47,42 +48,56 @@ impl<'a> Context<'a> {
         xref: &'a XRef,
         settings: InterpreterSettings,
     ) -> Self {
-        let state = State::new(initial_transform);
+        let ocg_config = xref
+            .get::<Dict<'_>>(xref.root_id())
+            .map(|catalog| OcgConfig::from_catalog(&catalog))
+            .unwrap_or_default();
 
-        Self::new_with(initial_transform, bbox, cache, xref, settings, state, 0)
-    }
-
-    pub(crate) fn new_with(
-        initial_transform: Affine,
-        bbox: Rect,
-        cache: &InterpreterCache<'a>,
-        xref: &'a XRef,
-        settings: InterpreterSettings,
-        state: State<'a>,
-        nesting_depth: u32,
-    ) -> Self {
-        let ocg_state = {
-            let root_ref = xref.root_id();
-            xref.get::<Dict<'_>>(root_ref)
-                .map(|catalog| OcgState::from_catalog(&catalog))
-                .unwrap_or_default()
+        let seed = NestedContext {
+            cache: cache.clone(),
+            settings,
+            xref,
+            ocg_config: Arc::new(ocg_config),
+            depth: 0,
         };
 
+        Self::from_seed(seed, State::new(initial_transform), bbox)
+    }
+
+    fn from_seed(seed: NestedContext<'a>, state: State<'a>, bbox: Rect) -> Self {
+        let NestedContext {
+            cache,
+            settings,
+            xref,
+            ocg_config,
+            depth,
+        } = seed;
+
         Self {
+            root_transforms: vec![state.ctm],
             stack: StateStack::new(state),
             settings,
             xref,
-            root_transforms: vec![initial_transform],
             last_point: Point::default(),
             sub_path_start: Point::default(),
             clip: None,
             bbox: vec![bbox],
             path: BezPath::new(),
-            interpreter_cache: cache.clone(),
-            ocg_state,
-            nesting_depth,
+            interpreter_cache: cache,
+            ocg_state: OcgState::new(ocg_config),
+            nesting_depth: depth,
             shape_paints: None,
             glyph_scratch: Vec::new(),
+        }
+    }
+
+    pub(crate) fn nested(&self) -> NestedContext<'a> {
+        NestedContext {
+            cache: self.interpreter_cache.clone(),
+            settings: self.settings.clone(),
+            xref: self.xref,
+            ocg_config: self.ocg_state.config().clone(),
+            depth: self.nesting_depth.saturating_add(1),
         }
     }
 
@@ -307,10 +322,6 @@ impl<'a> Context<'a> {
         self.stack.len()
     }
 
-    pub(crate) fn nesting_depth(&self) -> u32 {
-        self.nesting_depth
-    }
-
     pub(crate) fn begin_nested_interpretation(&mut self) -> bool {
         if self.nesting_depth >= MAX_NESTED_INTERPRETATION_DEPTH {
             return false;
@@ -401,7 +412,26 @@ impl<'a> Default for InterpreterCache<'a> {
     }
 }
 
-pub(crate) const MAX_NESTED_INTERPRETATION_DEPTH: u32 = 50;
+#[derive(Clone)]
+pub(crate) struct NestedContext<'a> {
+    cache: InterpreterCache<'a>,
+    settings: InterpreterSettings,
+    xref: &'a XRef,
+    ocg_config: Arc<OcgConfig>,
+    depth: u32,
+}
+
+impl<'a> NestedContext<'a> {
+    pub(crate) fn context(&self, state: State<'a>, bbox: Rect) -> Option<Context<'a>> {
+        if self.depth > MAX_NESTED_INTERPRETATION_DEPTH {
+            return None;
+        }
+
+        Some(Context::from_seed(self.clone(), state, bbox))
+    }
+}
+
+const MAX_NESTED_INTERPRETATION_DEPTH: u32 = 50;
 
 pub(crate) fn path_as_rect(path: &BezPath) -> Option<Rect> {
     let points = match path.elements() {

@@ -1,14 +1,12 @@
 //! Interacting with the different kinds of PDF fonts.
 
-use crate::context::Context;
-use crate::context::InterpreterCache;
+use crate::context::{Context, NestedContext};
 use crate::device::Device;
 use crate::interpret::state::State;
 use crate::util::hash128;
-use crate::{CacheKey, InterpreterSettings, Paint};
+use crate::{CacheKey, Paint};
 use hayro_cmap::{BfString, WritingMode};
 use hayro_syntax::page::Resources;
-use hayro_syntax::xref::XRef;
 use kurbo::{Affine, Rect};
 use std::ops::Deref;
 
@@ -93,10 +91,7 @@ pub struct Type3Glyph<'a> {
     pub(crate) stroke_paint: Paint<'a>,
     pub(crate) bbox: Rect,
     pub(crate) parent_resources: Resources<'a>,
-    pub(crate) cache: InterpreterCache<'a>,
-    pub(crate) xref: &'a XRef,
-    pub(crate) settings: InterpreterSettings,
-    pub(crate) nesting_depth: u32,
+    pub(crate) nested: NestedContext<'a>,
 }
 
 impl<'a> Type3Glyph<'a> {
@@ -152,20 +147,13 @@ pub(crate) fn get_glyph<'a>(
 ) -> Glyph<'a> {
     match font.glyph(glyph, char_code) {
         FontGlyph::Outline(outline) => Glyph::Outline(outline),
-        FontGlyph::Type3(glyph) => {
-            let nesting_depth = ctx.nesting_depth().saturating_add(1);
-
-            Glyph::Type3(Box::new(Type3Glyph {
-                stroke_paint: ctx.get_paint(true),
-                glyph,
-                state: ctx.snapshot(),
-                bbox: ctx.bbox(),
-                parent_resources: resources.clone(),
-                cache: ctx.interpreter_cache.clone(),
-                xref: ctx.xref,
-                settings: ctx.settings.clone(),
-                nesting_depth,
-            }))
-        }
+        FontGlyph::Type3(glyph) => Glyph::Type3(Box::new(Type3Glyph {
+            stroke_paint: ctx.get_paint(true),
+            glyph,
+            state: ctx.snapshot(),
+            bbox: ctx.bbox(),
+            parent_resources: resources.clone(),
+            nested: ctx.nested(),
+        })),
     }
 }

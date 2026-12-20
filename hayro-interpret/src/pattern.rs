@@ -2,7 +2,7 @@
 
 use crate::cache::Cache;
 use crate::color::{Color, ColorSpace};
-use crate::context::{Context, InterpreterCache};
+use crate::context::{Context, NestedContext};
 use crate::device::Device;
 use crate::font::GlyphRun;
 use crate::interpret::state::{ActiveTransferFunction, PaintState, State};
@@ -10,7 +10,7 @@ use crate::shading::Shading;
 use crate::util::{Float32Ext, RectExt, hash128};
 use crate::x_object::soft_mask::SoftMask;
 use crate::{BlendMode, CacheKey, ClipPath, DrawMode, DrawProps, Image, ImageDrawProps};
-use crate::{FillRule, InterpreterSettings, Paint, interpret};
+use crate::{FillRule, Paint, interpret};
 use hayro_syntax::content::TypedIter;
 use hayro_syntax::object::Dict;
 use hayro_syntax::object::Stream;
@@ -19,7 +19,6 @@ use hayro_syntax::object::dict::keys::{
 };
 use hayro_syntax::object::{Object, dict_or_stream};
 use hayro_syntax::page::Resources;
-use hayro_syntax::xref::XRef;
 use kurbo::{Affine, BezPath, Rect, Shape};
 use std::fmt::{Debug, Formatter};
 use std::sync::Arc;
@@ -146,30 +145,16 @@ pub struct TilingPattern<'a> {
     stream: Stream<'a>,
     stencil_color: Option<Color>,
     resources: Resources<'a>,
-    pub(crate) cache: InterpreterCache<'a>,
-    pub(crate) settings: InterpreterSettings,
-    pub(crate) xref: &'a XRef,
-    nesting_depth: u32,
+    nested: NestedContext<'a>,
 }
 
 impl<'a> TilingPattern<'a> {
     /// Interpret the contents of the pattern into the given device.
     pub fn interpret(&self, device: &mut impl Device<'a>, initial_transform: Affine) -> Option<()> {
-        if self.nesting_depth > crate::context::MAX_NESTED_INTERPRETATION_DEPTH {
-            return None;
-        }
-
-        let state = State::new(initial_transform);
-
-        let mut context = Context::new_with(
-            state.ctm,
+        let mut context = self.nested.context(
+            State::new(initial_transform),
             initial_transform.transform_rect_bbox(self.bbox),
-            &self.cache,
-            self.xref,
-            self.settings.clone(),
-            state,
-            self.nesting_depth,
-        );
+        )?;
 
         let decoded = self.stream.decoded_data().ok()?;
         let iter = TypedIter::new(decoded.as_ref());
@@ -218,7 +203,6 @@ impl<'a> TilingPattern<'a> {
                 .unwrap_or_else(ColorSpace::device_gray);
             Color::new(cs, paint.color.clone(), 1.0)
         });
-        let nesting_depth = ctx.nesting_depth().saturating_add(1);
         let resources = Resources::new(dict.get(RESOURCES).unwrap_or_default());
 
         Some(Self {
@@ -230,11 +214,8 @@ impl<'a> TilingPattern<'a> {
             opacity: 1.0,
             stencil_color,
             stream,
-            settings: ctx.settings.clone(),
             resources,
-            cache: ctx.interpreter_cache.clone(),
-            xref: ctx.xref,
-            nesting_depth,
+            nested: ctx.nested(),
         })
     }
 }

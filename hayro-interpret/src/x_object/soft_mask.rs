@@ -1,17 +1,16 @@
 use super::form::FormXObject;
+use crate::CacheKey;
 use crate::color::{Color, ColorComponents, ColorSpace};
-use crate::context::{Context, InterpreterCache};
+use crate::context::{Context, NestedContext};
 use crate::device::Device;
 use crate::function::{Function, TransferFunction};
 use crate::interpret::state::State;
 use crate::util::hash128;
-use crate::{CacheKey, InterpreterSettings};
 use hayro_syntax::object::Name;
 use hayro_syntax::object::Stream;
 use hayro_syntax::object::dict::keys::*;
 use hayro_syntax::object::{Dict, Object};
 use hayro_syntax::page::Resources;
-use hayro_syntax::xref::XRef;
 use kurbo::Affine;
 use smallvec::smallvec;
 use std::fmt::Debug;
@@ -26,16 +25,14 @@ pub struct SoftMask<'a>(Rc<Repr<'a>>);
 impl<'a> SoftMask<'a> {
     /// Interpret the contents of the mask into the given device.
     pub fn interpret(&self, device: &mut impl Device<'a>) {
-        let state = State::new(self.0.root_transform);
-        let mut ctx = Context::new_with(
-            self.0.root_transform,
-            self.0.bbox,
-            &self.0.interpreter_cache,
-            self.0.xref,
-            self.0.settings.clone(),
-            state,
-            self.0.nesting_depth,
-        );
+        let Some(mut ctx) = self
+            .0
+            .nested
+            .context(State::new(self.0.root_transform), self.0.bbox)
+        else {
+            return;
+        };
+
         self.0
             .group
             .draw(&self.0.parent_resources, &mut ctx, device);
@@ -87,7 +84,6 @@ impl<'a> SoftMask<'a> {
             ),
             _ => return None,
         };
-        let nesting_depth = context.nesting_depth().saturating_add(1);
         let parent_resources_key = group
             .resources
             .is_none()
@@ -101,12 +97,9 @@ impl<'a> SoftMask<'a> {
             root_transform: context.ctm(),
             transfer_function,
             bbox: context.bbox(),
-            interpreter_cache: context.interpreter_cache.clone(),
-            settings: context.settings.clone(),
-            xref: context.xref,
             background,
             parent_resources,
-            nesting_depth,
+            nested: context.nested(),
         })))
     }
 }
@@ -148,12 +141,9 @@ struct Repr<'a> {
     parent_resources: Resources<'a>,
     root_transform: Affine,
     bbox: kurbo::Rect,
-    interpreter_cache: InterpreterCache<'a>,
     transfer_function: Option<TransferFunction>,
-    settings: InterpreterSettings,
     background: Color,
-    xref: &'a XRef,
-    nesting_depth: u32,
+    nested: NestedContext<'a>,
 }
 
 impl Hash for Repr<'_> {
