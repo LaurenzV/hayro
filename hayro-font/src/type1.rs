@@ -1,17 +1,15 @@
 use crate::GlyphId;
 use crate::outline::OutlineSource;
 use crate::program::FontProgram;
+use crate::simple::SimpleEncoding;
 use crate::standard_font::{StandardFont, StandardKind, select_standard_font};
-use crate::true_type::{Width, read_encoding, read_widths};
-use crate::{
-    Encoding, FallbackFontQuery, glyph_name_to_unicode, normalized_glyph_name, read_to_unicode,
-};
+use crate::true_type::{Width, read_widths};
+use crate::{FallbackFontQuery, glyph_name_to_unicode, normalized_glyph_name, read_to_unicode};
 use crate::{FontLoader, ProgramLoader};
 use hayro_cmap::{BfString, CMap};
 use hayro_syntax::object::Stream;
 use hayro_syntax::object::dict::keys::{FONT_DESC, FONT_FILE, FONT_FILE3, WIDTHS};
 use hayro_syntax::object::{Array, Dict};
-use rustc_hash::FxHashMap;
 
 #[derive(Debug)]
 pub(crate) struct Type1Font(Kind, Option<CMap>);
@@ -121,10 +119,9 @@ enum Kind {
 #[derive(Debug)]
 struct EmbeddedKind {
     program: FontProgram,
-    encoding: Encoding,
+    encoding: SimpleEncoding,
     widths: Vec<Width>,
     missing_width: f32,
-    encodings: FxHashMap<u8, String>,
     standard_font: Option<StandardFont>,
 }
 
@@ -136,7 +133,7 @@ impl EmbeddedKind {
             .or_else(|| descriptor.get::<Stream<'_>>(FONT_FILE))?;
         let program = loader.programs.load(&data)?;
 
-        let (encoding, encodings) = read_encoding(dict);
+        let encoding = SimpleEncoding::new(dict);
         let (widths, missing_width) = read_widths(dict, &descriptor)?;
         let standard_font = select_standard_font(dict, &descriptor).map(|(f, _)| f);
 
@@ -145,7 +142,6 @@ impl EmbeddedKind {
             encoding,
             widths,
             missing_width,
-            encodings,
             standard_font,
         })
     }
@@ -157,30 +153,18 @@ impl EmbeddedKind {
     }
 
     fn map_code(&self, code: u8) -> GlyphId {
-        if let Some(entry) = self.encodings.get(&code) {
-            self.glyph_by_name(entry)
-        } else {
-            match self.encoding {
-                // Deliberately uses the CFF encoding of OpenType programs instead of their `cmap`.
-                Encoding::BuiltIn => self.program.builtin_encoding_glyph(code),
-                _ => self
-                    .encoding
-                    .map_code(code)
-                    .and_then(|name| self.glyph_by_name(name)),
-            }
+        match self.encoding.glyph_name(code, || None) {
+            Some(name) => self.glyph_by_name(name),
+            // Deliberately uses the CFF encoding of OpenType programs instead of their `cmap`.
+            None if self.encoding.is_builtin() => self.program.builtin_encoding_glyph(code),
+            None => None,
         }
         .unwrap_or(GlyphId::NOTDEF)
     }
 
     fn code_to_ps_name(&self, code: u8) -> Option<&str> {
-        if let Some(entry) = self.encodings.get(&code) {
-            Some(entry.as_str())
-        } else {
-            match self.encoding {
-                Encoding::BuiltIn => self.program.builtin_encoding_glyph_name(code),
-                _ => self.encoding.map_code(code),
-            }
-        }
+        self.encoding
+            .glyph_name(code, || self.program.builtin_encoding_glyph_name(code))
     }
 
     fn glyph_width(&self, code: u8) -> Option<f32> {

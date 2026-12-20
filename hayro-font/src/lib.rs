@@ -16,10 +16,7 @@ This crate forbids unsafe code via a crate-level attribute.
 #![deny(missing_docs)]
 
 use crate::cid::Type0Font;
-use crate::generated::{
-    glyph_names, mac_expert, mac_os_roman, mac_roman, standard, tex_glyph_names, win_ansi,
-    zapf_dings,
-};
+use crate::generated::{glyph_names, tex_glyph_names, zapf_dings};
 use crate::standard_font::style_from_name_and_descriptor;
 use crate::true_type::TrueTypeFont;
 use crate::type1::Type1Font;
@@ -46,6 +43,7 @@ mod cid;
 mod generated;
 mod outline;
 mod program;
+mod simple;
 mod standard_font;
 mod true_type;
 mod type1;
@@ -117,33 +115,27 @@ impl<'a> Font<'a> {
     /// Map a character code to a glyph.
     pub fn map_code(&self, code: CharCode) -> GlyphId {
         match &self.0 {
-            FontType::Type1(f) => f.map_code(code.as_u8()),
-            FontType::TrueType(t) => t.map_code(code.as_u8()),
-            FontType::Type0(t) => t.map_code(code),
+            FontType::Outline(f) => f.map_code(code),
             FontType::Type3(t) => t.map_code(code.as_u8()),
         }
     }
 
     /// Return the glyph that a glyph ID refers to.
     pub fn glyph(&self, glyph: GlyphId, char_code: CharCode) -> FontGlyph<'a> {
-        let font = match &self.0 {
-            FontType::Type1(t) => OutlineFont::Type1(t.clone()),
-            FontType::TrueType(t) => OutlineFont::TrueType(t.clone()),
-            FontType::Type0(t) => OutlineFont::Type0(t.clone()),
-            FontType::Type3(t) => {
-                return FontGlyph::Type3(Type3Glyph::new(t.clone(), glyph, char_code.value));
+        match &self.0 {
+            FontType::Outline(f) => {
+                FontGlyph::Outline(OutlineGlyph::new(f.clone(), glyph, char_code))
             }
-        };
-
-        FontGlyph::Outline(OutlineGlyph::new(font, glyph, char_code))
+            FontType::Type3(t) => {
+                FontGlyph::Type3(Type3Glyph::new(t.clone(), glyph, char_code.value))
+            }
+        }
     }
 
     /// Return the horizontal scale factor that fits a glyph to its expected width.
     pub fn glyph_stretch(&self, glyph: GlyphId, code: CharCode) -> f64 {
         match &self.0 {
-            FontType::Type1(t) => t.glyph_stretch(glyph, code.as_u8()),
-            FontType::TrueType(t) => t.glyph_stretch(glyph, code.as_u8()),
-            FontType::Type0(t) => t.glyph_stretch(glyph, code),
+            FontType::Outline(f) => f.glyph_stretch(glyph, code),
             FontType::Type3(_) => 1.0,
         }
     }
@@ -151,9 +143,7 @@ impl<'a> Font<'a> {
     /// Return the advance of a character code.
     pub fn code_advance(&self, code: CharCode) -> Vec2 {
         match &self.0 {
-            FontType::Type1(t) => Vec2::new(t.glyph_width(code.as_u8()).unwrap_or(0.0) as f64, 0.0),
-            FontType::TrueType(t) => Vec2::new(t.glyph_width(code.as_u8()) as f64, 0.0),
-            FontType::Type0(t) => t.code_advance(code),
+            FontType::Outline(f) => f.code_advance(code),
             FontType::Type3(t) => Vec2::new(t.glyph_width(code.value) as f64, 0.0),
         }
     }
@@ -161,9 +151,7 @@ impl<'a> Font<'a> {
     /// Return the displacement of the glyph origin of a character code.
     pub fn origin_displacement(&self, code: CharCode) -> Vec2 {
         match &self.0 {
-            FontType::Type1(_) => Vec2::default(),
-            FontType::TrueType(_) => Vec2::default(),
-            FontType::Type0(t) => t.origin_displacement(code),
+            FontType::Outline(f) => f.origin_displacement(code),
             FontType::Type3(_) => Vec2::default(),
         }
     }
@@ -171,40 +159,41 @@ impl<'a> Font<'a> {
     /// Read the next character code from a string.
     pub fn read_code(&self, bytes: &[u8], offset: usize) -> CharCode {
         match &self.0 {
-            FontType::Type0(t) => t.read_code(bytes, offset),
-            FontType::Type1(_) | FontType::TrueType(_) | FontType::Type3(_) => {
-                CharCode::single_byte(bytes[offset])
-            }
+            FontType::Outline(f) => f.read_code(bytes, offset),
+            FontType::Type3(_) => CharCode::single_byte(bytes[offset]),
         }
     }
 
     /// Whether the font is written horizontally.
     pub fn is_horizontal(&self) -> bool {
         match &self.0 {
-            FontType::Type1(_) => true,
-            FontType::TrueType(_) => true,
-            FontType::Type0(t) => t.is_horizontal(),
+            FontType::Outline(f) => f.is_horizontal(),
             FontType::Type3(_) => true,
         }
     }
 
     fn new(dict: &Dict<'a>, loader: &FontLoader<'_>) -> Option<Self> {
-        let f_type = match dict.get::<Name<'_>>(SUBTYPE)?.deref() {
-            TYPE1 | MM_TYPE1 => FontType::Type1(Rc::new(Type1Font::new(dict, loader)?)),
+        let font = match dict.get::<Name<'_>>(SUBTYPE)?.deref() {
+            TYPE1 | MM_TYPE1 => OutlineFont::Type1(Rc::new(Type1Font::new(dict, loader)?)),
             // PDFBOX-5463: PDF viewers seem to accept OpenType as well.
-            TRUE_TYPE | OPEN_TYPE => FontType::TrueType(Rc::new(TrueTypeFont::new(dict, loader)?)),
-            TYPE0 => FontType::Type0(Rc::new(Type0Font::new(dict, loader)?)),
-            TYPE3 => FontType::Type3(Rc::new(Type3Font::new(dict, loader.cmap_resolver)?)),
+            TRUE_TYPE | OPEN_TYPE => {
+                OutlineFont::TrueType(Rc::new(TrueTypeFont::new(dict, loader)?))
+            }
+            TYPE0 => OutlineFont::Type0(Rc::new(Type0Font::new(dict, loader)?)),
+            TYPE3 => {
+                let font = Type3Font::new(dict, loader.cmap_resolver)?;
+                return Some(Self(FontType::Type3(Rc::new(font))));
+            }
             _ => return None,
         };
 
-        Some(Self(f_type))
+        Some(Self(FontType::Outline(font)))
     }
 
     fn new_standard(standard_font: StandardFont, loader: &ProgramLoader<'_>) -> Option<Self> {
         let font = Type1Font::new_standard(standard_font, loader)?;
 
-        Some(Self(FontType::Type1(Rc::new(font))))
+        Some(Self(FontType::Outline(OutlineFont::Type1(Rc::new(font)))))
     }
 }
 
@@ -276,7 +265,7 @@ impl OutlineGlyph {
 
     /// Get the advance width for this glyph.
     pub fn advance_width(&self) -> Option<f32> {
-        self.font.glyph_advance_width(self.char_code)
+        self.font.advance_width(self.char_code)
     }
 
     fn new(font: OutlineFont, id: GlyphId, char_code: CharCode) -> Self {
@@ -356,7 +345,7 @@ impl CharCode {
         }
     }
 
-    fn as_u8(self) -> u8 {
+    pub(crate) fn as_u8(self) -> u8 {
         debug_assert!(self.value <= u8::MAX as u32);
 
         self.value as u8
@@ -623,30 +612,6 @@ bitflags! {
     }
 }
 
-#[derive(Debug)]
-enum Encoding {
-    Standard,
-    MacRoman,
-    WinAnsi,
-    MacExpert,
-    BuiltIn,
-}
-
-impl Encoding {
-    fn map_code(&self, code: u8) -> Option<&'static str> {
-        if code == 0 {
-            return Some(".notdef");
-        }
-        match self {
-            Self::Standard => standard::get(code),
-            Self::MacRoman => mac_roman::get(code).or_else(|| mac_os_roman::get(code)),
-            Self::WinAnsi => win_ansi::get(code),
-            Self::MacExpert => mac_expert::get(code),
-            Self::BuiltIn => None,
-        }
-    }
-}
-
 fn stretch_factor(expected_width: f32, actual_width: f32) -> f64 {
     if actual_width != 0.0 && actual_width != expected_width {
         f64::from(expected_width / actual_width)
@@ -724,9 +689,7 @@ fn normalized_glyph_name(mut name: &str) -> &str {
 
 #[derive(Clone, Debug)]
 enum FontType<'a> {
-    Type1(Rc<Type1Font>),
-    TrueType(Rc<TrueTypeFont>),
-    Type0(Rc<Type0Font>),
+    Outline(OutlineFont),
     Type3(Rc<Type3Font<'a>>),
 }
 

@@ -1,22 +1,20 @@
 use crate::FontLoader;
 use crate::GlyphId;
-use crate::generated::{glyph_names, mac_os_roman, mac_roman, standard};
+use crate::generated::{glyph_names, mac_os_roman, mac_roman};
 use crate::outline::{OutlineFontData, OutlineSource};
 use crate::program::{CmapPlatform, CmapSubtable, FontProgram, ProgramKind};
+use crate::simple::{Encoding, SimpleEncoding};
 use crate::standard_font::{StandardFont, StandardKind, select_standard_font};
 use crate::{
-    Encoding, FallbackFontQuery, FontFlags, glyph_name_to_unicode, read_to_unicode,
-    strip_subset_prefix, unicode_from_name,
+    FallbackFontQuery, FontFlags, glyph_name_to_unicode, read_to_unicode, strip_subset_prefix,
+    unicode_from_name,
 };
 use hayro_cmap::{BfString, CMap};
 use hayro_syntax::object::Array;
 use hayro_syntax::object::Dict;
 use hayro_syntax::object::Name;
-use hayro_syntax::object::Object;
 use hayro_syntax::object::Stream;
 use hayro_syntax::object::dict::keys::*;
-use rustc_hash::FxHashMap;
-use std::ops::Deref;
 
 #[derive(Debug)]
 pub(crate) struct TrueTypeFont {
@@ -157,56 +155,6 @@ pub(crate) fn read_widths(dict: &Dict<'_>, descriptor: &Dict<'_>) -> Option<(Vec
     Some((widths, missing_width))
 }
 
-pub(crate) fn read_encoding(dict: &Dict<'_>) -> (Encoding, FxHashMap<u8, String>) {
-    fn get_encoding_base(dict: &Dict<'_>, name: Name<'_>) -> Encoding {
-        match dict.get::<Name<'_>>(name.as_ref()) {
-            Some(n) => match n.deref() {
-                WIN_ANSI_ENCODING => Encoding::WinAnsi,
-                MAC_ROMAN_ENCODING => Encoding::MacRoman,
-                MAC_EXPERT_ENCODING => Encoding::MacExpert,
-                STANDARD_ENCODING => Encoding::Standard,
-                _ => Encoding::BuiltIn,
-            },
-            None => Encoding::BuiltIn,
-        }
-    }
-
-    let mut map = FxHashMap::default();
-
-    if let Some(encoding_dict) = dict.get::<Dict<'_>>(ENCODING) {
-        if let Some(differences) = encoding_dict.get::<Array<'_>>(DIFFERENCES) {
-            let entries = differences.iter::<Object<'_>>();
-
-            let mut code = 0_i64;
-
-            for obj in entries {
-                match obj {
-                    Object::Number(num) => {
-                        code = num.as_i64();
-                    }
-                    Object::Name(name) => {
-                        if let Ok(code) = code.try_into() {
-                            map.insert(code, name.as_str().to_string());
-                        }
-                        code += 1;
-                    }
-                    _ => {}
-                }
-            }
-        }
-
-        (
-            get_encoding_base(&encoding_dict, Name::new_unescaped(BASE_ENCODING)),
-            map,
-        )
-    } else {
-        (
-            get_encoding_base(dict, Name::new_unescaped(ENCODING)),
-            FxHashMap::default(),
-        )
-    }
-}
-
 #[derive(Debug)]
 enum Kind {
     Embedded(EmbeddedKind),
@@ -219,8 +167,7 @@ struct EmbeddedKind {
     widths: Vec<Width>,
     missing_width: f32,
     font_flags: Option<FontFlags>,
-    encoding: Encoding,
-    differences: FxHashMap<u8, String>,
+    encoding: SimpleEncoding,
     code_to_glyph: Box<[GlyphId; 256]>,
     postscript_name: Option<String>,
     is_zapf_dingbats: bool,
@@ -235,7 +182,7 @@ impl EmbeddedKind {
             .map(FontFlags::from_bits_truncate);
 
         let (widths, missing_width) = read_widths(dict, &descriptor)?;
-        let (encoding, differences) = read_encoding(dict);
+        let encoding = SimpleEncoding::new(dict);
         let base_font = descriptor
             .get::<Stream<'_>>(FONT_FILE2)
             .and_then(|stream| loader.programs.load(&stream))
@@ -251,7 +198,6 @@ impl EmbeddedKind {
 
         let mut kind = Self {
             base_font,
-            differences,
             widths,
             missing_width,
             font_flags,
@@ -277,12 +223,10 @@ impl EmbeddedKind {
     }
 
     fn code_to_name(&self, code: u8) -> Option<&str> {
-        self.differences
-            .get(&code)
-            .map(|s| s.as_str())
-            .or_else(|| self.encoding.map_code(code))
+        self.encoding
+            .glyph_name(code, || None)
             // Fall back to StandardEncoding when there is no base encoding (PDFJS-6410).
-            .or_else(|| standard::get(code))
+            .or_else(|| Encoding::Standard.map_code(code))
     }
 
     fn map_code(&self, code: u8) -> GlyphId {
@@ -291,7 +235,7 @@ impl EmbeddedKind {
 
     fn char_code_to_unicode(&self, code: u8) -> Option<BfString> {
         // Symbolic fonts select glyphs by code, so the encoding's names need not match the glyph.
-        if matches!(self.encoding, Encoding::BuiltIn)
+        if self.encoding.is_builtin()
             && !self.is_non_symbolic()
             && let Some(unicode) = self
                 .base_font
