@@ -87,16 +87,13 @@ impl TrueTypeFont {
     }
 
     pub(crate) fn char_code_to_unicode(&self, code: u32) -> Option<BfString> {
-        if let Some(to_unicode) = &self.to_unicode
-            && let Some(c) = to_unicode.lookup_bf_string(code)
-        {
-            return Some(c);
-        }
-
-        match &self.kind {
-            Kind::Embedded(e) => e.char_code_to_unicode(code as u8),
-            Kind::Standard(s) => s.char_code_to_unicode(code as u8),
-        }
+        self.to_unicode
+            .as_ref()
+            .and_then(|to_unicode| to_unicode.lookup_bf_string(code))
+            .or_else(|| match &self.kind {
+                Kind::Embedded(e) => e.char_code_to_unicode(code as u8),
+                Kind::Standard(s) => s.char_code_to_unicode(code as u8),
+            })
     }
 }
 

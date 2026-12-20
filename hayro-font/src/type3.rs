@@ -1,5 +1,5 @@
 use crate::GlyphId;
-use crate::simple::SimpleEncoding;
+use crate::simple::{SimpleEncoding, non_nul_to_unicode};
 use crate::true_type::{Width, read_widths};
 use crate::util::{CacheKey, hash128};
 use crate::{CMapResolverFn, UNITS_PER_EM, glyph_name_to_unicode, read_to_unicode};
@@ -156,19 +156,10 @@ impl<'a> Type3Font<'a> {
     }
 
     fn char_code_to_unicode(&self, char_code: u32) -> Option<BfString> {
-        if let Some(to_unicode) = &self.to_unicode
-            && let Some(c) = to_unicode.lookup_bf_string(char_code)
-        {
-            // Some PDFs wrongly map codes to U+0000 in `ToUnicode`.
-            if c != BfString::Char('\0') {
-                return Some(c);
-            }
-        }
-
-        u8::try_from(char_code)
-            .ok()
-            .and_then(|code| self.code_to_ps_name(code))
-            .and_then(|name| glyph_name_to_unicode(name, false))
+        non_nul_to_unicode(self.to_unicode.as_ref(), char_code).or_else(|| {
+            let name = self.code_to_ps_name(u8::try_from(char_code).ok()?)?;
+            glyph_name_to_unicode(name, false)
+        })
     }
 
     fn cache_key(&self) -> u128 {
