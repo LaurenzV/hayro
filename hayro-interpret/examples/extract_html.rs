@@ -5,17 +5,15 @@
 //! should be some word/sentence merging algorithm in-place, but this is
 //! out-of-scope for this example.
 
-use hayro_interpret::font::GlyphRun;
 use hayro_interpret::{
-    ClipPath, Context, Device, DrawMode, DrawProps, Image, ImageDrawProps, InterpreterCache,
-    InterpreterSettings, TransparencyGroup, interpret_page,
+    Context, Cx, Device, InterpreterCache, InterpreterSettings, ShownText, interpret_page,
 };
 use hayro_syntax::Pdf;
 
 use std::fmt::Write;
 
 use hayro_cmap::BfString;
-use kurbo::{Affine, BezPath, Point, Rect};
+use kurbo::{Affine, Point};
 use std::path::PathBuf;
 
 fn main() {
@@ -30,14 +28,7 @@ fn main() {
 
     let settings = InterpreterSettings::default();
     let cache = InterpreterCache::new();
-    // Pass dummy values for bbox and initial transform, since we don't care about those.
-    let mut context = Context::new(
-        Affine::IDENTITY,
-        Rect::new(0.0, 0.0, 1.0, 1.0),
-        &cache,
-        pdf.xref(),
-        settings,
-    );
+    let mut context = Context::new(&cache, pdf.xref(), settings);
 
     // Run everything!
     let page = &pdf.pages()[0];
@@ -70,22 +61,17 @@ struct TextExtractor {
     dimensions: (f32, f32),
 }
 
-/// Implement `Device` for `TextExtractor`. We extract Unicode text from glyphs.
-impl Device<'_> for TextExtractor {
-    fn draw_path(&mut self, _: &BezPath, _: DrawProps<'_>, _: &DrawMode) {}
-
-    fn push_clip_path(&mut self, _: &ClipPath) {}
-
-    fn push_transparency_group(&mut self, _: TransparencyGroup<'_>) {}
-
-    fn draw_glyph_run(&mut self, glyph_run: &GlyphRun<'_, '_>, props: DrawProps<'_>, _: &DrawMode) {
-        for glyph in glyph_run.glyphs() {
-            if let Some(unicode_char) = glyph.as_unicode() {
+/// Implement `Device` for `TextExtractor`. We only need `show_text`, which is called for every
+/// text-showing operator, and extract Unicode text from its glyphs.
+impl<'a> Device<'a> for TextExtractor {
+    fn show_text(&mut self, text: &ShownText<'_, 'a>, cx: &Cx<'_, 'a>) {
+        for glyph in text.glyphs() {
+            if let Some(unicode_char) = text.unicode(glyph) {
                 // Apply vertical flip transformation to combined transform
                 // to place origin at top-left corner.
                 let flip_transform = Affine::translate((0.0, self.dimensions.1 as f64))
                     * Affine::scale_non_uniform(1.0, -1.0);
-                let transform = flip_transform * props.transform * glyph.transform();
+                let transform = flip_transform * cx.state().ctm() * glyph.transform();
                 let position = transform * Point::ZERO;
 
                 writeln!(
@@ -102,10 +88,4 @@ impl Device<'_> for TextExtractor {
             }
         }
     }
-
-    fn pop_clip(&mut self) {}
-
-    fn pop_transparency_group(&mut self) {}
-
-    fn draw_image(&mut self, _: Image<'_, '_>, _: ImageDrawProps<'_>) {}
 }

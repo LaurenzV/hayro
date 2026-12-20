@@ -34,15 +34,14 @@ This crate has two default features:
 use fearless_simd::Level;
 use glyph::OutlineCache;
 use glyph_cache::GlyphCache;
-use hayro_interpret::Device;
-use hayro_interpret::FillRule;
-use hayro_interpret::InterpreterCache;
-use hayro_interpret::InterpreterSettings;
 use hayro_interpret::font::{GlyphRun, HintingCache};
 use hayro_interpret::hayro_syntax::page::Page;
 use hayro_interpret::util::{RectExt, TransformExt, x_y_advances};
-use hayro_interpret::{BlendMode, Context, DrawMode, DrawProps, ImageDrawProps, TransparencyGroup};
-use hayro_interpret::{ClipPath, interpret_page};
+use hayro_interpret::{
+    BlendMode, Context, Device, DrawMode, DrawProps, FillRule, Image, InterpreterCache,
+    InterpreterSettings, Painter, RenderContent, RenderDevice, Tee, TransparencyGroup,
+    interpret_page,
+};
 use kurbo::{Affine, BezPath, Rect};
 use pic_scale::Scaler;
 use rustc_hash::FxHashMap;
@@ -75,6 +74,25 @@ pub fn render<'a>(
     render_settings: &RenderSettings,
     pixmap_settings: &PixmapSettings,
 ) -> Pixmap {
+    render_with(
+        page,
+        cache,
+        interpreter_settings,
+        render_settings,
+        pixmap_settings,
+        &mut (),
+    )
+}
+
+/// Render a page to a pixmap, passing its content to `device` in the same pass.
+pub fn render_with<'a>(
+    page: &'a Page<'a>,
+    cache: &RenderCache<'a>,
+    interpreter_settings: &InterpreterSettings,
+    render_settings: &RenderSettings,
+    pixmap_settings: &PixmapSettings,
+    device: &mut impl Device<'a>,
+) -> Pixmap {
     let (width, height) = page.render_dimensions();
     let mut ctx = RenderContext::new(
         (width * pixmap_settings.x_scale) as u16,
@@ -84,13 +102,14 @@ pub fn render<'a>(
         pixmap_settings.x_scale as f64,
         pixmap_settings.y_scale as f64,
     ) * page.initial_transform(true).to_kurbo();
-    render_into(
+    render_into_with(
         page,
         cache,
         interpreter_settings,
         render_settings,
         &mut ctx,
         transform,
+        device,
     );
     ctx.flush();
 
@@ -115,10 +134,29 @@ pub fn render_into<'a>(
     ctx: &mut RenderContext,
     transform: Affine,
 ) {
+    render_into_with(
+        page,
+        cache,
+        interpreter_settings,
+        render_settings,
+        ctx,
+        transform,
+        &mut (),
+    );
+}
+
+/// Render a page into a [`RenderContext`], passing its content to `device` in the same pass.
+pub fn render_into_with<'a>(
+    page: &'a Page<'a>,
+    cache: &RenderCache<'a>,
+    interpreter_settings: &InterpreterSettings,
+    render_settings: &RenderSettings,
+    ctx: &mut RenderContext,
+    transform: Affine,
+    device: &mut impl Device<'a>,
+) {
     let target = Rect::new(0.0, 0.0, ctx.width() as f64, ctx.height() as f64);
     let mut state = Context::new(
-        transform,
-        target,
         &cache.interpreter_cache,
         page.xref(),
         interpreter_settings.clone(),
@@ -129,7 +167,7 @@ pub fn render_into<'a>(
     ctx.set_aliasing_threshold(render_settings.aliasing_threshold);
 
     let global = GlobalState::new(cache, render_settings);
-    let mut device = Renderer::new(ctx, &global);
+    let mut renderer = Renderer::new(ctx, &global);
     let crop_box = page.intersected_crop_box().to_kurbo();
     let [a, b, c, d, _, _] = transform.as_coeffs();
     let axis_aligned = (b == 0.0 && c == 0.0) || (a == 0.0 && d == 0.0);
@@ -139,14 +177,16 @@ pub fn render_into<'a>(
     let clip_crop_box = !axis_aligned || !mapped_crop_box.contains_rect(target);
 
     if clip_crop_box {
-        device.ctx.set_transform(transform);
-        device.ctx.push_clip_rect(&crop_box);
+        renderer.ctx.set_transform(transform);
+        renderer.ctx.push_clip_rect(&crop_box);
     }
 
-    interpret_page(page, &mut state, &mut device);
+    let render_device = RenderDevice::new(&mut renderer, transform, target)
+        .with_content(render_settings.render_content);
+    interpret_page(page, &mut state, &mut Tee::new(render_device, device));
 
     if clip_crop_box {
-        device.pop_clip();
+        renderer.pop_clip();
     }
 }
 
@@ -178,6 +218,8 @@ pub struct RenderSettings {
     pub hinting: bool,
     /// Whether rasterized glyphs should be cached and reused.
     pub glyph_caching: bool,
+    /// Which parts of a page should be rendered.
+    pub render_content: RenderContent,
 }
 
 impl Default for RenderSettings {
@@ -187,6 +229,7 @@ impl Default for RenderSettings {
             aliasing_threshold: None,
             hinting: true,
             glyph_caching: true,
+            render_content: RenderContent::all(),
         }
     }
 }
@@ -287,22 +330,15 @@ impl<'r> Renderer<'r> {
         self.ctx
             .set_blend_mode(convert_blend_mode(props.blend_mode));
     }
-
-    fn apply_image_props(&mut self, props: &ImageDrawProps<'_>) {
-        self.ctx.set_transform(props.transform);
-        self.apply_soft_mask(props.soft_mask.as_ref());
-        self.ctx
-            .set_blend_mode(convert_blend_mode(props.blend_mode));
-    }
 }
 
-impl<'a, 'r> Device<'a> for Renderer<'r> {
-    fn draw_image(&mut self, image: hayro_interpret::Image<'a, '_>, props: ImageDrawProps<'a>) {
+impl<'a, 'r> Painter<'a> for Renderer<'r> {
+    fn draw_image(&mut self, image: &Image<'_>, props: DrawProps<'a>) {
         Self::draw_pdf_image(self, image, props);
     }
 
-    fn push_clip_path(&mut self, clip_path: &ClipPath) {
-        Self::push_clip_path(self, clip_path);
+    fn push_clip_path(&mut self, path: &BezPath, fill_rule: FillRule) {
+        Self::push_clip_path(self, path, fill_rule);
     }
 
     fn push_clip_rect(&mut self, rect: &Rect) {

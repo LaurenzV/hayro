@@ -3,7 +3,7 @@ use crate::{Id, hash128};
 use crate::{SvgRenderer, convert_transform};
 use hayro_interpret::gradient::{SvgGradient, SvgGradientKind};
 use hayro_interpret::pattern::{Pattern, ShadingPattern, TilingPattern};
-use hayro_interpret::{CacheKey, DrawMode, FillRule, Paint, StrokeProps};
+use hayro_interpret::{CacheKey, DrawMode, FillRule, Paint, RenderDevice, StrokeProps};
 use image::{DynamicImage, ImageBuffer};
 use kurbo::{Affine, Rect};
 
@@ -21,7 +21,6 @@ impl<'a> SvgRenderer<'a> {
                 self.write_stroke_properties(stroke_props);
                 self.write_paint(paint, path_bbox, path_transform, Some(stroke_props));
             }
-            DrawMode::Invisible => {}
         }
     }
 
@@ -103,31 +102,24 @@ impl<'a> SvgRenderer<'a> {
         self.xml.write_attribute("id", "tiling-pattern");
 
         for (id, pattern) in self.tiling_patterns.entries() {
-            let bbox_origin = Affine::translate((
-                pattern.tiling_pattern.bbox.x0,
-                pattern.tiling_pattern.bbox.y0,
-            ));
-            let transform = pattern.transform * pattern.tiling_pattern.matrix * bbox_origin;
+            let tiling_pattern = &pattern.tiling_pattern;
+            let bbox_origin =
+                Affine::translate((tiling_pattern.bbox().x0, tiling_pattern.bbox().y0));
+            let transform = pattern.transform * tiling_pattern.matrix() * bbox_origin;
 
             self.xml.start_element("pattern");
             self.xml.write_attribute("id", &id);
             self.xml.write_attribute("patternUnits", "userSpaceOnUse");
             self.xml
-                .write_attribute("width", &pattern.tiling_pattern.x_step.abs());
+                .write_attribute("width", &tiling_pattern.x_step().abs());
             self.xml
-                .write_attribute("height", &pattern.tiling_pattern.y_step.abs());
+                .write_attribute("height", &tiling_pattern.y_step().abs());
             self.xml.write_attribute(
                 "patternTransform",
                 &format!("matrix({})", convert_transform(&transform)),
             );
 
-            pattern.tiling_pattern.interpret(
-                self,
-                Affine::translate((
-                    -pattern.tiling_pattern.bbox.x0,
-                    -pattern.tiling_pattern.bbox.y0,
-                )),
-            );
+            self.interpret_tiling_pattern(tiling_pattern);
 
             self.xml.end_element();
         }
@@ -153,6 +145,12 @@ impl<'a> SvgRenderer<'a> {
         }
 
         self.xml.end_element();
+    }
+
+    fn interpret_tiling_pattern(&mut self, pattern: &TilingPattern<'a>) {
+        let base_transform = Affine::translate((-pattern.bbox().x0, -pattern.bbox().y0));
+        let viewport = base_transform.transform_rect_bbox(pattern.bbox());
+        pattern.interpret(&mut RenderDevice::new(self, base_transform, viewport));
     }
 
     fn write_paint(
@@ -241,7 +239,7 @@ impl<'a> SvgRenderer<'a> {
                             .insert_with(pattern_key, || CachedShadingPattern {
                                 transform: inverse_transform,
                                 bbox,
-                                clip_path: s.shading.clip_path.clone().map(|path| {
+                                clip_path: s.clip_path().map(|path| {
                                     self.clip_paths.insert(CachedClipPath {
                                         parent: None,
                                         shape: ClipShape::Path(path, FillRule::NonZero),
@@ -255,9 +253,7 @@ impl<'a> SvgRenderer<'a> {
                         let cache_key = (t.cache_key(), inverse_transform).cache_key();
 
                         if !self.tiling_patterns.contains(cache_key) {
-                            self.with_dummy(|r| {
-                                t.interpret(r, Affine::translate((-t.bbox.x0, -t.bbox.y0)));
-                            });
+                            self.with_dummy(|r| r.interpret_tiling_pattern(t));
                         }
 
                         self.tiling_patterns
@@ -271,7 +267,7 @@ impl<'a> SvgRenderer<'a> {
                 // The opacity of a shading pattern is applied to its colors.
                 let opacity = match p.as_ref() {
                     Pattern::Shading(_) => 1.0,
-                    Pattern::Tiling(t) => t.opacity,
+                    Pattern::Tiling(t) => t.opacity(),
                 };
 
                 (format!("url(#{id})"), opacity)

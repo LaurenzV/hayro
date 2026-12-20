@@ -1,11 +1,11 @@
 use super::{DecodeContext, decode_context, fix_image_length, unpack_samples};
 use crate::LumaData;
 use crate::function::interpolate;
-use crate::x_object::image::{ImageKind, ImageXObject};
+use crate::x_object::image::{Image, ImageKind};
 use std::sync::LazyLock;
 
 pub(crate) fn decode_mask(
-    obj: &ImageXObject<'_>,
+    obj: &Image<'_>,
     target_dimension: Option<(u32, u32)>,
 ) -> Option<LumaData> {
     let ctx = decode_context(obj, target_dimension)?;

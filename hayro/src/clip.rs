@@ -1,5 +1,5 @@
 use crate::{Renderer, convert_fill_rule};
-use hayro_interpret::{ClipPath, FillRule};
+use hayro_interpret::FillRule;
 use kurbo::{Affine, BezPath, Rect};
 
 impl Renderer<'_> {
@@ -13,8 +13,8 @@ impl Renderer<'_> {
         self.ctx.set_transform(old_transform);
     }
 
-    pub(super) fn push_clip_path(&mut self, clip_path: &ClipPath) {
-        self.push_clip_path_inner(&clip_path.path, clip_path.fill);
+    pub(super) fn push_clip_path(&mut self, path: &BezPath, fill_rule: FillRule) {
+        self.push_clip_path_inner(path, fill_rule);
     }
 
     pub(super) fn push_clip_rect(&mut self, rect: &Rect) {

@@ -1,7 +1,7 @@
 use crate::{Id, SvgRenderer, hash128};
 use hayro_interpret::color::AlphaColor;
 use hayro_interpret::{
-    BlendMode, CacheKey, DrawMode, DrawProps, FillRule, MaskType, Paint, SoftMask, TransferFunction,
+    BlendMode, CacheKey, DrawMode, DrawProps, FillRule, Mask, MaskType, Paint, TransferFunction,
 };
 use image::DynamicImage;
 use kurbo::{Affine, Rect, Shape};
@@ -14,9 +14,7 @@ impl<'a> SvgRenderer<'a> {
                 let cache_key = mask.cache_key();
 
                 if !self.masks.contains(cache_key) {
-                    self.with_dummy(|r| {
-                        mask.interpret(r);
-                    });
+                    self.with_dummy(|r| mask.interpret(r));
                 }
 
                 self.masks
@@ -43,7 +41,9 @@ impl<'a> SvgRenderer<'a> {
         self.xml.write_attribute("id", "mask");
 
         for (id, mask) in self.masks.entries() {
-            if let MaskKind::SoftMask(mask) = &mask
+            if let MaskKind::SoftMask(Mask {
+                soft_mask: mask, ..
+            }) = &mask
                 && let Some(transfer_function) = mask.transfer_function()
             {
                 self.write_transfer_function_filter(
@@ -59,9 +59,9 @@ impl<'a> SvgRenderer<'a> {
 
             match mask {
                 MaskKind::SoftMask(mask) => {
-                    let filter_id = mask.transfer_function().map(|_| format!("f{id}"));
+                    let filter_id = mask.soft_mask.transfer_function().map(|_| format!("f{id}"));
 
-                    if mask.mask_type() != MaskType::Luminosity || filter_id.is_some() {
+                    if mask.soft_mask.mask_type() != MaskType::Luminosity || filter_id.is_some() {
                         self.xml.write_attribute("mask-type", "alpha");
                     }
 
@@ -71,7 +71,7 @@ impl<'a> SvgRenderer<'a> {
                             .write_attribute("filter", &format!("url(#{filter_id})"));
                     }
 
-                    let bg_color = mask.background_color();
+                    let bg_color = mask.soft_mask.background_color();
                     let use_bg = bg_color.to_rgba().to_rgba8() != AlphaColor::BLACK.to_rgba8();
 
                     if use_bg {
@@ -96,7 +96,7 @@ impl<'a> SvgRenderer<'a> {
                         self.xml.write_attribute("style", "isolation:isolate");
                     }
 
-                    mask.interpret(self);
+                    mask.interpret(&mut *self);
 
                     if use_bg {
                         self.xml.end_element();
@@ -149,7 +149,7 @@ impl<'a> SvgRenderer<'a> {
 
 #[derive(Clone)]
 pub(crate) enum MaskKind<'a> {
-    SoftMask(SoftMask<'a>),
+    SoftMask(Mask<'a>),
     Image(Arc<ImageLuminanceMask>),
 }
 

@@ -1,7 +1,7 @@
 use crate::Renderer;
 use fearless_simd::{Level, Select, Simd, SimdBase, SimdInto, mask8x32, u8x32, u16x16};
 use hayro_interpret::util::x_y_advances;
-use hayro_interpret::{ImageData, ImageDrawProps, LumaData, Paint};
+use hayro_interpret::{DrawProps, Image as PdfImage, ImageData, LumaData, Paint};
 use kurbo::{Affine, Rect};
 use pic_scale::{
     ImageSize, ImageStore, ImageStoreMut, PicScaleError, Resampling, ResamplingFunction, Scaler,
@@ -11,17 +11,13 @@ use vello_cpu::peniko::{Compose, Fill, ImageQuality, ImageSampler, Mix};
 use vello_cpu::{Image, ImageSource, Mask, PixelMetadata, Pixmap, peniko};
 
 impl Renderer<'_> {
-    pub(super) fn draw_pdf_image<'a>(
-        &mut self,
-        image: hayro_interpret::Image<'a, '_>,
-        props: ImageDrawProps<'a>,
-    ) {
+    pub(super) fn draw_pdf_image(&mut self, image: &PdfImage<'_>, props: DrawProps<'_>) {
         let local = Rect::new(0.0, 0.0, image.width() as f64, image.height() as f64);
         if self.misses_target(props.transform.transform_rect_bbox(local)) {
             return;
         }
 
-        self.apply_image_props(&props);
+        self.apply_draw_props(&props);
         let mut transform = props.transform;
         self.ctx.set_paint_transform(Affine::IDENTITY);
         self.ctx.set_aliasing_threshold(Some(1));
@@ -30,88 +26,82 @@ impl Renderer<'_> {
         let target_width = (x.length() * image.width() as f64).ceil() as u32;
         let target_height = (y.length() * image.height() as f64).ceil() as u32;
 
-        match image {
-            hayro_interpret::Image::Stencil(s) => {
-                s.with_stencil(
-                    |stencil, paint| {
-                        transform *= Affine::scale_non_uniform(
-                            stencil.scale_factors.0 as f64,
-                            stencil.scale_factors.1 as f64,
-                        );
+        if image.is_stencil() {
+            let paint = &props.paint;
+            image.with_stencil(
+                |stencil| {
+                    transform *= Affine::scale_non_uniform(
+                        stencil.scale_factors.0 as f64,
+                        stencil.scale_factors.1 as f64,
+                    );
 
-                        match paint {
-                            Paint::Color(c) => {
-                                let color = c.to_rgba().to_rgba8();
-                                let alpha = color[3];
+                    match paint {
+                        Paint::Color(c) => {
+                            let color = c.to_rgba().to_rgba8();
+                            let alpha = color[3];
 
-                                let blend_mode = self.ctx.blend_mode();
-                                let push_layer =
-                                    alpha != 255 || blend_mode != peniko::BlendMode::default();
-                                self.ctx.set_transform(transform);
-                                if push_layer {
-                                    self.ctx.push_layer(
-                                        None,
-                                        Some(blend_mode),
-                                        Some(alpha as f32 / 255.0),
-                                        None,
-                                        None,
-                                    );
-                                }
-                                let old_rule = *self.ctx.fill_rule();
-                                self.ctx.set_fill_rule(Fill::NonZero);
-
-                                self.draw_colored_alpha([color[0], color[1], color[2]], stencil);
-
-                                if push_layer {
-                                    self.ctx.pop_layer();
-                                }
-
-                                self.ctx.set_fill_rule(old_rule);
-                            }
-                            Paint::Pattern(_) => {
-                                let (width, height) = (self.ctx.width(), self.ctx.height());
-                                let stencil_rect = Rect::new(
-                                    0.0,
-                                    0.0,
-                                    stencil.width as f64,
-                                    stencil.height as f64,
-                                );
-                                let mask_pix = self.render_offscreen(width, height, |r| {
-                                    r.ctx.set_transform(transform);
-                                    r.draw_colored_alpha([255; 3], stencil);
-                                });
-
+                            let blend_mode = self.ctx.blend_mode();
+                            let push_layer =
+                                alpha != 255 || blend_mode != peniko::BlendMode::default();
+                            self.ctx.set_transform(transform);
+                            if push_layer {
                                 self.ctx.push_layer(
                                     None,
-                                    Some(self.ctx.blend_mode()),
+                                    Some(blend_mode),
+                                    Some(alpha as f32 / 255.0),
                                     None,
-                                    Some(Mask::new_luminance(&mask_pix)),
                                     None,
                                 );
-                                self.ctx.set_transform(transform);
-                                let bbox = || stencil_rect;
-                                self.with_paint(paint, bbox, false, |r| {
-                                    r.ctx.fill_rect(&stencil_rect);
-                                });
+                            }
+                            let old_rule = *self.ctx.fill_rule();
+                            self.ctx.set_fill_rule(Fill::NonZero);
 
+                            self.draw_colored_alpha([color[0], color[1], color[2]], stencil);
+
+                            if push_layer {
                                 self.ctx.pop_layer();
                             }
-                        };
-                    },
-                    Some((target_width, target_height)),
-                );
-            }
-            hayro_interpret::Image::Raster(r) => {
-                r.with_rgba(
-                    |image, alpha| {
-                        let (sx, sy) = image.scale_factors();
-                        transform *= Affine::scale_non_uniform(sx as f64, sy as f64);
-                        self.ctx.set_transform(transform);
-                        self.draw_raster(image, alpha);
-                    },
-                    Some((target_width, target_height)),
-                );
-            }
+
+                            self.ctx.set_fill_rule(old_rule);
+                        }
+                        Paint::Pattern(_) => {
+                            let (width, height) = (self.ctx.width(), self.ctx.height());
+                            let stencil_rect =
+                                Rect::new(0.0, 0.0, stencil.width as f64, stencil.height as f64);
+                            let mask_pix = self.render_offscreen(width, height, |r| {
+                                r.ctx.set_transform(transform);
+                                r.draw_colored_alpha([255; 3], stencil);
+                            });
+
+                            self.ctx.push_layer(
+                                None,
+                                Some(self.ctx.blend_mode()),
+                                None,
+                                Some(Mask::new_luminance(&mask_pix)),
+                                None,
+                            );
+                            self.ctx.set_transform(transform);
+                            let bbox = || stencil_rect;
+                            self.with_paint(paint, bbox, false, |r| {
+                                r.ctx.fill_rect(&stencil_rect);
+                            });
+
+                            self.ctx.pop_layer();
+                        }
+                    };
+                },
+                Some((target_width, target_height)),
+            );
+        } else {
+            image.with_rgba(
+                |image, alpha| {
+                    let (sx, sy) = image.scale_factors();
+                    transform *= Affine::scale_non_uniform(sx as f64, sy as f64);
+                    self.ctx.set_transform(transform);
+                    self.draw_raster(image, alpha);
+                },
+                Some((target_width, target_height)),
+            );
         }
 
         self.ctx

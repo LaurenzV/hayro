@@ -3,7 +3,7 @@ use crate::SvgRenderer;
 use crate::mask::{ImageLuminanceMask, MaskKind};
 use base64::Engine;
 use hayro_interpret::{
-    BlendMode, Device, DrawMode, DrawProps, FillRule, ImageData, LumaData, Paint,
+    BlendMode, DrawMode, DrawProps, FillRule, ImageData, LumaData, Paint, Painter,
 };
 use image::{DynamicImage, ImageBuffer, ImageFormat};
 use kurbo::{Affine, Rect, Shape};

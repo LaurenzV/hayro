@@ -2,7 +2,7 @@ use crate::SvgRenderer;
 use crate::hash128;
 use crate::path::BezPathExt;
 use hayro_interpret::font::{Glyph, GlyphRun, Type3Glyph};
-use hayro_interpret::{CacheKey, DrawMode, DrawProps, Paint};
+use hayro_interpret::{CacheKey, DrawMode, DrawProps, Placement};
 use kurbo::{Affine, Shape};
 
 impl<'a> SvgRenderer<'a> {
@@ -13,7 +13,8 @@ impl<'a> SvgRenderer<'a> {
         mode: &DrawMode,
     ) {
         for glyph in glyph_run.glyphs() {
-            self.draw_glyph(glyph, glyph.transform(), props.clone(), mode);
+            let placement = glyph_run.placement();
+            self.draw_glyph(glyph, glyph.transform(), placement, props.clone(), mode);
         }
     }
 
@@ -40,7 +41,7 @@ impl<'a> SvgRenderer<'a> {
                 self.xml.write_attribute("id", &id);
                 glyph
                     .glyph
-                    .interpret(self, glyph.transform, glyph.glyph_transform, &glyph.paint);
+                    .interpret(&mut glyph.placement.device(&mut *self));
                 self.xml.end_element();
             }
 
@@ -52,13 +53,10 @@ impl<'a> SvgRenderer<'a> {
         &mut self,
         glyph: &Glyph<'a>,
         glyph_transform: Affine,
+        placement: Placement,
         props: DrawProps<'a>,
         mode: &DrawMode,
     ) {
-        if matches!(mode, DrawMode::Invisible) {
-            return;
-        }
-
         match glyph {
             Glyph::Outline(glyph) => {
                 let outline = glyph.outline();
@@ -71,7 +69,7 @@ impl<'a> SvgRenderer<'a> {
                         props.transform,
                         props.transform,
                     ),
-                    DrawMode::Fill(_) | DrawMode::Invisible => {
+                    DrawMode::Fill(_) => {
                         let transform = props.transform * glyph_transform;
                         (glyph_id, outline.clone(), transform, transform)
                     }
@@ -101,9 +99,7 @@ impl<'a> SvgRenderer<'a> {
                 ));
 
                 if !self.type3_glyphs.contains(cache_key) {
-                    self.with_dummy(|r| {
-                        glyph.interpret(r, props.transform, glyph_transform, &props.paint);
-                    });
+                    self.with_dummy(|r| glyph.interpret(&mut placement.device(r)));
                 }
 
                 // TODO: Apply transforms to group if possible
@@ -111,9 +107,7 @@ impl<'a> SvgRenderer<'a> {
                     .type3_glyphs
                     .insert_with(cache_key, || CachedType3Glyph {
                         glyph: glyph.clone(),
-                        transform: props.transform,
-                        glyph_transform,
-                        paint: props.paint.clone(),
+                        placement,
                     });
 
                 self.xml.start_element("use");
@@ -129,7 +123,5 @@ impl<'a> SvgRenderer<'a> {
 pub(crate) struct CachedType3Glyph<'a> {
     // TODO: Use Arc instead?
     glyph: Box<Type3Glyph<'a>>,
-    transform: Affine,
-    glyph_transform: Affine,
-    paint: Paint<'a>,
+    placement: Placement,
 }

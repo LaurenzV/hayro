@@ -7,10 +7,6 @@ use std::io::Write;
 
 impl<'a> SvgRenderer<'a> {
     pub(crate) fn draw_path(&mut self, path: &BezPath, props: DrawProps<'a>, draw_mode: &DrawMode) {
-        if matches!(draw_mode, DrawMode::Invisible) {
-            return;
-        }
-
         let path = match draw_mode {
             // PDF paints no square caps on zero-length subpaths (ISO 32000-2 8.5.3.2), SVG does.
             DrawMode::Stroke(s) if s.line_cap == Cap::Square => {
@@ -37,10 +33,6 @@ impl<'a> SvgRenderer<'a> {
     }
 
     pub(crate) fn draw_rect(&mut self, rect: &Rect, props: DrawProps<'a>, draw_mode: &DrawMode) {
-        if matches!(draw_mode, DrawMode::Invisible) {
-            return;
-        }
-
         self.xml.start_element("rect");
         self.xml.write_attribute("x", &rect.x0);
         self.xml.write_attribute("y", &rect.y0);

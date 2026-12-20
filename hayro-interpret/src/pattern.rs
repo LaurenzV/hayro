@@ -3,12 +3,12 @@
 use crate::cache::Cache;
 use crate::color::{Color, ColorSpace};
 use crate::context::{Context, NestedContext};
-use crate::device::Device;
+use crate::device::{Content, Descend, Device};
 use crate::function::ActiveTransferFunction;
 use crate::interpret::state::{PaintState, State};
-use crate::shading::Shading;
+use crate::shading::ShadingData;
 use crate::util::{Float32Ext, RectExt, hash128};
-use crate::{CacheKey, ClipPath, FillRule, interpret};
+use crate::{CacheKey, interpret};
 use hayro_syntax::content::TypedIter;
 use hayro_syntax::object::Dict;
 use hayro_syntax::object::Stream;
@@ -17,7 +17,7 @@ use hayro_syntax::object::dict::keys::{
 };
 use hayro_syntax::object::{Object, dict_or_stream};
 use hayro_syntax::page::Resources;
-use kurbo::{Affine, Rect, Shape};
+use kurbo::{Affine, BezPath, Rect};
 use std::fmt::{Debug, Formatter};
 use std::sync::Arc;
 
@@ -39,7 +39,7 @@ impl<'a> Pattern<'a> {
         match object {
             Object::Dict(dict) => Some(Self::Shading(ShadingPattern::new(
                 &dict,
-                &ctx.interpreter_cache.object_cache,
+                ctx.object_cache(),
             )?)),
             Object::Stream(stream) => Some(Self::Tiling(Box::new(TilingPattern::new(
                 stream, ctx, paint,
@@ -50,11 +50,7 @@ impl<'a> Pattern<'a> {
 
     pub(crate) fn pre_concat_transform(&mut self, transform: Affine) {
         match self {
-            Self::Shading(p) => {
-                p.matrix = transform * p.matrix;
-                let transformed_clip_path = p.shading.clip_path.clone().map(|r| p.matrix * r);
-                Arc::make_mut(&mut p.shading).clip_path = transformed_clip_path;
-            }
+            Self::Shading(p) => p.matrix = transform * p.matrix,
             Self::Tiling(p) => p.matrix = transform * p.matrix,
         }
     }
@@ -85,22 +81,58 @@ impl CacheKey for Pattern<'_> {
 /// A shading pattern.
 #[derive(Clone, Debug)]
 pub struct ShadingPattern {
-    /// The underlying shading of the pattern.
-    pub shading: Arc<Shading>,
-    /// A transformation matrix to apply prior to rendering.
-    pub matrix: Affine,
-    /// An additional opacity to apply to the shading pattern.
-    pub opacity: f32,
-    /// An optional transfer function to apply to the shading's output colors.
-    pub transfer_function: Option<ActiveTransferFunction>,
+    pub(crate) shading: Arc<ShadingData>,
+    pub(crate) matrix: Affine,
+    pub(crate) opacity: f32,
+    pub(crate) transfer_function: Option<ActiveTransferFunction>,
 }
 
 impl ShadingPattern {
+    /// Return the shading of the pattern.
+    pub fn shading(&self) -> &ShadingData {
+        &self.shading
+    }
+
+    /// Return the transform from shading space to the target space of the pattern.
+    pub fn matrix(&self) -> Affine {
+        self.matrix
+    }
+
+    /// Return the opacity to apply to the colours of the shading.
+    pub fn opacity(&self) -> f32 {
+        self.opacity
+    }
+
+    /// Return the transfer function to apply to the colours of the shading.
+    pub fn transfer_function(&self) -> Option<&ActiveTransferFunction> {
+        self.transfer_function.as_ref()
+    }
+
+    /// Return the clip path of the shading in the target space of the pattern.
+    pub fn clip_path(&self) -> Option<BezPath> {
+        self.shading
+            .clip_path
+            .clone()
+            .map(|path| self.matrix * path)
+    }
+
+    pub(crate) fn from_shading(
+        shading: ShadingData,
+        transfer_function: Option<ActiveTransferFunction>,
+    ) -> Self {
+        Self {
+            shading: Arc::new(shading),
+            matrix: Affine::IDENTITY,
+            opacity: 1.0,
+            transfer_function,
+        }
+    }
+
     fn new(dict: &Dict<'_>, cache: &Cache) -> Option<Self> {
         let shading = dict.get::<Object<'_>>(SHADING).and_then(|o| {
             let (dict, stream) = dict_or_stream(&o)?;
 
-            Shading::new(dict, stream, cache)
+            ShadingData::new(dict, stream, cache)
         })?;
         let matrix = dict
             .get::<[f64; 6]>(MATRIX)
@@ -132,16 +164,11 @@ impl CacheKey for ShadingPattern {
 #[derive(Clone)]
 pub struct TilingPattern<'a> {
     cache_key: u128,
-    /// The bbox of the tiling pattern.
-    pub bbox: Rect,
-    /// The step in the x direction.
-    pub x_step: f32,
-    /// The step in the y direction.
-    pub y_step: f32,
-    /// A transformation to apply prior to rendering.
-    pub matrix: Affine,
-    /// An additional opacity to apply to the pattern cell as a whole.
-    pub opacity: f32,
+    bbox: Rect,
+    x_step: f32,
+    y_step: f32,
+    matrix: Affine,
+    opacity: f32,
     stream: Stream<'a>,
     stencil_color: Option<Color>,
     resources: Resources<'a>,
@@ -149,32 +176,68 @@ pub struct TilingPattern<'a> {
 }
 
 impl<'a> TilingPattern<'a> {
-    /// Interpret the contents of the pattern into the given device.
-    pub fn interpret(&self, device: &mut impl Device<'a>, initial_transform: Affine) -> Option<()> {
-        let mut state = State::new(initial_transform);
+    /// Interpret the pattern cell in pattern space.
+    pub fn interpret(&self, device: &mut impl Device<'a>) {
+        let mut state = State::default();
 
         if let Some(color) = &self.stencil_color {
             state.fill = PaintState::from_color(color);
             state.stroke = state.fill.clone();
         }
 
-        let bbox = initial_transform.transform_rect_bbox(self.bbox);
-        let mut context = self.nested.context(state, bbox)?;
+        let Some(mut context) = self.nested.context(state) else {
+            return;
+        };
         context.is_uncolored = self.stencil_color.is_some();
 
-        let decoded = self.stream.decoded_data().ok()?;
-        let iter = TypedIter::new(decoded.as_ref());
+        let cx = context.cx(&self.resources);
+        if device.begin_content(&Content::TilingPattern(self), &cx) == Descend::Yes {
+            if let Ok(decoded) = self.stream.decoded_data() {
+                interpret(
+                    TypedIter::new(decoded.as_ref()),
+                    &self.resources,
+                    &mut context,
+                    device,
+                );
+            }
 
-        let clip_path = ClipPath {
-            path: initial_transform * self.bbox.to_path(0.1),
-            fill: FillRule::NonZero,
-        };
-        device.push_clip_path(&clip_path);
+            device.end_content(&context.cx(&self.resources));
+        }
+    }
 
-        interpret(iter, &self.resources, &mut context, device);
-        device.pop_clip();
+    /// Return the stream of the pattern.
+    pub fn raw(&self) -> &Stream<'a> {
+        &self.stream
+    }
 
-        Some(())
+    /// Return the bounding box of the pattern cell in pattern space.
+    pub fn bbox(&self) -> Rect {
+        self.bbox
+    }
+
+    /// Return the horizontal spacing between pattern cells.
+    pub fn x_step(&self) -> f32 {
+        self.x_step
+    }
+
+    /// Return the vertical spacing between pattern cells.
+    pub fn y_step(&self) -> f32 {
+        self.y_step
+    }
+
+    /// Return the transform from pattern space to the target space of the pattern.
+    pub fn matrix(&self) -> Affine {
+        self.matrix
+    }
+
+    /// Return the opacity to apply to the pattern cell as a whole.
+    pub fn opacity(&self) -> f32 {
+        self.opacity
+    }
+
+    /// Whether the pattern cell specifies its own colours.
+    pub fn is_colored(&self) -> bool {
+        self.stencil_color.is_none()
     }
 
     fn new(stream: Stream<'a>, ctx: &Context<'a>, paint: &PaintState<'a>) -> Option<Self> {

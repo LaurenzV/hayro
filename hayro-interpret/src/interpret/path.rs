@@ -1,15 +1,8 @@
-use crate::color::ColorSpace;
-use crate::context::{Context, path_as_rect};
-use crate::device::Device;
-use crate::interpret::state::PaintTarget;
-use crate::pattern::{Pattern, ShadingPattern};
-use crate::shading::Shading;
-use crate::util::{BezPathExt, Float32Ext, x_y_advances};
-use crate::{DrawMode, FillRule, StrokeProps};
-use hayro_syntax::object::{Name, dict_or_stream};
+use crate::FillRule;
+use crate::context::Context;
+use crate::device::{ClipPath, Device, PathOp};
 use hayro_syntax::page::Resources;
-use kurbo::{Affine, BezPath, Cap, Join, PathEl, Point, Rect, Shape};
-use std::sync::Arc;
+use kurbo::{BezPath, PathEl, Point, Rect, Shape};
 
 #[derive(Default)]
 pub(crate) struct CurrentPath {
@@ -91,144 +84,24 @@ impl CurrentPath {
     }
 }
 
-pub(crate) fn fill_path<'a>(
-    context: &mut Context<'a>,
-    device: &mut impl Device<'a>,
-    fill_rule: FillRule,
-) {
-    fill_path_impl(context, device, fill_rule, None);
-    end_path(context, device);
-}
-
-pub(crate) fn stroke_path<'a>(context: &mut Context<'a>, device: &mut impl Device<'a>) {
-    stroke_path_impl(context, device);
-    end_path(context, device);
-}
-
-pub(crate) fn fill_stroke_path<'a>(
-    context: &mut Context<'a>,
-    device: &mut impl Device<'a>,
-    fill_rule: FillRule,
-) {
-    fill_path_impl(context, device, fill_rule, None);
-    stroke_path_impl(context, device);
-    end_path(context, device);
-}
-
-pub(crate) fn end_path<'a>(context: &mut Context<'a>, device: &mut impl Device<'a>) {
-    if let Some(clip) = context.path.take_clip()
-        && !context.path.bez_path().elements().is_empty()
-    {
-        let clip_path = context.ctm() * context.path.bez_path().clone();
-        context.push_clip_path(clip_path, clip, device);
-    }
-
-    context.path.clear();
-}
-
-pub(crate) fn draw_shading<'a>(
+pub(crate) fn paint_path<'a>(
     context: &mut Context<'a>,
     device: &mut impl Device<'a>,
     resources: &Resources<'a>,
-    name: &Name<'_>,
+    op: PathOp,
 ) {
-    if !context.ocg_state.is_visible() || context.is_uncolored {
-        return;
-    }
+    device.paint_path(context.path.bez_path(), op, &context.cx(resources));
 
-    let Some(mut shading) = resources.get_shading(name).and_then(|o| {
-        let (dict, stream) = dict_or_stream(&o)?;
-        Shading::new(dict, stream, &context.interpreter_cache.object_cache)
-    }) else {
-        return;
-    };
-
-    shading.background = None;
-
-    let mut bbox = context.bbox();
-    if let Some(bounds) = shading.mesh_bounds {
-        // Snapped outwards so the sampled texture stays aligned with device pixels.
-        let bounds = context.ctm().transform_rect_bbox(bounds);
-        bbox = bbox.intersect(bounds.expand().inflate(1.0, 1.0));
-    }
-
-    let transfer_function = context.compositing().transfer_function.clone();
-
-    context.save_state();
-    context.push_root_transform();
-    let paint = context.paint_mut(PaintTarget::Fill);
-    paint.pattern = Some(Pattern::Shading(ShadingPattern {
-        shading: Arc::new(shading),
-        matrix: Affine::IDENTITY,
-        opacity: 1.0,
-        transfer_function,
-    }));
-    paint.color_space = ColorSpace::pattern();
-
-    let inverted_bbox = context.ctm().inverse() * bbox.to_path(0.1);
-    fill_path_impl(context, device, FillRule::NonZero, Some(&inverted_bbox));
-
-    context.pop_root_transform();
-    context.restore_state(device);
-}
-
-fn fill_path_impl<'a>(
-    context: &mut Context<'a>,
-    device: &mut impl Device<'a>,
-    fill_rule: FillRule,
-    path: Option<&BezPath>,
-) {
-    if !context.ocg_state.is_visible() {
-        return;
-    }
-
-    let props = context.draw_props(PaintTarget::Fill);
-    let path = path.unwrap_or(context.path.bez_path());
-
-    // pdf.js issue 4260: Replace zero-sized paths with a small stroke instead.
-    let bbox = path.fast_bounding_box();
-    let (x_advance, y_advance) = x_y_advances(&props.transform);
-    let zero_width = ((bbox.width() * x_advance.length()) as f32).is_nearly_zero();
-    let zero_height = ((bbox.height() * y_advance.length()) as f32).is_nearly_zero();
-
-    if zero_width || zero_height {
-        let mut path = BezPath::new();
-        path.move_to((bbox.x0, bbox.y0));
-        path.line_to((bbox.x1, bbox.y1));
-
-        let scale = x_advance.length().max(y_advance.length()) as f32;
-        let stroke_props = StrokeProps {
-            line_width: if scale > 0.0 { 1.0 / scale } else { 0.001 },
-            line_join: Join::Bevel,
-            line_cap: Cap::Butt,
-            ..Default::default()
+    if let Some(rule) = context.path.take_clip()
+        && !context.path.bez_path().elements().is_empty()
+    {
+        let clip = ClipPath {
+            path: context.path.bez_path().clone(),
+            rule,
+            transform: context.ctm(),
         };
-
-        device.draw_path(&path, props, &DrawMode::Stroke(stroke_props));
-    } else {
-        let draw_mode = DrawMode::Fill(fill_rule);
-        if let Some(rect) = path_as_rect(path) {
-            device.draw_rect(&rect, props, &draw_mode);
-        } else {
-            device.draw_path(path, props, &draw_mode);
-        }
-    }
-}
-
-fn stroke_path_impl<'a>(context: &mut Context<'a>, device: &mut impl Device<'a>) {
-    if !context.ocg_state.is_visible() {
-        return;
+        context.push_clip(clip, resources, device);
     }
 
-    let stroke_props = context.stroke_props().clone();
-    let props = context.draw_props(PaintTarget::Stroke);
-
-    let path = context.path.bez_path();
-    let draw_mode = DrawMode::Stroke(stroke_props);
-
-    if let Some(rect) = path_as_rect(path) {
-        device.draw_rect(&rect, props, &draw_mode);
-    } else {
-        device.draw_path(path, props, &draw_mode);
-    }
+    context.path.clear();
 }

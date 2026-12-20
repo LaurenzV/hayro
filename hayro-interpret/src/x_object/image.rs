@@ -1,23 +1,18 @@
 use super::decode::{DecodedImage, decode_image, decode_mask};
 use super::with_optional_content;
-use crate::WarningSinkFn;
 use crate::cache::Cache;
 use crate::color::ColorSpace;
 use crate::context::Context;
 use crate::device::Device;
 use crate::function::ActiveTransferFunction;
-use crate::interpret::state::PaintTarget;
-use crate::{
-    BlendMode, CacheKey, Image, ImageDrawProps, LumaData, RasterImage, StencilImage,
-    TransparencyGroup,
-};
+use crate::{CacheKey, ImageData, LumaData, WarningSinkFn};
 use hayro_syntax::object::dict::keys::*;
 use hayro_syntax::object::{Object, Stream};
 use hayro_syntax::page::Resources;
-use kurbo::Affine;
 
+/// An image `XObject` or inline image.
 #[derive(Clone)]
-pub(crate) struct ImageXObject<'a> {
+pub struct Image<'a> {
     width: u32,
     height: u32,
     pub(crate) color_space: Option<ColorSpace>,
@@ -29,14 +24,58 @@ pub(crate) struct ImageXObject<'a> {
     pub(crate) warning_sink: WarningSinkFn,
 }
 
-impl<'a> ImageXObject<'a> {
+impl<'a> Image<'a> {
+    /// Return the image stream.
+    pub fn raw(&self) -> &Stream<'a> {
+        &self.stream
+    }
+
+    /// Whether the image is a stencil mask, painted with the fill paint.
+    pub fn is_stencil(&self) -> bool {
+        self.kind == ImageKind::StencilMask
+    }
+
+    /// Return the colour space of the image, if it has one.
+    pub fn color_space(&self) -> Option<&ColorSpace> {
+        self.color_space.as_ref().filter(|_| !self.is_stencil())
+    }
+
+    /// Run `func` with the decoded RGB and alpha data, optionally hinting at the desired resolution.
+    pub fn with_rgba(
+        &self,
+        func: impl FnOnce(ImageData, Option<LumaData>),
+        target_dimension: Option<(u32, u32)>,
+    ) {
+        if let Some(decoded) = self.decoded_image(target_dimension) {
+            func(decoded.image, decoded.alpha);
+        }
+    }
+
+    /// Run `func` with the decoded stencil data, optionally hinting at the desired resolution.
+    pub fn with_stencil(&self, func: impl FnOnce(LumaData), target_dimension: Option<(u32, u32)>) {
+        if let Some(decoded) = self.decoded_mask(target_dimension) {
+            func(decoded);
+        }
+    }
+
+    // Hidden: clients should use the dimensions of the decoded data.
+    #[doc(hidden)]
+    pub fn width(&self) -> u32 {
+        self.width
+    }
+
+    #[doc(hidden)]
+    pub fn height(&self) -> u32 {
+        self.height
+    }
+
     pub(crate) fn new(
         stream: &Stream<'a>,
         context: &Context<'_>,
         resources: &Resources<'_>,
     ) -> Option<Self> {
         let dict = stream.dict();
-        let cache = &context.interpreter_cache.object_cache;
+        let cache = context.object_cache();
 
         let (kind, color_space) = if is_stencil_mask(stream) {
             (ImageKind::StencilMask, Some(ColorSpace::device_gray()))
@@ -89,9 +128,14 @@ impl<'a> ImageXObject<'a> {
         )
     }
 
-    pub(crate) fn draw<'b>(&self, context: &mut Context<'b>, device: &mut impl Device<'b>) {
+    pub(crate) fn draw<'b>(
+        &self,
+        resources: &Resources<'b>,
+        context: &mut Context<'b>,
+        device: &mut impl Device<'b>,
+    ) {
         with_optional_content(self.stream.dict(), context, |context| {
-            self.draw_inner(context, device);
+            device.draw_image(self, &context.cx(resources));
         });
     }
 
@@ -114,72 +158,10 @@ impl<'a> ImageXObject<'a> {
         decode_image(self, target_dimension)
     }
 
-    pub(crate) fn width(&self) -> u32 {
-        self.width
-    }
+    pub(crate) fn has_mask(&self) -> bool {
+        let dict = self.stream.dict();
 
-    pub(crate) fn height(&self) -> u32 {
-        self.height
-    }
-
-    pub(crate) fn stream(&self) -> &Stream<'a> {
-        &self.stream
-    }
-
-    fn draw_inner<'b>(&self, context: &mut Context<'b>, device: &mut impl Device<'b>) {
-        if context.is_uncolored && !self.kind.is_mask() {
-            return;
-        }
-
-        let width = self.width as f64;
-        let height = self.height as f64;
-
-        context.save_state();
-        context.pre_concat_affine(Affine::new([
-            1.0 / width,
-            0.0,
-            0.0,
-            -1.0 / height,
-            0.0,
-            1.0,
-        ]));
-        let transform = context.ctm();
-
-        let soft_mask =
-            std::mem::take(&mut context.compositing_mut().soft_mask).filter(|_| !self.has_mask());
-        let blend_mode = std::mem::take(&mut context.compositing_mut().blend_mode);
-
-        device.push_transparency_group(TransparencyGroup {
-            opacity: context.paint(PaintTarget::Fill).alpha,
-            soft_mask,
-            blend_mode,
-            isolated: false,
-            knockout: false,
-        });
-
-        // The transparency group already applies the fill alpha.
-        context.paint_mut(PaintTarget::Fill).alpha = 1.0;
-
-        let image = if self.kind.is_mask() {
-            Image::Stencil(StencilImage {
-                paint: context.get_paint(PaintTarget::Fill),
-                image_xobject: self.clone(),
-            })
-        } else {
-            Image::Raster(RasterImage(self.clone()))
-        };
-
-        device.draw_image(
-            image,
-            ImageDrawProps {
-                transform,
-                soft_mask: None,
-                blend_mode: BlendMode::default(),
-            },
-        );
-        device.pop_transparency_group();
-
-        context.restore_state(device);
+        dict.contains_key(SMASK_IN_DATA) || dict.contains_key(SMASK) || dict.contains_key(MASK)
     }
 
     fn new_inner(
@@ -216,15 +198,9 @@ impl<'a> ImageXObject<'a> {
             kind,
         })
     }
-
-    fn has_mask(&self) -> bool {
-        let dict = self.stream.dict();
-
-        dict.contains_key(SMASK_IN_DATA) || dict.contains_key(SMASK) || dict.contains_key(MASK)
-    }
 }
 
-impl CacheKey for ImageXObject<'_> {
+impl CacheKey for Image<'_> {
     fn cache_key(&self) -> u128 {
         self.stream.cache_key()
     }

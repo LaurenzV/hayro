@@ -1,4 +1,3 @@
-use bitflags::bitflags;
 pub use hayro_font::{CMapResolverFn, FontResolverFn};
 use std::sync::Arc;
 
@@ -11,8 +10,6 @@ pub struct InterpreterSettings {
     pub cmap_resolver: CMapResolverFn,
     /// Receives the warnings emitted during interpretation.
     pub warning_sink: WarningSinkFn,
-    /// Which parts of a page should be rendered.
-    pub render_content: RenderContent,
 }
 
 impl Default for InterpreterSettings {
@@ -30,19 +27,7 @@ impl Default for InterpreterSettings {
             #[cfg(not(feature = "embed-cmaps"))]
             cmap_resolver: Arc::new(|_| None),
             warning_sink: Arc::new(|_| {}),
-            render_content: RenderContent::all(),
         }
-    }
-}
-
-bitflags! {
-    /// The parts of a page that should be rendered.
-    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-    pub struct RenderContent: u8 {
-        /// The content stream of the page.
-        const PAGE = 1 << 0;
-        /// The annotations of the page.
-        const ANNOTATIONS = 1 << 1;
     }
 }
 

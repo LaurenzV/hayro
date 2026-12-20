@@ -57,7 +57,7 @@ impl Renderer<'_> {
         let (paint, transform, clip_path) = match pattern {
             Pattern::Shading(s) => {
                 let (paint, transform) = shading_paint(s, area);
-                (paint, transform, s.shading.clip_path.clone())
+                (paint, transform, s.clip_path())
             }
             Pattern::Tiling(t) => {
                 let (image, transform) = self.tiling_paint(t, area);

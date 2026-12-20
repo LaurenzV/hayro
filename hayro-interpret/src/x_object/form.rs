@@ -1,32 +1,52 @@
 use super::with_optional_content;
+use crate::BlendMode;
 use crate::context::Context;
-use crate::device::Device;
+use crate::device::{Content, Descend, Device};
+use crate::interpret;
 use crate::interpret::state::PaintTarget;
-use crate::{ClipPath, FillRule, TransparencyGroup, interpret};
 use hayro_syntax::content::TypedIter;
 use hayro_syntax::object::Dict;
 use hayro_syntax::object::Stream;
 use hayro_syntax::object::dict::keys::*;
 use hayro_syntax::page::Resources;
-use kurbo::{Affine, Rect, Shape};
+use kurbo::{Affine, Rect};
 use std::borrow::Cow;
+use std::cell::OnceCell;
 
-pub(crate) struct FormXObject<'a> {
-    pub(crate) decoded: Cow<'a, [u8]>,
-    pub(crate) matrix: Affine,
-    pub(crate) bbox: Rect,
-    is_transparency_group: bool,
-    isolated: bool,
-    knockout: bool,
-    pub(crate) dict: Dict<'a>,
+/// A form `XObject`.
+pub struct Form<'a> {
+    stream: Stream<'a>,
+    decoded: OnceCell<Option<Cow<'a, [u8]>>>,
+    matrix: Affine,
+    bbox: Rect,
+    group: Option<Group<'a>>,
     pub(crate) resources: Option<Resources<'a>>,
 }
 
-impl<'a> FormXObject<'a> {
+impl<'a> Form<'a> {
+    /// Return the form stream.
+    pub fn raw(&self) -> &Stream<'a> {
+        &self.stream
+    }
+
+    /// Return the bounding box of the form in form space.
+    pub fn bbox(&self) -> Rect {
+        self.bbox
+    }
+
+    /// Return the transform from form space to the user space the form is painted in.
+    pub fn matrix(&self) -> Affine {
+        self.matrix
+    }
+
+    /// Return the transparency group of the form, if it is one.
+    pub fn group(&self) -> Option<&Group<'a>> {
+        self.group.as_ref()
+    }
+
     pub(crate) fn new(stream: &Stream<'a>) -> Option<Self> {
         let dict = stream.dict();
 
-        let decoded = stream.decoded_data().ok()?;
         let resources = dict.get(RESOURCES).map(Resources::new);
 
         let matrix = dict
@@ -35,24 +55,30 @@ impl<'a> FormXObject<'a> {
             .unwrap_or_default();
         let [x0, y0, x1, y1] = dict.get::<[f32; 4]>(BBOX)?;
         let bbox = Rect::new(x0 as f64, y0 as f64, x1 as f64, y1 as f64);
-        let group = dict.get::<Dict<'_>>(GROUP);
-        let flag = |key| {
-            group
-                .as_ref()
-                .and_then(|g| g.get::<bool>(key))
-                .unwrap_or(false)
-        };
+        let group = dict.get::<Dict<'_>>(GROUP).map(|dict| {
+            let flag = |key| dict.get::<bool>(key).unwrap_or(false);
+
+            Group {
+                isolated: flag(I),
+                knockout: flag(K),
+                dict,
+            }
+        });
 
         Some(Self {
-            decoded,
+            stream: stream.clone(),
+            decoded: OnceCell::new(),
             matrix,
-            is_transparency_group: group.is_some(),
-            isolated: flag(I),
-            knockout: flag(K),
+            group,
             bbox,
-            dict: dict.clone(),
             resources,
         })
+    }
+
+    pub(crate) fn decoded(&self) -> Option<&[u8]> {
+        self.decoded
+            .get_or_init(|| self.stream.decoded_data().ok())
+            .as_deref()
     }
 
     pub(crate) fn draw(
@@ -65,7 +91,7 @@ impl<'a> FormXObject<'a> {
             return;
         }
 
-        with_optional_content(&self.dict, context, |context| {
+        with_optional_content(self.stream.dict(), context, |context| {
             self.draw_inner(resources, context, device);
         });
 
@@ -78,45 +104,57 @@ impl<'a> FormXObject<'a> {
         context: &mut Context<'a>,
         device: &mut impl Device<'a>,
     ) {
-        let iter = TypedIter::new(self.decoded.as_ref());
+        let resources = self.resources.as_ref().unwrap_or(resources);
 
-        context.path.clear();
         context.save_state();
         context.pre_concat_affine(self.matrix);
         context.push_root_transform();
 
-        if self.is_transparency_group {
-            device.push_transparency_group(TransparencyGroup {
-                opacity: context.paint(PaintTarget::Fill).alpha,
-                soft_mask: std::mem::take(&mut context.compositing_mut().soft_mask),
-                blend_mode: std::mem::take(&mut context.compositing_mut().blend_mode),
-                isolated: self.isolated,
-                knockout: self.knockout,
-            });
+        if device.begin_content(&Content::Form(self), &context.cx(resources)) == Descend::Yes {
+            context.path.clear();
 
-            context.paint_mut(PaintTarget::Fill).alpha = 1.0;
-            context.paint_mut(PaintTarget::Stroke).alpha = 1.0;
-        }
+            if self.group.is_some() {
+                context.compositing_mut().soft_mask = None;
+                context.compositing_mut().blend_mode = BlendMode::default();
 
-        device.push_clip_path(&ClipPath {
-            path: context.ctm() * self.bbox.to_path(0.1),
-            fill: FillRule::NonZero,
-        });
+                if !context.is_shape_glyph {
+                    context.paint_state_mut(PaintTarget::Fill).alpha = 1.0;
+                    context.paint_state_mut(PaintTarget::Stroke).alpha = 1.0;
+                }
+            }
 
-        interpret(
-            iter,
-            self.resources.as_ref().unwrap_or(resources),
-            context,
-            device,
-        );
+            if let Some(decoded) = self.decoded() {
+                interpret(TypedIter::new(decoded), resources, context, device);
+            }
 
-        device.pop_clip();
-
-        if self.is_transparency_group {
-            device.pop_transparency_group();
+            device.end_content(&context.cx(resources));
         }
 
         context.pop_root_transform();
-        context.restore_state(device);
+        context.restore_state(resources, device);
+    }
+}
+
+/// The transparency group attributes of a form `XObject`.
+pub struct Group<'a> {
+    dict: Dict<'a>,
+    isolated: bool,
+    knockout: bool,
+}
+
+impl<'a> Group<'a> {
+    /// Return the group attributes dictionary.
+    pub fn raw(&self) -> &Dict<'a> {
+        &self.dict
+    }
+
+    /// Whether the group is isolated.
+    pub fn isolated(&self) -> bool {
+        self.isolated
+    }
+
+    /// Whether the group is a knockout group.
+    pub fn knockout(&self) -> bool {
+        self.knockout
     }
 }

@@ -111,6 +111,14 @@ impl<'a> Font<'a> {
         }
     }
 
+    /// Return the Unicode text of a character code, if it can be determined.
+    pub fn unicode(&self, code: CharCode) -> Option<BfString> {
+        match &self.0 {
+            FontType::Outline(f) => f.char_code_to_unicode(code),
+            FontType::Type3(t) => t.char_code_to_unicode(code.value),
+        }
+    }
+
     /// Return the glyph that a glyph ID refers to.
     pub fn glyph(&self, glyph: GlyphId, char_code: CharCode) -> FontGlyph<'a> {
         match &self.0 {

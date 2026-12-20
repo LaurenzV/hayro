@@ -7,7 +7,7 @@ pub(crate) use mask::decode_mask;
 use crate::InterpreterWarning;
 use crate::color::ColorSpace;
 use crate::function::interpolate;
-use crate::x_object::image::{ImageKind, ImageXObject};
+use crate::x_object::image::{Image, ImageKind};
 use hayro_syntax::bit_reader::BitReader;
 use hayro_syntax::object::Array;
 use hayro_syntax::object::dict::keys::*;
@@ -54,7 +54,7 @@ impl DecodeContext<'_> {
 }
 
 fn decode_context<'a>(
-    obj: &ImageXObject<'a>,
+    obj: &Image<'a>,
     target_dimension: Option<(u32, u32)>,
 ) -> Option<DecodeContext<'a>> {
     let dict = obj.stream.dict();

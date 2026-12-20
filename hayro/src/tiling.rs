@@ -1,4 +1,5 @@
 use crate::Renderer;
+use hayro_interpret::RenderDevice;
 use hayro_interpret::pattern::TilingPattern;
 use hayro_interpret::util::x_y_advances;
 use kurbo::{Affine, Rect};
@@ -9,18 +10,18 @@ use vello_cpu::{Image, ImageSource, Pixmap, peniko};
 
 impl Renderer<'_> {
     pub(crate) fn tiling_paint(&self, t: &TilingPattern<'_>, area: Rect) -> (Image, Affine) {
-        let area = t.matrix.inverse().transform_rect_bbox(area);
-        let (x_advance, y_advance) = x_y_advances(&t.matrix);
+        let area = t.matrix().inverse().transform_rect_bbox(area);
+        let (x_advance, y_advance) = x_y_advances(&t.matrix());
         let x = TileAxis::new(
             x_advance.length(),
-            t.bbox.x0..t.bbox.x1,
-            t.x_step,
+            t.bbox().x0..t.bbox().x1,
+            t.x_step(),
             area.x0..area.x1,
         );
         let y = TileAxis::new(
             y_advance.length(),
-            t.bbox.y0..t.bbox.y1,
-            t.y_step,
+            t.bbox().y0..t.bbox().y1,
+            t.y_step(),
             area.y0..area.y1,
         );
 
@@ -34,10 +35,10 @@ impl Renderer<'_> {
                 } else {
                     ImageQuality::Medium
                 },
-                alpha: t.opacity,
+                alpha: t.opacity(),
             },
         };
-        let transform = t.matrix
+        let transform = t.matrix()
             * Affine::translate((x.start, y.start))
             * Affine::scale_non_uniform(1.0 / x.scale, 1.0 / y.scale);
 
@@ -53,7 +54,13 @@ impl Renderer<'_> {
             for j in y.copies.clone() {
                 for i in x.copies.clone() {
                     let offset = Affine::translate((f64::from(i) * x.step, f64::from(j) * y.step));
-                    t.interpret(renderer, to_texture * offset);
+                    let base_transform = to_texture * offset;
+                    let viewport = base_transform.transform_rect_bbox(t.bbox());
+                    t.interpret(&mut RenderDevice::new(
+                        &mut *renderer,
+                        base_transform,
+                        viewport,
+                    ));
                 }
             }
         })

@@ -1,5 +1,5 @@
 use crate::StrokeProps;
-use crate::interpret::state::{ClipType, CompositingState, PaintState, State, TextState};
+use crate::interpret::state::{CompositingState, PaintState, State, TextState};
 use kurbo::Affine;
 
 macro_rules! accessors {
@@ -26,7 +26,7 @@ pub(crate) struct StateStack<'a> {
     stroke_props: Group<StrokeProps>,
     text: Group<TextState<'a>>,
     compositing: Group<CompositingState<'a>>,
-    clips: Vec<ClipType>,
+    clips: usize,
 }
 
 impl<'a> StateStack<'a> {
@@ -48,7 +48,7 @@ impl<'a> StateStack<'a> {
             stroke_props: Group::new(state.stroke_props),
             text: Group::new(state.text_state),
             compositing: Group::new(state.compositing),
-            clips: Vec::new(),
+            clips: 0,
         }
     }
 
@@ -75,13 +75,13 @@ impl<'a> StateStack<'a> {
         }
 
         let mut frame = *self.top();
-        frame.clips = self.clips.len() as u32;
+        frame.clips = self.clips as u32;
         self.frames.push(frame);
     }
 
     pub(crate) fn restore_target_clips(&self) -> Option<usize> {
         if self.overflow > 0 {
-            return Some(self.clips.len());
+            return Some(self.clips);
         }
 
         (self.frames.len() > 1).then(|| self.top().clips as usize)
@@ -107,16 +107,16 @@ impl<'a> StateStack<'a> {
         self.compositing.truncate(top.compositing);
     }
 
-    pub(crate) fn push_clip(&mut self, clip: ClipType) {
-        self.clips.push(clip);
+    pub(crate) fn push_clip(&mut self) {
+        self.clips += 1;
     }
 
-    pub(crate) fn pop_clip(&mut self) -> Option<ClipType> {
-        self.clips.pop()
+    pub(crate) fn pop_clip(&mut self) {
+        self.clips = self.clips.saturating_sub(1);
     }
 
     pub(crate) fn num_clips(&self) -> usize {
-        self.clips.len()
+        self.clips
     }
 
     pub(crate) fn snapshot(&self) -> State<'a> {

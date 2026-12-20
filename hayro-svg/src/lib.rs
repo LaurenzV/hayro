@@ -26,9 +26,9 @@ use hayro_interpret::gradient::SvgGradient;
 use hayro_interpret::hayro_syntax::page::Page;
 use hayro_interpret::util::{Float32Ext, TransformExt};
 use hayro_interpret::{
-    BlendMode, CacheKey, ClipPath, Context, Device, DrawMode, DrawProps, Image, ImageDrawProps,
-    InterpreterCache, InterpreterSettings, SoftMask, StrokeProps, TransparencyGroup,
-    interpret_page,
+    BlendMode, CacheKey, Context, Device, DrawMode, DrawProps, FillRule, Image, InterpreterCache,
+    InterpreterSettings, Mask, Painter, RenderContent, RenderDevice, StrokeProps, Tee,
+    TransparencyGroup, interpret_page,
 };
 use kurbo::{Affine, BezPath, Cap, Join, Rect};
 use rustc_hash::FxHashMap;
@@ -55,24 +55,33 @@ pub fn convert<'a>(
     interpreter_settings: &InterpreterSettings,
     render_settings: &SvgRenderSettings,
 ) -> String {
+    convert_with(page, cache, interpreter_settings, render_settings, &mut ())
+}
+
+/// Convert the given page into an SVG string, passing the content to `device` in the same pass.
+pub fn convert_with<'a>(
+    page: &'a Page<'a>,
+    cache: &RenderCache<'a>,
+    interpreter_settings: &InterpreterSettings,
+    render_settings: &SvgRenderSettings,
+    device: &mut impl Device<'a>,
+) -> String {
     let mut state = Context::new(
-        page.initial_transform(true).to_kurbo(),
-        Rect::new(
-            0.0,
-            0.0,
-            page.render_dimensions().0 as f64,
-            page.render_dimensions().1 as f64,
-        ),
         &cache.interpreter_cache,
         page.xref(),
         interpreter_settings.clone(),
     );
-    let mut device = SvgRenderer::new(page, render_settings.clone());
-    device.write_header(page.render_dimensions());
+    let mut renderer = SvgRenderer::new(page, render_settings.clone());
+    renderer.write_header(page.render_dimensions());
 
-    interpret_page(page, &mut state, &mut device);
+    let (width, height) = page.render_dimensions();
+    let viewport = Rect::new(0.0, 0.0, width as f64, height as f64);
+    let base_transform = page.initial_transform(true).to_kurbo();
+    let render_device = RenderDevice::new(&mut renderer, base_transform, viewport)
+        .with_content(render_settings.render_content);
+    interpret_page(page, &mut state, &mut Tee::new(render_device, device));
 
-    device.finish()
+    renderer.finish()
 }
 
 /// A cache used by the SVG converter.
@@ -95,13 +104,15 @@ impl<'a> RenderCache<'a> {
 pub struct SvgRenderSettings {
     /// The background color of the SVG root element as [red, green, blue, alpha].
     pub bg_color: [u8; 4],
+    /// Which parts of a page should be rendered.
+    pub render_content: RenderContent,
 }
 
-#[allow(clippy::derivable_impls)]
 impl Default for SvgRenderSettings {
     fn default() -> Self {
         Self {
             bg_color: [0, 0, 0, 0],
+            render_content: RenderContent::all(),
         }
     }
 }
@@ -256,7 +267,7 @@ impl<'a> SvgRenderer<'a> {
 
     fn with_group(
         &mut self,
-        mask: Option<SoftMask<'a>>,
+        mask: Option<Mask<'a>>,
         blend_mode: BlendMode,
         func: impl FnOnce(&mut Self),
     ) {
@@ -324,7 +335,7 @@ impl<'a> SvgRenderer<'a> {
     }
 }
 
-impl<'a> Device<'a> for SvgRenderer<'a> {
+impl<'a> Painter<'a> for SvgRenderer<'a> {
     fn draw_path(&mut self, path: &BezPath, props: DrawProps<'a>, draw_mode: &DrawMode) {
         self.with_group(props.soft_mask.clone(), props.blend_mode, |r| {
             Self::draw_path(r, path, props, draw_mode);
@@ -337,9 +348,9 @@ impl<'a> Device<'a> for SvgRenderer<'a> {
         });
     }
 
-    fn push_clip_path(&mut self, clip_path: &ClipPath) {
-        self.push_clip(clip_path.cache_key(), || {
-            ClipShape::Path(clip_path.path.clone(), clip_path.fill)
+    fn push_clip_path(&mut self, path: &BezPath, fill_rule: FillRule) {
+        self.push_clip(hash128(&(&path.to_svg(), &fill_rule)), || {
+            ClipShape::Path(path.clone(), fill_rule)
         });
     }
 
@@ -366,32 +377,29 @@ impl<'a> Device<'a> for SvgRenderer<'a> {
         });
     }
 
-    fn draw_image(&mut self, image: Image<'a, '_>, props: ImageDrawProps<'a>) {
+    fn draw_image(&mut self, image: &Image<'_>, props: DrawProps<'a>) {
         self.with_group(props.soft_mask.clone(), props.blend_mode, |r| {
             let mut transform = props.transform;
-            match image {
-                Image::Stencil(s) => {
-                    s.with_stencil(
-                        |s, paint| {
-                            transform *= Affine::scale_non_uniform(
-                                s.scale_factors.0 as f64,
-                                s.scale_factors.1 as f64,
-                            );
-                            Self::draw_stencil_image(r, s, transform, paint);
-                        },
-                        None,
-                    );
-                }
-                Image::Raster(raster) => {
-                    raster.with_rgba(
-                        |image, alpha| {
-                            let (sx, sy) = image.scale_factors();
-                            transform *= Affine::scale_non_uniform(sx as f64, sy as f64);
-                            Self::draw_rgba_image(r, image, transform, alpha);
-                        },
-                        None,
-                    );
-                }
+            if image.is_stencil() {
+                image.with_stencil(
+                    |s| {
+                        transform *= Affine::scale_non_uniform(
+                            s.scale_factors.0 as f64,
+                            s.scale_factors.1 as f64,
+                        );
+                        Self::draw_stencil_image(r, s, transform, &props.paint);
+                    },
+                    None,
+                );
+            } else {
+                image.with_rgba(
+                    |image, alpha| {
+                        let (sx, sy) = image.scale_factors();
+                        transform *= Affine::scale_non_uniform(sx as f64, sy as f64);
+                        Self::draw_rgba_image(r, image, transform, alpha);
+                    },
+                    None,
+                );
             }
         });
     }
@@ -503,6 +511,7 @@ trailer << /Root 1 0 R >>\n%%EOF"
         .unwrap();
         let settings = SvgRenderSettings {
             bg_color: [255, 0, 0, 51],
+            ..SvgRenderSettings::default()
         };
         let svg = convert(
             &pdf.pages()[0],

@@ -149,7 +149,7 @@ impl<'a> Type3Font<'a> {
         Some(program)
     }
 
-    fn char_code_to_unicode(&self, char_code: u32) -> Option<BfString> {
+    pub(crate) fn char_code_to_unicode(&self, char_code: u32) -> Option<BfString> {
         non_nul_to_unicode(self.to_unicode.as_ref(), char_code).or_else(|| {
             let name = self.code_to_ps_name(u8::try_from(char_code).ok()?)?;
             glyph_name_to_unicode(name, false)

@@ -1,8 +1,8 @@
-use super::form::FormXObject;
+use super::form::Form;
 use crate::CacheKey;
 use crate::color::{Color, ColorComponents, ColorSpace};
 use crate::context::{Context, NestedContext};
-use crate::device::Device;
+use crate::device::{Content, Descend, Device};
 use crate::function::{Function, TransferFunction};
 use crate::interpret::state::State;
 use crate::util::hash128;
@@ -23,19 +23,22 @@ use std::rc::Rc;
 pub struct SoftMask<'a>(Rc<Repr<'a>>);
 
 impl<'a> SoftMask<'a> {
-    /// Interpret the contents of the mask into the given device.
+    /// Interpret the transparency group of the mask, in the space it was set in.
     pub fn interpret(&self, device: &mut impl Device<'a>) {
-        let Some(mut ctx) = self
-            .0
-            .nested
-            .context(State::new(self.0.root_transform), self.0.bbox)
-        else {
+        let Some(mut ctx) = self.0.nested.context(State::new(self.0.root_transform)) else {
             return;
         };
 
-        self.0
-            .group
-            .draw(&self.0.parent_resources, &mut ctx, device);
+        let resources = &self.0.parent_resources;
+        if device.begin_content(&Content::SoftMask(self), &ctx.cx(resources)) == Descend::Yes {
+            self.0.group.draw(resources, &mut ctx, device);
+            device.end_content(&ctx.cx(resources));
+        }
+    }
+
+    /// Return the soft mask dictionary.
+    pub fn raw(&self) -> &Dict<'a> {
+        &self.0.dict
     }
 
     /// Return the underlying mask type.
@@ -53,13 +56,18 @@ impl<'a> SoftMask<'a> {
         self.0.transfer_function.as_ref()
     }
 
+    pub(crate) fn clip_depth(&self) -> usize {
+        self.0.clip_depth
+    }
+
     pub(crate) fn new(
         dict: &Dict<'a>,
         context: &Context<'a>,
         parent_resources: Resources<'a>,
     ) -> Option<Self> {
         let group_stream = dict.get::<Stream<'_>>(G)?;
-        let group = FormXObject::new(&group_stream)?;
+        let group = Form::new(&group_stream)?;
+        group.decoded()?;
         let transfer_function = dict
             .get::<Object<'_>>(TR)
             .and_then(|o| Function::new(&o))
@@ -67,8 +75,8 @@ impl<'a> SoftMask<'a> {
         let (mask_type, background) = match dict.get::<Name<'_>>(S)?.deref() {
             LUMINOSITY => {
                 let cs = ColorSpace::new(
-                    group.dict.get::<Dict<'_>>(GROUP)?.get::<Object<'_>>(CS)?,
-                    &context.interpreter_cache.object_cache,
+                    group.group()?.raw().get::<Object<'_>>(CS)?,
+                    context.object_cache(),
                 )?;
                 let color = dict
                     .get::<ColorComponents>(BC)
@@ -91,12 +99,13 @@ impl<'a> SoftMask<'a> {
 
         Some(Self(Rc::new(Repr {
             dict_key: dict.cache_key(),
+            dict: dict.clone(),
             parent_resources_key,
             group,
             mask_type,
             root_transform: context.ctm(),
+            clip_depth: context.num_clips(),
             transfer_function,
-            bbox: context.bbox(),
             background,
             parent_resources,
             nested: context.nested(),
@@ -135,12 +144,13 @@ pub enum MaskType {
 
 struct Repr<'a> {
     dict_key: u128,
+    dict: Dict<'a>,
     parent_resources_key: Option<u128>,
-    group: FormXObject<'a>,
+    group: Form<'a>,
     mask_type: MaskType,
     parent_resources: Resources<'a>,
     root_transform: Affine,
-    bbox: kurbo::Rect,
+    clip_depth: usize,
     transfer_function: Option<TransferFunction>,
     background: Color,
     nested: NestedContext<'a>,
@@ -151,6 +161,5 @@ impl Hash for Repr<'_> {
         self.dict_key.hash(state);
         self.parent_resources_key.hash(state);
         self.root_transform.cache_key().hash(state);
-        self.bbox.cache_key().hash(state);
     }
 }

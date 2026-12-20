@@ -2,7 +2,7 @@ use super::mask::decode_mask;
 use super::{DecodeContext, decode_context, decode_u8_samples, fix_image_length, unpack_samples};
 use crate::color::{ColorComponents, ToLuma, ToRgb};
 use crate::function::ActiveTransferFunction;
-use crate::x_object::image::ImageXObject;
+use crate::x_object::image::Image;
 use crate::{ImageData, LumaData, RgbData};
 use hayro_syntax::object::Stream;
 use hayro_syntax::object::dict::keys::*;
@@ -14,21 +14,21 @@ pub(crate) struct DecodedImage {
 }
 
 pub(crate) fn decode_image(
-    obj: &ImageXObject<'_>,
+    obj: &Image<'_>,
     target_dimension: Option<(u32, u32)>,
 ) -> Option<DecodedImage> {
     ImageDecoder::new(obj, target_dimension)?.decode()
 }
 
 struct ImageDecoder<'a, 'b> {
-    obj: &'a ImageXObject<'b>,
+    obj: &'a Image<'b>,
     ctx: DecodeContext<'b>,
     target_dimension: Option<(u32, u32)>,
     color_key_mask: Option<SmallVec<[u16; 4]>>,
 }
 
 impl<'a, 'b> ImageDecoder<'a, 'b> {
-    fn new(obj: &'a ImageXObject<'b>, target_dimension: Option<(u32, u32)>) -> Option<Self> {
+    fn new(obj: &'a Image<'b>, target_dimension: Option<(u32, u32)>) -> Option<Self> {
         let dict = obj.stream.dict();
         let color_key_mask = dict.get::<SmallVec<[u16; 4]>>(MASK);
         let is_indexed = obj.color_space.as_ref().is_some_and(|cs| cs.is_indexed());
@@ -204,7 +204,7 @@ impl<'a, 'b> ImageDecoder<'a, 'b> {
             .get::<Stream<'_>>(SMASK)
             .or_else(|| dict.get::<Stream<'_>>(MASK))
         {
-            let obj = ImageXObject::new_mask(&s_mask, &self.obj.warning_sink, &self.obj.cache)?;
+            let obj = Image::new_mask(&s_mask, &self.obj.warning_sink, &self.obj.cache)?;
 
             decode_mask(&obj, self.target_dimension)
         } else {
@@ -224,7 +224,7 @@ impl<'a, 'b> ImageDecoder<'a, 'b> {
         let mut matte_rgb = [0_u8; 3];
         self.ctx.color_space.convert_values(&matte, &mut matte_rgb);
 
-        let mask_obj = ImageXObject::new_mask(&s_mask, &self.obj.warning_sink, &self.obj.cache)?;
+        let mask_obj = Image::new_mask(&s_mask, &self.obj.warning_sink, &self.obj.cache)?;
         let alpha = decode_mask(&mask_obj, self.target_dimension)?;
 
         Some((alpha, matte_rgb))

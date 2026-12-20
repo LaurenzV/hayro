@@ -1,25 +1,21 @@
 use crate::cache::{Cache, CacheKey};
-use crate::color::{Color, ColorSpace};
+use crate::color::ColorSpace;
 use crate::convert::convert_transform;
+use crate::device::{ClipPath, Cx, Device};
 use crate::font::{FontCache, PositionedGlyph, StandardFont};
 use crate::interpret::path::CurrentPath;
 use crate::interpret::stack::StateStack;
 use crate::interpret::state::{
-    ClipType, CompositingState, PaintState, PaintTarget, State, TextState, TextStateFont,
+    CompositingState, PaintState, PaintTarget, State, TextState, TextStateFont,
 };
 use crate::ocg::{OcgConfig, OcgState};
-use crate::util::{BezPathExt, Float64Ext};
-use crate::{
-    ClipPath, Device, DrawProps, FillRule, InterpreterSettings, InterpreterWarning, Paint,
-    StrokeProps,
-};
+use crate::{InterpreterSettings, InterpreterWarning, StrokeProps};
 use hayro_syntax::content::ops::Transform;
 use hayro_syntax::object::Dict;
 use hayro_syntax::object::Name;
 use hayro_syntax::page::Resources;
 use hayro_syntax::xref::XRef;
-use kurbo::{Affine, BezPath, PathEl, Rect, Shape};
-use smallvec::smallvec;
+use kurbo::Affine;
 use std::sync::Arc;
 
 /// A per-page interpretation context that borrows shared data from an [`InterpreterCache`].
@@ -27,22 +23,19 @@ pub struct Context<'a> {
     stack: StateStack<'a>,
     pub(crate) path: CurrentPath,
     root_transforms: Vec<Affine>,
-    bbox: Vec<Rect>,
     pub(crate) settings: InterpreterSettings,
     pub(crate) interpreter_cache: InterpreterCache<'a>,
     pub(crate) xref: &'a XRef,
     pub(crate) ocg_state: OcgState,
     nesting_depth: u32,
     pub(crate) is_uncolored: bool,
-    pub(crate) shape_paints: Option<(Paint<'a>, Paint<'a>)>,
-    pub(crate) glyph_scratch: Vec<PositionedGlyph<'a>>,
+    pub(crate) is_shape_glyph: bool,
+    pub(crate) glyph_scratch: Vec<PositionedGlyph>,
 }
 
 impl<'a> Context<'a> {
     /// Create a new context.
     pub fn new(
-        initial_transform: Affine,
-        bbox: Rect,
         cache: &InterpreterCache<'a>,
         xref: &'a XRef,
         settings: InterpreterSettings,
@@ -60,7 +53,14 @@ impl<'a> Context<'a> {
             depth: 0,
         };
 
-        Self::from_seed(seed, State::new(initial_transform), bbox)
+        Self::from_seed(seed, State::default())
+    }
+
+    pub(crate) fn cx<'c>(&'c self, resources: &'c Resources<'a>) -> Cx<'c, 'a> {
+        Cx {
+            ctx: self,
+            resources,
+        }
     }
 
     pub(crate) fn nested(&self) -> NestedContext<'a> {
@@ -73,132 +73,75 @@ impl<'a> Context<'a> {
         }
     }
 
+    pub(crate) fn object_cache(&self) -> &Cache {
+        &self.interpreter_cache.object_cache
+    }
+
     pub(crate) fn save_state(&mut self) {
         self.stack.save();
     }
 
-    pub(crate) fn bbox(&self) -> Rect {
-        self.bbox
-            .last()
-            .copied()
-            .unwrap_or_else(|| Rect::new(0.0, 0.0, 1.0, 1.0))
-    }
-
-    pub(crate) fn push_clip_path(
+    pub(crate) fn push_clip(
         &mut self,
-        clip_path: BezPath,
-        fill: FillRule,
+        clip: ClipPath,
+        resources: &Resources<'a>,
         device: &mut impl Device<'a>,
     ) {
-        if let Some(clip_rect) = path_as_rect(&clip_path) {
-            let cur_bbox = self.bbox();
-
-            if cur_bbox
-                .min_x()
-                .is_nearly_greater_or_equal(clip_rect.min_x())
-                && cur_bbox
-                    .min_y()
-                    .is_nearly_greater_or_equal(clip_rect.min_y())
-                && cur_bbox.max_x().is_nearly_less_or_equal(clip_rect.max_x())
-                && cur_bbox.max_y().is_nearly_less_or_equal(clip_rect.max_y())
-            {
-                self.stack.push_clip(ClipType::Dummy);
-                return;
-            }
-
-            device.push_clip_rect(&clip_rect);
-            self.push_bbox(clip_rect);
-            self.stack.push_clip(ClipType::Real);
-            return;
-        }
-
-        let bbox = clip_path.bounding_box();
-        device.push_clip_path(&ClipPath {
-            path: clip_path,
-            fill,
-        });
-        self.push_bbox(bbox);
-        self.stack.push_clip(ClipType::Real);
+        device.push_clip(&clip, &self.cx(resources));
+        self.stack.push_clip();
     }
 
     pub(crate) fn push_root_transform(&mut self) {
-        self.root_transforms.push(self.ctm());
+        // Patterns in shape glyphs are inherited, so they stay where they were set.
+        let transform = if self.is_shape_glyph {
+            self.root_transform()
+        } else {
+            self.ctm()
+        };
+
+        self.root_transforms.push(transform);
     }
 
     pub(crate) fn pop_root_transform(&mut self) {
         self.root_transforms.pop();
     }
 
-    pub(crate) fn restore_state(&mut self, device: &mut impl Device<'a>) {
+    pub(crate) fn root_transform(&self) -> Affine {
+        self.root_transforms
+            .last()
+            .copied()
+            .unwrap_or(Affine::IDENTITY)
+    }
+
+    pub(crate) fn restore_state(
+        &mut self,
+        resources: &Resources<'a>,
+        device: &mut impl Device<'a>,
+    ) {
         let Some(target_clips) = self.stack.restore_target_clips() else {
             return;
         };
 
         while self.stack.num_clips() > target_clips {
-            self.pop_clip(device);
+            self.stack.pop_clip();
+            device.pop_clip(&self.cx(resources));
         }
 
         self.stack.restore();
-    }
-
-    pub(crate) fn draw_props(&self, target: PaintTarget) -> DrawProps<'a> {
-        DrawProps {
-            transform: self.ctm(),
-            paint: self.get_paint(target),
-            soft_mask: self.compositing().soft_mask.clone(),
-            blend_mode: self.compositing().blend_mode,
-        }
-    }
-
-    pub(crate) fn get_paint(&self, target: PaintTarget) -> Paint<'a> {
-        if let Some((fill, stroke)) = &self.shape_paints {
-            return match target {
-                PaintTarget::Fill => fill,
-                PaintTarget::Stroke => stroke,
-            }
-            .clone();
-        }
-
-        let paint = self.paint(target);
-        let transfer_function = &self.compositing().transfer_function;
-
-        if paint.color_space.is_pattern() || paint.pattern.is_some() {
-            if let Some(mut pattern) = paint.pattern.clone() {
-                pattern.set_opacity(paint.alpha);
-
-                if let Some(tf) = transfer_function {
-                    pattern.set_transfer_function(tf.clone());
-                }
-
-                pattern.pre_concat_transform(self.root_transform());
-
-                Paint::Pattern(Box::new(pattern))
-            } else {
-                Paint::Color(Color::new(ColorSpace::device_gray(), smallvec![0.0], 0.0))
-            }
-        } else {
-            let color = Color::new(paint.color_space.clone(), paint.color.clone(), paint.alpha);
-
-            if let Some(tf) = transfer_function {
-                Paint::Color(Color::from_rgba(tf.apply(&color.to_rgba())))
-            } else {
-                Paint::Color(color)
-            }
-        }
     }
 
     pub(crate) fn ctm(&self) -> Affine {
         *self.stack.ctm()
     }
 
-    pub(crate) fn paint(&self, target: PaintTarget) -> &PaintState<'a> {
+    pub(crate) fn paint_state(&self, target: PaintTarget) -> &PaintState<'a> {
         match target {
             PaintTarget::Fill => self.stack.fill(),
             PaintTarget::Stroke => self.stack.stroke(),
         }
     }
 
-    pub(crate) fn paint_mut(&mut self, target: PaintTarget) -> &mut PaintState<'a> {
+    pub(crate) fn paint_state_mut(&mut self, target: PaintTarget) -> &mut PaintState<'a> {
         match target {
             PaintTarget::Fill => self.stack.fill_mut(),
             PaintTarget::Stroke => self.stack.stroke_mut(),
@@ -238,7 +181,7 @@ impl<'a> Context<'a> {
     }
 
     pub(crate) fn pre_concat_affine(&mut self, transform: Affine) {
-        *self.ctm_mut() *= transform;
+        *self.stack.ctm_mut() *= transform;
     }
 
     pub(crate) fn get_color_space(
@@ -251,11 +194,14 @@ impl<'a> Context<'a> {
         }
 
         let cs_object = resources.get_color_space(name)?;
-        self.interpreter_cache
-            .object_cache
+        self.object_cache()
             .get_or_insert_with(cs_object.cache_key(), || {
-                ColorSpace::new(cs_object.clone(), &self.interpreter_cache.object_cache)
+                ColorSpace::new(cs_object.clone(), self.object_cache())
             })
+    }
+
+    pub(crate) fn num_clips(&self) -> usize {
+        self.stack.num_clips()
     }
 
     pub(crate) fn num_states(&self) -> usize {
@@ -299,7 +245,7 @@ impl<'a> Context<'a> {
         }
     }
 
-    fn from_seed(seed: NestedContext<'a>, state: State<'a>, bbox: Rect) -> Self {
+    fn from_seed(seed: NestedContext<'a>, state: State<'a>) -> Self {
         let NestedContext {
             cache,
             settings,
@@ -313,42 +259,14 @@ impl<'a> Context<'a> {
             stack: StateStack::new(state),
             settings,
             xref,
-            bbox: vec![bbox],
             path: CurrentPath::default(),
             interpreter_cache: cache,
             ocg_state: OcgState::new(ocg_config),
             nesting_depth: depth,
             is_uncolored: false,
-            shape_paints: None,
+            is_shape_glyph: false,
             glyph_scratch: Vec::new(),
         }
-    }
-
-    fn pop_clip(&mut self, device: &mut impl Device<'a>) {
-        if let Some(ClipType::Real) = self.stack.pop_clip() {
-            device.pop_clip();
-            self.pop_bbox();
-        }
-    }
-
-    fn root_transform(&self) -> Affine {
-        self.root_transforms
-            .last()
-            .copied()
-            .unwrap_or(Affine::IDENTITY)
-    }
-
-    fn push_bbox(&mut self, bbox: Rect) {
-        let new = self.bbox().intersect(bbox);
-        self.bbox.push(new);
-    }
-
-    fn pop_bbox(&mut self) {
-        self.bbox.pop();
-    }
-
-    fn ctm_mut(&mut self) -> &mut Affine {
-        self.stack.ctm_mut()
     }
 }
 
@@ -387,47 +305,26 @@ pub(crate) struct NestedContext<'a> {
 }
 
 impl<'a> NestedContext<'a> {
-    pub(crate) fn context(&self, state: State<'a>, bbox: Rect) -> Option<Context<'a>> {
+    pub(crate) fn context(&self, state: State<'a>) -> Option<Context<'a>> {
         if self.depth > MAX_NESTED_INTERPRETATION_DEPTH {
             return None;
         }
 
-        Some(Context::from_seed(self.clone(), state, bbox))
-    }
-}
-
-pub(crate) fn path_as_rect(path: &BezPath) -> Option<Rect> {
-    let points = match path.elements() {
-        [
-            PathEl::MoveTo(first),
-            PathEl::LineTo(second),
-            PathEl::LineTo(third),
-            PathEl::LineTo(fourth),
-            PathEl::ClosePath,
-        ] => [*first, *second, *third, *fourth, *first],
-        [
-            PathEl::MoveTo(first),
-            PathEl::LineTo(second),
-            PathEl::LineTo(third),
-            PathEl::LineTo(fourth),
-            PathEl::LineTo(last),
-        ] if first.x.is_nearly_equal(last.x) && first.y.is_nearly_equal(last.y) => {
-            [*first, *second, *third, *fourth, *last]
-        }
-        _ => return None,
-    };
-
-    let mut previous_axis = None;
-    for edge in points.windows(2) {
-        let same_x = edge[0].x.is_nearly_equal(edge[1].x);
-        let same_y = edge[0].y.is_nearly_equal(edge[1].y);
-        if same_x == same_y || previous_axis == Some(same_x) {
-            return None;
-        }
-        previous_axis = Some(same_x);
+        Some(Context::from_seed(self.clone(), state))
     }
 
-    Some(path.fast_bounding_box())
+    pub(crate) fn shape_glyph_context(
+        &self,
+        state: State<'a>,
+        root_transform: Affine,
+    ) -> Option<Context<'a>> {
+        let mut context = self.context(state)?;
+        context.is_uncolored = true;
+        context.is_shape_glyph = true;
+        context.root_transforms = vec![root_transform];
+
+        Some(context)
+    }
 }
 
 const MAX_NESTED_INTERPRETATION_DEPTH: u32 = 50;

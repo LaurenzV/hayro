@@ -12,13 +12,13 @@ use crate::function::Function;
 use crate::util::{Float32Ext, RectExt};
 use hayro_syntax::object::Array;
 use hayro_syntax::object::Dict;
-use hayro_syntax::object::Object;
 use hayro_syntax::object::Rect;
 use hayro_syntax::object::Stream;
 use hayro_syntax::object::dict::keys::{
     BACKGROUND, BBOX, BITS_PER_COMPONENT, BITS_PER_COORDINATE, BITS_PER_FLAG, COLORSPACE, COORDS,
     DECODE, DOMAIN, EXTEND, FUNCTION, MATRIX, SHADING_TYPE, VERTICES_PER_ROW,
 };
+use hayro_syntax::object::{Object, dict_or_stream};
 use kurbo::{Affine, BezPath, Point, Shape};
 use mesh_data::{
     MeshReader, PatchKind, read_free_form_triangles, read_lattice_triangles, read_patch_mesh,
@@ -26,9 +26,37 @@ use mesh_data::{
 use smallvec::SmallVec;
 use std::sync::Arc;
 
-/// A PDF shading.
+/// A shading painted with the `sh` operator.
+#[derive(Clone)]
+pub struct Shading<'a> {
+    object: Object<'a>,
+    cache: Cache,
+}
+
+impl<'a> Shading<'a> {
+    /// Return the shading dictionary or stream.
+    pub fn raw(&self) -> &Object<'a> {
+        &self.object
+    }
+
+    /// Parse the shading.
+    pub fn data(&self) -> Option<ShadingData> {
+        let (dict, stream) = dict_or_stream(&self.object)?;
+
+        ShadingData::new(dict, stream, &self.cache)
+    }
+
+    pub(crate) fn new(object: Object<'a>, cache: &Cache) -> Self {
+        Self {
+            object,
+            cache: cache.clone(),
+        }
+    }
+}
+
+/// A parsed PDF shading.
 #[derive(Clone, Debug)]
-pub struct Shading {
+pub struct ShadingData {
     cache_key: u128,
     /// The type of shading.
     pub shading_type: Arc<ShadingType>,
@@ -41,7 +69,7 @@ pub struct Shading {
     pub(crate) mesh_bounds: Option<kurbo::Rect>,
 }
 
-impl Shading {
+impl ShadingData {
     pub(crate) fn new(dict: &Dict<'_>, stream: Option<&Stream<'_>>, cache: &Cache) -> Option<Self> {
         let cache_key = stream.map_or_else(|| dict.cache_key(), |s| s.cache_key());
 
@@ -174,7 +202,7 @@ impl Shading {
     }
 }
 
-impl CacheKey for Shading {
+impl CacheKey for ShadingData {
     fn cache_key(&self) -> u128 {
         self.cache_key
     }

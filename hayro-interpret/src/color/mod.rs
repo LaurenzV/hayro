@@ -108,10 +108,6 @@ impl ColorSpace {
         Self(Arc::new(ColorSpaceType::DeviceCmyk(DeviceCmyk)))
     }
 
-    pub(crate) fn pattern() -> Self {
-        Self(Arc::new(ColorSpaceType::Pattern(Self::device_gray())))
-    }
-
     pub(crate) fn pattern_cs(&self) -> Option<Self> {
         match self.0.as_ref() {
             ColorSpaceType::Pattern(pattern) => Some(pattern.clone()),

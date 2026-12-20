@@ -116,7 +116,6 @@ impl Renderer<'_> {
             DrawMode::Stroke(s) => {
                 Self::stroke_path(self, path, props, s, false);
             }
-            DrawMode::Invisible => {}
         }
     }
 
@@ -134,7 +133,6 @@ impl Renderer<'_> {
                 let path = rect.to_path(0.1);
                 Self::stroke_path(self, &path, props, s, false);
             }
-            DrawMode::Invisible => {}
         }
     }
 }

@@ -1,8 +1,8 @@
 use crate::paint::convert_color;
 use crate::{Renderer, convert_fill_rule};
-use hayro_interpret::font::{Glyph, GlyphRun, OutlineGlyph};
+use hayro_interpret::font::{Glyph, GlyphRun, OutlineGlyph, Type3Glyph};
 use hayro_interpret::hayro_cmap::WritingMode;
-use hayro_interpret::{DrawMode, DrawProps, FillRule, Paint, StrokeProps};
+use hayro_interpret::{DrawMode, DrawProps, FillRule, Paint, Placement, StrokeProps};
 use kurbo::{Affine, BezPath, Rect, Shape};
 use rustc_hash::FxHashMap;
 use std::rc::Rc;
@@ -33,7 +33,6 @@ impl Renderer<'_> {
         match draw_mode {
             DrawMode::Fill(_) => self.fill_outline_run(glyph_run, &props),
             DrawMode::Stroke(stroke) => self.stroke_outline_run(glyph_run, &props, stroke),
-            DrawMode::Invisible => {}
         }
     }
 
@@ -46,65 +45,53 @@ impl Renderer<'_> {
         let hint = self.hint(glyph_run);
         for glyph in glyph_run.glyphs() {
             let transform = glyph.transform();
-            match draw_mode {
-                DrawMode::Fill(_) => {
-                    Self::fill_glyph(self, glyph, props.clone(), transform, hint);
+            match (&**glyph, draw_mode) {
+                (Glyph::Type3(glyph), _) => self.draw_type3_glyph(glyph, glyph_run.placement()),
+                (Glyph::Outline(glyph), DrawMode::Fill(_)) => {
+                    self.fill_glyph(glyph, props.clone(), transform, hint);
                 }
-                DrawMode::Stroke(stroke) => {
-                    Self::stroke_glyph(self, glyph, props.clone(), transform, stroke);
+                (Glyph::Outline(glyph), DrawMode::Stroke(stroke)) => {
+                    self.stroke_glyph(glyph, props.clone(), transform, stroke);
                 }
-                DrawMode::Invisible => {}
             }
         }
     }
 
-    fn fill_glyph<'a>(
+    fn fill_glyph(
         &mut self,
-        glyph: &Glyph<'a>,
-        props: DrawProps<'a>,
+        glyph: &OutlineGlyph,
+        props: DrawProps<'_>,
         transform: Affine,
         hint: bool,
     ) {
-        match glyph {
-            Glyph::Outline(glyph) => {
-                let id = glyph.identifier().glyph_key();
-                let (outline, transform, _) =
-                    self.fill_outline(glyph, id, props.transform * transform, hint);
-                let props = DrawProps { transform, ..props };
+        let id = glyph.identifier().glyph_key();
+        let (outline, transform, _) =
+            self.fill_outline(glyph, id, props.transform * transform, hint);
+        let props = DrawProps { transform, ..props };
 
-                self.fill_path(outline.as_ref(), props, FillRule::NonZero);
-            }
-            Glyph::Type3(glyph) => {
-                let was_in_type3_glyph = std::mem::replace(&mut self.in_type3_glyph, true);
-                glyph.interpret(self, props.transform, transform, &props.paint);
-                self.in_type3_glyph = was_in_type3_glyph;
-            }
-        }
+        self.fill_path(outline.as_ref(), props, FillRule::NonZero);
     }
 
-    fn stroke_glyph<'a>(
+    fn stroke_glyph(
         &mut self,
-        glyph: &Glyph<'a>,
-        props: DrawProps<'a>,
+        glyph: &OutlineGlyph,
+        props: DrawProps<'_>,
         transform: Affine,
         stroke_props: &StrokeProps,
     ) {
-        match glyph {
-            Glyph::Outline(glyph) => {
-                let outline = self.cached_outline(glyph, glyph.identifier().glyph_key());
-                self.stroke_path(
-                    &(transform * outline.as_ref().clone()),
-                    props,
-                    stroke_props,
-                    true,
-                );
-            }
-            Glyph::Type3(glyph) => {
-                let was_in_type3_glyph = std::mem::replace(&mut self.in_type3_glyph, true);
-                glyph.interpret(self, props.transform, transform, &props.paint);
-                self.in_type3_glyph = was_in_type3_glyph;
-            }
-        }
+        let outline = self.cached_outline(glyph, glyph.identifier().glyph_key());
+        self.stroke_path(
+            &(transform * outline.as_ref().clone()),
+            props,
+            stroke_props,
+            true,
+        );
+    }
+
+    fn draw_type3_glyph<'a>(&mut self, glyph: &Type3Glyph<'a>, placement: Placement) {
+        let was_in_type3_glyph = std::mem::replace(&mut self.in_type3_glyph, true);
+        glyph.interpret(&mut placement.device(&mut *self));
+        self.in_type3_glyph = was_in_type3_glyph;
     }
 
     fn fill_outline_run(&mut self, glyph_run: &GlyphRun<'_, '_>, props: &DrawProps<'_>) {

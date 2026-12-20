@@ -1,13 +1,12 @@
-use crate::StrokeProps;
 use crate::color::{Color, ColorComponents, ColorSpace};
 use crate::context::Context;
 use crate::convert::{convert_dash_array, convert_line_cap, convert_line_join};
 use crate::font::{CharCode, Font, UNITS_PER_EM};
 use crate::function::{ActiveTransferFunction, Function, TransferFunction};
-use crate::interpret::text::TextRenderingMode;
 use crate::pattern::Pattern;
 use crate::types::BlendMode;
 use crate::x_object::soft_mask::SoftMask;
+use crate::{Paint, StrokeProps};
 use hayro_syntax::content::ops::{LineCap, LineJoin};
 use hayro_syntax::object::dict::keys::{BM, CA, CA_NS, D, FONT, LC, LJ, LW, ML, SMASK, TR, TR2};
 use hayro_syntax::object::{Array, Dict, Name, Number, Object};
@@ -58,17 +57,17 @@ pub(crate) fn handle_gs<'a>(
     }
 }
 
+/// The text state parameters and the text matrices.
 #[derive(Clone, Debug)]
-pub(crate) struct TextState<'a> {
+pub struct TextState<'a> {
     pub(crate) char_space: f32,
     pub(crate) word_space: f32,
-    // In percent, as given by `Tz`.
     pub(crate) horizontal_scaling: f32,
     pub(crate) leading: f32,
     pub(crate) font: Option<TextStateFont<'a>>,
     pub(crate) font_size: f32,
     pub(crate) rise: f32,
-    pub(crate) render_mode: TextRenderingMode,
+    pub(crate) render_mode: TextRenderMode,
 
     pub(crate) text_matrix: Affine,
     pub(crate) text_line_matrix: Affine,
@@ -77,15 +76,68 @@ pub(crate) struct TextState<'a> {
 }
 
 impl<'a> TextState<'a> {
+    /// Return the font, or `None` if the fallback font is used.
+    pub fn font(&self) -> Option<&Font<'a>> {
+        match &self.font {
+            Some(TextStateFont::Font(font)) => Some(font),
+            _ => None,
+        }
+    }
+
+    /// Return the font size.
+    pub fn font_size(&self) -> f32 {
+        self.font_size
+    }
+
+    /// Return the character spacing.
+    pub fn char_spacing(&self) -> f32 {
+        self.char_space
+    }
+
+    /// Return the word spacing.
+    pub fn word_spacing(&self) -> f32 {
+        self.word_space
+    }
+
+    /// Return the horizontal scaling in percent, as given by `Tz`.
+    pub fn horizontal_scaling(&self) -> f32 {
+        self.horizontal_scaling
+    }
+
+    /// Return the leading.
+    pub fn leading(&self) -> f32 {
+        self.leading
+    }
+
+    /// Return the text rise.
+    pub fn rise(&self) -> f32 {
+        self.rise
+    }
+
+    /// Return the text rendering mode.
+    pub fn render_mode(&self) -> TextRenderMode {
+        self.render_mode
+    }
+
+    /// Return the text matrix.
+    pub fn text_matrix(&self) -> Affine {
+        self.text_matrix
+    }
+
+    /// Return the text line matrix.
+    pub fn text_line_matrix(&self) -> Affine {
+        self.text_line_matrix
+    }
+
     pub(crate) fn font_horizontal(&self) -> bool {
         self.font.as_ref().is_some_and(|f| f.is_horizontal())
     }
 
-    pub(crate) fn apply_adjustment(&mut self, adjustment: f32) {
+    pub(crate) fn adjustment(&self, adjustment: f32) -> Affine {
         let horizontal = self.font_horizontal();
 
         let horizontal_scaling = if horizontal {
-            self.horizontal_scaling()
+            self.horizontal_scale_factor()
         } else {
             1.0
         };
@@ -97,10 +149,10 @@ impl<'a> TextState<'a> {
             (0.0, scaled_adjustment)
         };
 
-        self.text_matrix *= Affine::new([1.0, 0.0, 0.0, 1.0, tx as f64, ty as f64]);
+        Affine::new([1.0, 0.0, 0.0, 1.0, tx as f64, ty as f64])
     }
 
-    pub(crate) fn apply_code_advance(&mut self, char_code: CharCode) {
+    pub(crate) fn code_advance(&self, char_code: CharCode) -> Vec2 {
         let glyph_advance = self
             .font
             .as_ref()
@@ -118,7 +170,7 @@ impl<'a> TextState<'a> {
             |advance: f32| advance / UNITS_PER_EM * self.font_size + self.char_space + word_space;
 
         let tx = if horizontal {
-            base_advance(glyph_advance.x as f32) * self.horizontal_scaling()
+            base_advance(glyph_advance.x as f32) * self.horizontal_scale_factor()
         } else {
             0.0
         };
@@ -129,16 +181,12 @@ impl<'a> TextState<'a> {
             0.0
         };
 
-        self.text_matrix *= Affine::new([1.0, 0.0, 0.0, 1.0, tx as f64, ty as f64]);
+        Vec2::new(tx as f64, ty as f64)
     }
 
-    pub(crate) fn full_transform(&self) -> Affine {
-        self.text_matrix * self.temp_transform()
-    }
-
-    fn temp_transform(&self) -> Affine {
+    pub(crate) fn temp_transform(&self) -> Affine {
         Affine::new([
-            self.font_size as f64 * self.horizontal_scaling() as f64,
+            self.font_size as f64 * self.horizontal_scale_factor() as f64,
             0.0,
             0.0,
             self.font_size as f64,
@@ -147,8 +195,69 @@ impl<'a> TextState<'a> {
         ])
     }
 
-    fn horizontal_scaling(&self) -> f32 {
+    fn horizontal_scale_factor(&self) -> f32 {
         self.horizontal_scaling / 100.0
+    }
+}
+
+/// A text rendering mode, as set by `Tr`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum TextRenderMode {
+    /// Fill text.
+    #[default]
+    Fill,
+    /// Stroke text.
+    Stroke,
+    /// Fill, then stroke text.
+    FillStroke,
+    /// Neither fill nor stroke text.
+    Invisible,
+    /// Fill text and add it to the clipping path.
+    FillAndClip,
+    /// Stroke text and add it to the clipping path.
+    StrokeAndClip,
+    /// Fill, then stroke text and add it to the clipping path.
+    FillAndStrokeAndClip,
+    /// Add text to the clipping path.
+    Clip,
+}
+
+impl TextRenderMode {
+    /// Whether text is filled.
+    pub fn fill(self) -> bool {
+        matches!(
+            self,
+            Self::Fill | Self::FillStroke | Self::FillAndClip | Self::FillAndStrokeAndClip
+        )
+    }
+
+    /// Whether text is stroked.
+    pub fn stroke(self) -> bool {
+        matches!(
+            self,
+            Self::Stroke | Self::FillStroke | Self::StrokeAndClip | Self::FillAndStrokeAndClip
+        )
+    }
+
+    /// Whether text is added to the clipping path.
+    pub fn clip(self) -> bool {
+        matches!(
+            self,
+            Self::FillAndClip | Self::StrokeAndClip | Self::FillAndStrokeAndClip | Self::Clip
+        )
+    }
+
+    pub(crate) fn from_i64(mode: i64) -> Self {
+        match mode {
+            1 => Self::Stroke,
+            2 => Self::FillStroke,
+            3 => Self::Invisible,
+            4 => Self::FillAndClip,
+            5 => Self::StrokeAndClip,
+            6 => Self::FillAndStrokeAndClip,
+            7 => Self::Clip,
+            _ => Self::Fill,
+        }
     }
 }
 
@@ -162,7 +271,7 @@ impl Default for TextState<'_> {
             font: None,
             // Unspecified; defaulted to avoid an `Option`.
             font_size: 1.0,
-            render_mode: TextRenderingMode::default(),
+            render_mode: TextRenderMode::default(),
             text_matrix: Affine::IDENTITY,
             text_line_matrix: Affine::IDENTITY,
             rise: 0.0,
@@ -188,21 +297,61 @@ impl<'a> Deref for TextStateFont<'a> {
     }
 }
 
+/// The colour state for filling or stroking.
 #[derive(Clone, Debug)]
-pub(crate) struct PaintState<'a> {
+pub struct PaintState<'a> {
     pub(crate) color: ColorComponents,
     pub(crate) pattern: Option<Pattern<'a>>,
     pub(crate) color_space: ColorSpace,
     pub(crate) alpha: f32,
 }
 
-impl PaintState<'_> {
+impl<'a> PaintState<'a> {
+    /// Return the colour space.
+    pub fn color_space(&self) -> &ColorSpace {
+        &self.color_space
+    }
+
+    /// Return the colour components.
+    pub fn components(&self) -> &[f32] {
+        &self.color
+    }
+
+    /// Return the pattern, if a pattern colour is set.
+    pub fn pattern(&self) -> Option<&Pattern<'a>> {
+        self.pattern.as_ref()
+    }
+
+    /// Return the constant alpha.
+    pub fn alpha(&self) -> f32 {
+        self.alpha
+    }
+
     pub(crate) fn from_color(color: &Color) -> Self {
         Self {
             color: color.components().into(),
             pattern: None,
             color_space: color.color_space().clone(),
             alpha: 1.0,
+        }
+    }
+
+    pub(crate) fn to_paint(&self, alpha: f32, root_transform: Affine) -> Paint<'a> {
+        if !self.color_space.is_pattern() && self.pattern.is_none() {
+            return Paint::Color(Color::new(
+                self.color_space.clone(),
+                self.color.clone(),
+                alpha,
+            ));
+        }
+
+        match self.pattern.clone() {
+            Some(mut pattern) => {
+                pattern.set_opacity(alpha);
+                pattern.pre_concat_transform(root_transform);
+                Paint::Pattern(Box::new(pattern))
+            }
+            None => Paint::Color(Color::new(ColorSpace::device_gray(), smallvec![0.0], 0.0)),
         }
     }
 }
@@ -231,12 +380,6 @@ pub(crate) struct CompositingState<'a> {
     pub(crate) blend_mode: BlendMode,
 }
 
-#[derive(Clone, Debug)]
-pub(crate) enum ClipType {
-    Dummy,
-    Real,
-}
-
 fn handle_gs_single<'a>(
     dict: &Dict<'a>,
     key: Name<'_>,
@@ -254,8 +397,12 @@ fn handle_gs_single<'a>(
                 convert_line_join(LineJoin(dict.get::<Number>(LJ)?));
         }
         ML => context.stroke_props_mut().miter_limit = dict.get::<f32>(ML)?,
-        CA => context.paint_mut(PaintTarget::Stroke).alpha = dict.get::<f32>(CA)?,
-        CA_NS => context.paint_mut(PaintTarget::Fill).alpha = dict.get::<f32>(CA_NS)?,
+        CA if !context.is_shape_glyph => {
+            context.paint_state_mut(PaintTarget::Stroke).alpha = dict.get::<f32>(CA)?;
+        }
+        CA_NS if !context.is_shape_glyph => {
+            context.paint_state_mut(PaintTarget::Fill).alpha = dict.get::<f32>(CA_NS)?;
+        }
         TR | TR2 if !context.is_uncolored => {
             let function = match dict
                 .get::<Object<'_>>(TR2)
