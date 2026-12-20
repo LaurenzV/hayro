@@ -18,7 +18,7 @@ fn main() {
     // might instead want to apply proper error handling.
     let pdf = Pdf::new(data).unwrap();
 
-    let query = ExtractionQuery::new_page(page_index);
+    let query = ExtractionQuery::Page(page_index);
 
     let mut counter = 0;
     let mut new_ref = || {
@@ -34,7 +34,7 @@ fn main() {
     .unwrap();
 
     let chunk = extraction_result.chunk;
-    let page_ref = extraction_result.root_refs[0].unwrap();
+    let page_ref = extraction_result.root_refs[0];
     let parent = extraction_result.page_tree_parent_ref;
 
     let catalog_id = new_ref();
