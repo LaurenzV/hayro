@@ -37,7 +37,7 @@ impl<'a, 'b> StencilImage<'a, 'b> {
         target_dimension: Option<(u32, u32)>,
     ) {
         if let Some(decoded) = self.image_xobject.decoded_mask(target_dimension) {
-            func(decoded.luma, &self.paint);
+            func(decoded, &self.paint);
         }
     }
 

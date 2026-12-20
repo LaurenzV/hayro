@@ -1,4 +1,4 @@
-use super::decode::{DecodedImage, DecodedMask, decode_image, decode_mask};
+use super::decode::{DecodedImage, decode_image, decode_mask};
 use super::with_optional_content;
 use crate::WarningSinkFn;
 use crate::cache::Cache;
@@ -6,7 +6,7 @@ use crate::color::ColorSpace;
 use crate::context::Context;
 use crate::device::Device;
 use crate::interpret::state::{ActiveTransferFunction, PaintTarget};
-use crate::{BlendMode, CacheKey, Image, ImageDrawProps, RasterImage, StencilImage};
+use crate::{BlendMode, CacheKey, Image, ImageDrawProps, LumaData, RasterImage, StencilImage};
 use hayro_syntax::object::dict::keys::*;
 use hayro_syntax::object::{Object, Stream};
 use hayro_syntax::page::Resources;
@@ -91,7 +91,7 @@ impl<'a> ImageXObject<'a> {
         });
     }
 
-    pub(crate) fn decoded_mask(&self, target_dimension: Option<(u32, u32)>) -> Option<DecodedMask> {
+    pub(crate) fn decoded_mask(&self, target_dimension: Option<(u32, u32)>) -> Option<LumaData> {
         if !self.kind.is_mask() {
             return None;
         }
