@@ -1,6 +1,7 @@
 use super::{ColorSpace, ToLuma, ToRgb, U8Lookup};
 use crate::cache::Cache;
-use hayro_syntax::object::{self, Array, Name, Object, Stream};
+use hayro_syntax::object::array::FlexArrayIter;
+use hayro_syntax::object::{self, Object, Stream};
 use std::borrow::Cow;
 
 #[derive(Debug, Clone)]
@@ -13,9 +14,7 @@ pub(crate) struct Indexed {
 }
 
 impl Indexed {
-    pub(super) fn new(array: &Array<'_>, cache: &Cache, depth: u8) -> Option<Self> {
-        let mut iter = array.flex_iter();
-        let _ = iter.next::<Name<'_>>()?;
+    pub(super) fn new(mut iter: FlexArrayIter<'_>, cache: &Cache, depth: u8) -> Option<Self> {
         let base_color_space = ColorSpace::new_nested(iter.next::<Object<'_>>()?, cache, depth)?;
         let hival = iter.next::<u32>()?.min(u8::MAX as u32) as u8;
 
