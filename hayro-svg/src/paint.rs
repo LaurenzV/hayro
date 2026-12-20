@@ -1,7 +1,6 @@
 use crate::clip::{CachedClipPath, ClipShape};
 use crate::{Id, hash128};
 use crate::{SvgRenderer, convert_transform};
-use hayro_interpret::encode::EncodedShadingType;
 use hayro_interpret::gradient::{SvgGradient, SvgGradientKind};
 use hayro_interpret::pattern::{Pattern, ShadingPattern, TilingPattern};
 use hayro_interpret::{CacheKey, DrawMode, FillRule, Paint, StrokeProps};
@@ -204,8 +203,6 @@ impl<'a> SvgRenderer<'a> {
             Paint::Pattern(p) => {
                 let id = match p.as_ref() {
                     Pattern::Shading(s) => {
-                        const NATIVE_GRADIENT_TOLERANCE: f32 = 0.01;
-
                         let mut basic_bbox = path_bbox();
 
                         if let Some(stroke_width) = stroke_props.map(|s| s.line_width) {
@@ -217,11 +214,7 @@ impl<'a> SvgRenderer<'a> {
                         let shading_key = (s.cache_key(), bbox).cache_key();
 
                         let encoded = s.encode();
-                        let shading_paint = if let EncodedShadingType::RadialAxial(gradient) =
-                            &encoded.shading_type
-                            && let Some(native) =
-                                gradient.as_svg_gradient(&encoded, NATIVE_GRADIENT_TOLERANCE)
-                        {
+                        let shading_paint = if let Some(native) = encoded.native_gradient() {
                             let gradient_id =
                                 self.gradients.insert_with(gradient_key(&native), || native);
 

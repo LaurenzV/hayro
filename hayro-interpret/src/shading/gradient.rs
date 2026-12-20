@@ -1,16 +1,30 @@
 //! SVG-like gradient approximations of encoded shadings.
 
 use crate::shading::ShadingFunction;
-use crate::shading::encode::{EncodedRadialAxialShading, EncodedShadingPattern, RadialAxialParams};
+use crate::shading::encode::{
+    EncodedRadialAxialShading, EncodedShadingPattern, EncodedShadingType, RadialAxialParams,
+};
 use crate::shading::{color_error, lerp_color};
 use kurbo::{Affine, Point};
 
+const NATIVE_GRADIENT_TOLERANCE: f32 = 0.01;
 const MAX_GRADIENT_SUBDIVISION_DEPTH: u8 = 10;
 const RADIAL_EPSILON: f64 = 1.0e-6;
 const PADDING: f64 = 0.01;
 const LUT_TOLERANCE: f32 = 0.01;
 const MIN_LUT_SIZE: usize = 256;
 const MAX_LUT_SIZE: usize = 4096;
+
+impl EncodedShadingPattern {
+    /// Approximate an axial or radial shading with an SVG-like gradient.
+    pub fn native_gradient(&self) -> Option<SvgGradient> {
+        let EncodedShadingType::RadialAxial(shading) = &self.shading_type else {
+            return None;
+        };
+
+        shading.as_svg_gradient(self, NATIVE_GRADIENT_TOLERANCE)
+    }
+}
 
 impl EncodedRadialAxialShading {
     /// Convert an axial/radial PDF shading into an SVG-like gradient approximation.
