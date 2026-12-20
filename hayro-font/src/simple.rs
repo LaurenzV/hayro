@@ -31,7 +31,7 @@ impl SimpleEncoding {
                         if let Ok(code) = code.try_into() {
                             differences.insert(code, name.as_str().to_string());
                         }
-                        code += 1;
+                        code = code.saturating_add(1);
                     }
                     _ => {}
                 }
@@ -167,11 +167,11 @@ pub(crate) fn non_nul_to_unicode(to_unicode: Option<&CMap>, code: u32) -> Option
 
 #[cfg(test)]
 mod tests {
-    use super::Widths;
+    use super::{SimpleEncoding, Widths};
     use hayro_syntax::Pdf;
     use hayro_syntax::object::Dict;
 
-    fn widths(font: &str) -> Widths {
+    fn pdf_with_font(font: &str) -> Pdf {
         let pdf_bytes = format!(
             "%PDF-1.4\n\
 1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n\
@@ -179,7 +179,11 @@ mod tests {
 3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 1 1] /Font << {font} >> >> endobj\n\
 trailer << /Root 1 0 R >>\n%%EOF"
         );
-        let pdf = Pdf::new(pdf_bytes.into_bytes()).unwrap();
+        Pdf::new(pdf_bytes.into_bytes()).unwrap()
+    }
+
+    fn widths(font: &str) -> Widths {
+        let pdf = pdf_with_font(font);
         let dict = pdf.pages()[0].raw().get::<Dict<'_>>(b"Font").unwrap();
 
         Widths::new(&dict, &dict).unwrap()
@@ -199,5 +203,14 @@ trailer << /Root 1 0 R >>\n%%EOF"
         let widths = widths("/FirstChar 4000000000 /LastChar 4000000000 /Widths [100]");
 
         assert!((0..=255).all(|code| widths.explicit(code).is_none()));
+    }
+
+    #[test]
+    fn differences_after_huge_code() {
+        let pdf = pdf_with_font("/Encoding << /Differences [9223372036854775807 /a /b] >>");
+        let dict = pdf.pages()[0].raw().get::<Dict<'_>>(b"Font").unwrap();
+        let encoding = SimpleEncoding::new(&dict);
+
+        assert_eq!(encoding.glyph_name(255, || None), None);
     }
 }
