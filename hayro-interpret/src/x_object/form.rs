@@ -14,7 +14,7 @@ use std::borrow::Cow;
 pub(crate) struct FormXObject<'a> {
     pub(crate) decoded: Cow<'a, [u8]>,
     pub(crate) matrix: Affine,
-    pub(crate) bbox: [f32; 4],
+    pub(crate) bbox: Rect,
     is_transparency_group: bool,
     isolated: bool,
     knockout: bool,
@@ -29,11 +29,12 @@ impl<'a> FormXObject<'a> {
         let decoded = stream.decoded_data().ok()?;
         let resources = dict.get(RESOURCES).map(Resources::new);
 
-        let matrix = Affine::new(
-            dict.get::<[f64; 6]>(MATRIX)
-                .unwrap_or([1.0, 0.0, 0.0, 1.0, 0.0, 0.0]),
-        );
-        let bbox = dict.get::<[f32; 4]>(BBOX)?;
+        let matrix = dict
+            .get::<[f64; 6]>(MATRIX)
+            .map(Affine::new)
+            .unwrap_or_default();
+        let [x0, y0, x1, y1] = dict.get::<[f32; 4]>(BBOX)?;
+        let bbox = Rect::new(x0 as f64, y0 as f64, x1 as f64, y1 as f64);
         let group = dict.get::<Dict<'_>>(GROUP);
         let flag = |key| {
             group
@@ -98,14 +99,7 @@ impl<'a> FormXObject<'a> {
         }
 
         device.push_clip_path(&ClipPath {
-            path: context.ctm()
-                * Rect::new(
-                    self.bbox[0] as f64,
-                    self.bbox[1] as f64,
-                    self.bbox[2] as f64,
-                    self.bbox[3] as f64,
-                )
-                .to_path(0.1),
+            path: context.ctm() * self.bbox.to_path(0.1),
             fill: FillRule::NonZero,
         });
 

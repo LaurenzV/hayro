@@ -16,7 +16,7 @@ use hayro_syntax::content::ops::TypedInstruction;
 use hayro_syntax::object::dict::keys::{ANNOTS, AP, AS, F, N, OC, RECT};
 use hayro_syntax::object::{Array, Dict, Name, Number, Object, Rect, Stream, dict_or_stream};
 use hayro_syntax::page::{Page, Resources};
-use kurbo::{Affine, Point, Shape};
+use kurbo::{Affine, Point};
 use rustc_hash::FxHashMap;
 use smallvec::smallvec;
 use std::sync::Arc;
@@ -375,15 +375,7 @@ fn interpret_annotation<'a>(
         };
 
         let annot_rect = rect.to_kurbo();
-        let transformed_rect = (apx.matrix
-            * kurbo::Rect::new(
-                apx.bbox[0] as f64,
-                apx.bbox[1] as f64,
-                apx.bbox[2] as f64,
-                apx.bbox[3] as f64,
-            )
-            .to_path(0.1))
-        .bounding_box();
+        let transformed_rect = apx.matrix.transform_rect_bbox(apx.bbox);
 
         let sx = annot_rect.width() / transformed_rect.width();
         let sy = annot_rect.height() / transformed_rect.height();

@@ -140,18 +140,13 @@ impl<'a> ImageXObject<'a> {
         ]));
         let transform = context.ctm();
 
-        let has_alpha = self.has_mask();
-
-        let mut soft_mask = std::mem::take(&mut context.compositing_mut().soft_mask);
+        let soft_mask =
+            std::mem::take(&mut context.compositing_mut().soft_mask).filter(|_| !self.has_mask());
         let blend_mode = std::mem::take(&mut context.compositing_mut().blend_mode);
-
-        if has_alpha {
-            soft_mask = None;
-        }
 
         device.push_transparency_group(TransparencyGroup {
             opacity: context.paint(PaintTarget::Fill).alpha,
-            soft_mask: std::mem::take(&mut soft_mask),
+            soft_mask,
             blend_mode,
             isolated: false,
             knockout: false,
