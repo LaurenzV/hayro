@@ -81,10 +81,12 @@ impl Type0Font {
                 let query = if let Some((standard, _)) = standard {
                     FontQuery::Standard(standard)
                 } else {
-                    let mut query = FallbackFontQuery::new(dict, &font_descriptor, widths.values());
-                    query.character_collection = character_collection.clone();
-
-                    FontQuery::Fallback(query)
+                    FontQuery::Fallback(FallbackFontQuery::new(
+                        dict,
+                        &font_descriptor,
+                        widths.values(),
+                        character_collection.clone(),
+                    ))
                 };
 
                 (loader.programs.resolve(&query)?, true)

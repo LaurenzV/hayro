@@ -60,6 +60,7 @@ impl FallbackFontQuery {
         dict: &Dict<'_>,
         descriptor: &Dict<'_>,
         widths: impl IntoIterator<Item = f32>,
+        character_collection: Option<CharacterCollection>,
     ) -> Self {
         let post_script_name = dict
             .get::<Name<'_>>(BASE_FONT)
@@ -78,7 +79,7 @@ impl FallbackFontQuery {
             font_stretch: descriptor
                 .get::<Name<'_>>(FONT_STRETCH)
                 .map(|n| FontStretch::from_name(n.as_str()))
-                .unwrap_or(FontStretch::Normal),
+                .unwrap_or_default(),
             font_weight: descriptor.get::<u32>(FONT_WEIGHT).unwrap_or(400),
             is_fixed_pitch: flags.contains(FontFlags::FIXED_PITCH) && has_uniform_widths(widths),
             is_serif: flags.contains(FontFlags::SERIF),
@@ -86,7 +87,7 @@ impl FallbackFontQuery {
             is_bold,
             is_small_cap: flags.contains(FontFlags::SMALL_CAP),
             post_script_name,
-            ..Default::default()
+            character_collection,
         }
     }
 }
@@ -97,7 +98,7 @@ impl Default for FallbackFontQuery {
             post_script_name: None,
             font_name: None,
             font_family: None,
-            font_stretch: FontStretch::Normal,
+            font_stretch: FontStretch::default(),
             font_weight: 400,
             is_fixed_pitch: false,
             is_serif: false,
@@ -110,9 +111,10 @@ impl Default for FallbackFontQuery {
 }
 
 /// The font stretch.
-#[derive(Debug, Copy, Clone, Hash)]
+#[derive(Debug, Copy, Clone, Hash, Default)]
 pub enum FontStretch {
     /// Normal.
+    #[default]
     Normal,
     /// Ultra condensed.
     UltraCondensed,

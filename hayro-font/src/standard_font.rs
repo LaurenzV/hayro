@@ -185,6 +185,7 @@ impl StandardKind {
             dict,
             &descriptor,
             widths.iter().flat_map(|w| w.iter::<f32>()),
+            None,
         );
 
         Self::new_with_standard(dict, query.pick_standard_font(), true, loader)
