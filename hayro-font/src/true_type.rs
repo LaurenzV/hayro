@@ -190,65 +190,45 @@ impl EmbeddedKind {
                 .unwrap_or(GlyphId::NOTDEF);
         }
 
-        let mut glyph = None;
+        let map = |subtable: &CmapSubtable<'_>, code: u32| {
+            subtable.map(code).filter(|glyph| *glyph != GlyphId::NOTDEF)
+        };
+        let find = |platform: CmapPlatform, encoding: u16, code: u32| {
+            subtables
+                .iter()
+                .filter(|s| s.platform() == platform && s.encoding_id() == encoding)
+                .find_map(|s| map(s, code))
+        };
 
-        if self.is_non_symbolic() {
-            let Some(lookup) = self.code_to_name(code) else {
+        let glyph = if self.is_non_symbolic() {
+            let Some(name) = self.code_to_name(code) else {
                 return GlyphId::NOTDEF;
             };
+            let unicode = match glyph_names::get(name) {
+                Some(unicode) => unicode.chars().next(),
+                None => unicode_from_name(name),
+            };
 
-            for subtable in subtables {
-                if subtable.platform() == CmapPlatform::Windows && subtable.encoding_id() == 1 {
-                    glyph = glyph.or_else(|| {
-                        glyph_names::get(lookup)
-                            .map(|n| n.to_string())
-                            .or_else(|| unicode_from_name(lookup).map(|n| n.to_string()))
-                            .and_then(|n| n.chars().next())
-                            .and_then(|c| subtable.map(u32::from(c)))
-                            .filter(|g| *g != GlyphId::NOTDEF)
-                    });
-                }
-            }
-
-            for subtable in subtables {
-                if subtable.platform() == CmapPlatform::Macintosh && subtable.encoding_id() == 0 {
-                    glyph = glyph.or_else(|| {
-                        mac_os_roman::get_inverse(lookup)
-                            .or_else(|| mac_roman::get_inverse(lookup))
-                            .and_then(|c| subtable.map(u32::from(c)))
-                            .filter(|g| *g != GlyphId::NOTDEF)
-                    });
-                }
-            }
-
-            if glyph.is_none() {
-                if let Some(gid) = self.base_font.glyph_by_name(lookup) {
-                    glyph = Some(gid);
-                } else if let Some(gid) = glyph_num_string(lookup) {
-                    glyph = Some(GlyphId::new(gid));
-                }
-            }
+            unicode
+                .and_then(|c| find(CmapPlatform::Windows, 1, u32::from(c)))
+                .or_else(|| {
+                    let mac_code =
+                        mac_os_roman::get_inverse(name).or_else(|| mac_roman::get_inverse(name))?;
+                    find(CmapPlatform::Macintosh, 0, u32::from(mac_code))
+                })
+                .or_else(|| self.base_font.glyph_by_name(name))
+                .or_else(|| glyph_num_string(name).map(GlyphId::new))
         } else {
-            for subtable in subtables {
-                if subtable.platform() == CmapPlatform::Windows
-                    && matches!(subtable.encoding_id(), 0 | 1)
-                {
-                    for offset in [0x0000_u32, 0xF000, 0xF100, 0xF200] {
-                        glyph = glyph
-                            .or_else(|| subtable.map(u32::from(code) + offset))
-                            .filter(|g| *g != GlyphId::NOTDEF);
-                    }
-                } else if matches!(
-                    subtable.platform(),
-                    CmapPlatform::Macintosh | CmapPlatform::Unicode
-                ) && subtable.encoding_id() == 0
-                {
-                    glyph = glyph
-                        .or_else(|| subtable.map(u32::from(code)))
-                        .filter(|g| *g != GlyphId::NOTDEF);
-                }
-            }
-        }
+            subtables
+                .iter()
+                .find_map(|s| match (s.platform(), s.encoding_id()) {
+                    (CmapPlatform::Windows, 0 | 1) => [0x0000_u32, 0xF000, 0xF100, 0xF200]
+                        .into_iter()
+                        .find_map(|offset| map(s, u32::from(code) + offset)),
+                    (CmapPlatform::Macintosh | CmapPlatform::Unicode, 0) => map(s, u32::from(code)),
+                    _ => None,
+                })
+        };
 
         glyph.unwrap_or(GlyphId::NOTDEF)
     }
@@ -263,9 +243,5 @@ impl EmbeddedKind {
 }
 
 fn glyph_num_string(s: &str) -> Option<u32> {
-    if !s.starts_with('g') || s.len() < 2 {
-        return None;
-    }
-
-    s[1..].parse::<u32>().ok()
+    s.strip_prefix('g')?.parse().ok()
 }
