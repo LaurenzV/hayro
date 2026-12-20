@@ -20,7 +20,7 @@ use crate::generated::{glyph_names, tex_glyph_names, zapf_dings};
 use crate::standard_font::{StandardFontFamily, style_from_name_and_descriptor};
 use crate::true_type::TrueTypeFont;
 use crate::type1::Type1Font;
-use crate::util::{CacheKey, hash128};
+use crate::util::{CacheKey, Memo, hash128};
 use bitflags::bitflags;
 use hayro_cmap::{BfString, CMap, CMapName, CharacterCollection};
 use hayro_syntax::object::Name;
@@ -30,10 +30,8 @@ use hayro_syntax::object::{Dict, Stream};
 use kurbo::{BezPath, Vec2};
 use outline::{OutlineFont, OutlineSource};
 use program::FontProgram;
-use rustc_hash::FxHashMap;
 use skrifa::ScalerFont;
 use std::borrow::Cow;
-use std::cell::RefCell;
 use std::fmt::Debug;
 use std::ops::Deref;
 use std::rc::Rc;
@@ -74,20 +72,13 @@ impl<'a> FontCache<'a> {
         font_resolver: &FontResolverFn,
         cmap_resolver: &CMapResolverFn,
     ) -> Option<Font<'a>> {
-        let key = dict.cache_key();
-
-        if let Some(font) = self.0.fonts.borrow().get(&key) {
-            return font.clone();
-        }
-
-        let loader = FontLoader {
-            programs: self.program_loader(font_resolver),
-            cmap_resolver,
-        };
-        let font = Font::new(dict, &loader);
-        self.0.fonts.borrow_mut().insert(key, font.clone());
-
-        font
+        self.0.fonts.get_or_insert_with(dict.cache_key(), || {
+            let loader = FontLoader {
+                programs: self.program_loader(font_resolver),
+                cmap_resolver,
+            };
+            Font::new(dict, &loader)
+        })
     }
 
     /// Return one of the 14 standard fonts.
@@ -354,7 +345,7 @@ impl CharCode {
 
 /// A cache for hinting font programs.
 #[derive(Clone, Default)]
-pub struct HintingCache(Rc<RefCell<HintedScalers>>);
+pub struct HintingCache(Rc<Memo<(u128, u32), Rc<ScalerFont>>>);
 
 impl HintingCache {
     /// Create a new, empty cache.
@@ -368,16 +359,8 @@ impl HintingCache {
         ppem: f32,
         f: impl FnOnce() -> Option<ScalerFont>,
     ) -> Option<Rc<ScalerFont>> {
-        let key = (program, ppem.to_bits());
-
-        if let Some(scaler) = self.0.borrow().get(&key) {
-            return scaler.clone();
-        }
-
-        let scaler = f().map(Rc::new);
-        self.0.borrow_mut().insert(key, scaler.clone());
-
-        scaler
+        self.0
+            .get_or_insert_with((program, ppem.to_bits()), || f().map(Rc::new))
     }
 }
 
@@ -540,14 +523,14 @@ struct FontLoader<'l> {
 
 struct ProgramLoader<'l> {
     font_resolver: &'l FontResolverFn,
-    cache: &'l ProgramMap,
+    cache: &'l Memo<u128, FontProgram>,
 }
 
 impl ProgramLoader<'_> {
     fn load(&self, stream: &Stream<'_>) -> Option<FontProgram> {
         let key = hash128(&("font program", stream.cache_key()));
 
-        self.get_or_insert_with(key, || {
+        self.cache.get_or_insert_with(key, || {
             FontProgram::new(Arc::new(stream.decoded_data().ok()?.into_owned()), 0)
         })
     }
@@ -555,25 +538,10 @@ impl ProgramLoader<'_> {
     fn resolve(&self, query: &FontQuery) -> Option<FontProgram> {
         let key = hash128(&("resolved font program", query));
 
-        self.get_or_insert_with(key, || {
+        self.cache.get_or_insert_with(key, || {
             let (data, index) = (self.font_resolver)(query)?;
             FontProgram::new(data, index)
         })
-    }
-
-    fn get_or_insert_with(
-        &self,
-        key: u128,
-        f: impl FnOnce() -> Option<FontProgram>,
-    ) -> Option<FontProgram> {
-        if let Some(program) = self.cache.borrow().get(&key) {
-            return program.clone();
-        }
-
-        let program = f();
-        self.cache.borrow_mut().insert(key, program.clone());
-
-        program
     }
 }
 
@@ -682,12 +650,9 @@ enum FontType<'a> {
 
 #[derive(Default)]
 struct FontCacheInner<'a> {
-    fonts: RefCell<FxHashMap<u128, Option<Font<'a>>>>,
-    programs: ProgramMap,
+    fonts: Memo<u128, Font<'a>>,
+    programs: Memo<u128, FontProgram>,
 }
-
-type ProgramMap = RefCell<FxHashMap<u128, Option<FontProgram>>>;
-type HintedScalers = FxHashMap<(u128, u32), Option<Rc<ScalerFont>>>;
 
 fn uni_component(component: &str) -> Option<String> {
     let digits = component.strip_prefix("uni")?.as_bytes();
