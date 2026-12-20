@@ -271,7 +271,7 @@ fn dont_cache_page_references() {
     let mut next_ref = Ref::new(1);
     let extracted = hayro_write::extract(
         &hayro_pdf,
-        Box::new(|| next_ref.bump()),
+        &mut || next_ref.bump(),
         hayro_write::ChunkSettings::default(),
         &[ExtractionQuery::Page(0), ExtractionQuery::Page(0)],
     )

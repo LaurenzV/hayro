@@ -27,7 +27,7 @@ fn main() {
     };
     let extraction_result = extract(
         &pdf,
-        Box::new(&mut new_ref),
+        &mut new_ref,
         ChunkSettings { pretty: false },
         &[query],
     )
