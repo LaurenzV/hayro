@@ -2,7 +2,7 @@ use crate::color::ColorComponents;
 use crate::function::interpolate;
 use crate::shading::raster::canvas;
 use crate::shading::{Patch, Triangle, TriangleVertex};
-use crate::util::PointExt;
+use crate::util::Float32Ext;
 use hayro_syntax::bit_reader::BitReader;
 use kurbo::Point;
 use smallvec::smallvec;
@@ -114,7 +114,7 @@ pub(crate) fn read_free_form_triangles(
         };
 
         let [p0, p1, p2] = &vertices;
-        if !p0.point.nearly_same(p1.point) && !p1.point.nearly_same(p2.point) {
+        if !nearly_same(p0.point, p1.point) && !nearly_same(p1.point, p2.point) {
             triangles.push(Triangle {
                 vertices: vertices.clone(),
             });
@@ -276,6 +276,10 @@ fn patch_from_stream(points: &[Point; 16], colors: [ColorComponents; 4], kind: P
 
 fn extend_bounds(bounds: &mut Option<kurbo::Rect>, rect: kurbo::Rect) {
     *bounds = Some(bounds.map_or(rect, |bounds| bounds.union(rect)));
+}
+
+fn nearly_same(a: Point, b: Point) -> bool {
+    (a.x as f32).is_nearly_equal(b.x as f32) && (a.y as f32).is_nearly_equal(b.y as f32)
 }
 
 #[cfg(test)]
