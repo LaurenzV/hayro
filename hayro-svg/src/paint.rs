@@ -4,32 +4,25 @@ use crate::{SvgRenderer, convert_transform};
 use hayro_interpret::encode::EncodedShadingType;
 use hayro_interpret::gradient::{SvgGradient, SvgGradientKind};
 use hayro_interpret::pattern::{Pattern, ShadingPattern, TilingPattern};
-use hayro_interpret::{CacheKey, FillRule, Paint, StrokeProps};
+use hayro_interpret::{CacheKey, DrawMode, FillRule, Paint, StrokeProps};
 use image::{DynamicImage, ImageBuffer};
 use kurbo::{Affine, Rect, Shape};
 
 impl<'a> SvgRenderer<'a> {
-    pub(crate) fn write_paint(
+    pub(crate) fn write_mode_paint(
         &mut self,
+        mode: &DrawMode,
         paint: &Paint<'a>,
         path_bbox: impl Fn() -> Rect,
         path_transform: Affine,
-        stroke_props: Option<&StrokeProps>,
     ) {
-        let (paint_str, alpha) = self.svg_paint(paint, &path_bbox, path_transform, stroke_props);
-
-        if stroke_props.is_some() {
-            self.xml.write_attribute("fill", "none");
-            self.xml.write_attribute("stroke", &paint_str);
-            if alpha != 1.0 {
-                self.xml.write_attribute("stroke-opacity", &alpha);
+        match mode {
+            DrawMode::Fill(_) => self.write_paint(paint, path_bbox, path_transform, None),
+            DrawMode::Stroke(stroke_props) => {
+                self.write_stroke_properties(stroke_props);
+                self.write_paint(paint, path_bbox, path_transform, Some(stroke_props));
             }
-        } else {
-            self.xml.write_attribute("fill", &paint_str);
-
-            if alpha != 1.0 {
-                self.xml.write_attribute("fill-opacity", &alpha);
-            }
+            DrawMode::Invisible => {}
         }
     }
 
@@ -170,6 +163,30 @@ impl<'a> SvgRenderer<'a> {
         }
 
         self.xml.end_element();
+    }
+
+    fn write_paint(
+        &mut self,
+        paint: &Paint<'a>,
+        path_bbox: impl Fn() -> Rect,
+        path_transform: Affine,
+        stroke_props: Option<&StrokeProps>,
+    ) {
+        let (paint_str, alpha) = self.svg_paint(paint, &path_bbox, path_transform, stroke_props);
+
+        if stroke_props.is_some() {
+            self.xml.write_attribute("fill", "none");
+            self.xml.write_attribute("stroke", &paint_str);
+            if alpha != 1.0 {
+                self.xml.write_attribute("stroke-opacity", &alpha);
+            }
+        } else {
+            self.xml.write_attribute("fill", &paint_str);
+
+            if alpha != 1.0 {
+                self.xml.write_attribute("fill-opacity", &alpha);
+            }
+        }
     }
 
     fn svg_paint(
