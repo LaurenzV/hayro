@@ -1,9 +1,8 @@
 //! PDF shadings.
 
-#![allow(clippy::needless_range_loop)]
-
 use crate::CacheKey;
 use crate::cache::Cache;
+use crate::canvas;
 use crate::color::{ColorComponents, ColorSpace};
 use crate::function::{Function, interpolate};
 use crate::util::{Float32Ext, PointExt, RectExt};
@@ -53,8 +52,7 @@ impl Shading {
 
         let color_space = ColorSpace::new(dict.get(COLORSPACE)?, cache)?;
 
-        let mut mesh_bounds = None;
-        let shading_type = match shading_num {
+        let (shading_type, mesh_bounds) = match shading_num {
             1 => {
                 let domain = dict.get::<[f32; 4]>(DOMAIN).unwrap_or([0.0, 1.0, 0.0, 1.0]);
                 let matrix = dict
@@ -63,11 +61,13 @@ impl Shading {
                     .unwrap_or_default();
                 let function = read_function(dict, &color_space)?;
 
-                ShadingType::FunctionBased {
+                let shading_type = ShadingType::FunctionBased {
                     domain,
                     matrix,
                     function,
-                }
+                };
+
+                (shading_type, None)
             }
             2 | 3 => {
                 let domain = dict.get::<[f32; 2]>(DOMAIN).unwrap_or([0.0, 1.0]);
@@ -88,7 +88,7 @@ impl Shading {
 
                 let axial = shading_num == 2;
 
-                if invalid {
+                let shading_type = if invalid {
                     ShadingType::Dummy
                 } else {
                     ShadingType::RadialAxial {
@@ -98,111 +98,59 @@ impl Shading {
                         coords,
                         axial,
                     }
+                };
+
+                (shading_type, None)
+            }
+            4..=7 => {
+                let data = stream?.decoded_data().ok()?;
+                let bp_coord = dict.get::<u8>(BITS_PER_COORDINATE)?;
+                let bp_comp = dict.get::<u8>(BITS_PER_COMPONENT)?;
+                let bpf = if shading_num == 5 {
+                    0
+                } else {
+                    dict.get::<u8>(BITS_PER_FLAG)?
+                };
+                let function = read_function(dict, &color_space);
+                let decode = dict
+                    .get::<Array<'_>>(DECODE)?
+                    .iter::<f32>()
+                    .collect::<Vec<_>>();
+                let mesh =
+                    MeshReader::new(&data, bp_coord, bp_comp, bpf, &decode, function.is_some())?;
+
+                match shading_num {
+                    4 => {
+                        let (triangles, bounds) = read_free_form_triangles(mesh)?;
+                        (
+                            ShadingType::TriangleMesh {
+                                triangles,
+                                function,
+                            },
+                            bounds,
+                        )
+                    }
+                    5 => {
+                        let vertices_per_row = dict.get::<u32>(VERTICES_PER_ROW)?;
+                        let (triangles, bounds) = read_lattice_triangles(mesh, vertices_per_row)?;
+                        (
+                            ShadingType::TriangleMesh {
+                                triangles,
+                                function,
+                            },
+                            bounds,
+                        )
+                    }
+                    _ => {
+                        let kind = if shading_num == 6 {
+                            PatchKind::Coons
+                        } else {
+                            PatchKind::TensorProduct
+                        };
+                        let (patches, bounds) = read_patch_mesh(mesh, kind)?;
+                        (ShadingType::PatchMesh { patches, function }, bounds)
+                    }
                 }
-            }
-            4 => {
-                let stream = stream?;
-                let stream_data = stream.decoded_data().ok()?;
-                let bp_coord = dict.get::<u8>(BITS_PER_COORDINATE)?;
-                let bp_comp = dict.get::<u8>(BITS_PER_COMPONENT)?;
-                let bpf = dict.get::<u8>(BITS_PER_FLAG)?;
-                let function = read_function(dict, &color_space);
-                let decode = dict
-                    .get::<Array<'_>>(DECODE)?
-                    .iter::<f32>()
-                    .collect::<Vec<_>>();
-
-                let (triangles, bounds) = read_free_form_triangles(
-                    stream_data.as_ref(),
-                    bpf,
-                    bp_coord,
-                    bp_comp,
-                    function.is_some(),
-                    &decode,
-                )?;
-                mesh_bounds = bounds;
-
-                ShadingType::TriangleMesh {
-                    triangles,
-                    function,
-                }
-            }
-            5 => {
-                let stream = stream?;
-                let stream_data = stream.decoded_data().ok()?;
-                let bp_coord = dict.get::<u8>(BITS_PER_COORDINATE)?;
-                let bp_comp = dict.get::<u8>(BITS_PER_COMPONENT)?;
-                let function = read_function(dict, &color_space);
-                let decode = dict
-                    .get::<Array<'_>>(DECODE)?
-                    .iter::<f32>()
-                    .collect::<Vec<_>>();
-                let vertices_per_row = dict.get::<u32>(VERTICES_PER_ROW)?;
-
-                let (triangles, bounds) = read_lattice_triangles(
-                    stream_data.as_ref(),
-                    bp_coord,
-                    bp_comp,
-                    function.is_some(),
-                    vertices_per_row,
-                    &decode,
-                )?;
-                mesh_bounds = bounds;
-
-                ShadingType::TriangleMesh {
-                    triangles,
-                    function,
-                }
-            }
-            6 => {
-                let stream = stream?;
-                let stream_data = stream.decoded_data().ok()?;
-                let bp_coord = dict.get::<u8>(BITS_PER_COORDINATE)?;
-                let bp_comp = dict.get::<u8>(BITS_PER_COMPONENT)?;
-                let bpf = dict.get::<u8>(BITS_PER_FLAG)?;
-                let function = read_function(dict, &color_space);
-                let decode = dict
-                    .get::<Array<'_>>(DECODE)?
-                    .iter::<f32>()
-                    .collect::<Vec<_>>();
-
-                let (patches, bounds) = read_patch_mesh(
-                    stream_data.as_ref(),
-                    bpf,
-                    bp_coord,
-                    bp_comp,
-                    function.is_some(),
-                    &decode,
-                    PatchKind::Coons,
-                )?;
-                mesh_bounds = bounds;
-
-                ShadingType::PatchMesh { patches, function }
-            }
-            7 => {
-                let stream = stream?;
-                let stream_data = stream.decoded_data().ok()?;
-                let bp_coord = dict.get::<u8>(BITS_PER_COORDINATE)?;
-                let bp_comp = dict.get::<u8>(BITS_PER_COMPONENT)?;
-                let bpf = dict.get::<u8>(BITS_PER_FLAG)?;
-                let function = read_function(dict, &color_space);
-                let decode = dict
-                    .get::<Array<'_>>(DECODE)?
-                    .iter::<f32>()
-                    .collect::<Vec<_>>();
-
-                let (patches, bounds) = read_patch_mesh(
-                    stream_data.as_ref(),
-                    bpf,
-                    bp_coord,
-                    bp_comp,
-                    function.is_some(),
-                    &decode,
-                    PatchKind::TensorProduct,
-                )?;
-                mesh_bounds = bounds;
-
-                ShadingType::PatchMesh { patches, function }
             }
             _ => return None,
         };
@@ -336,7 +284,6 @@ pub struct Triangle {
 /// A triangle vertex.
 #[derive(Clone, Debug)]
 pub struct TriangleVertex {
-    flag: u32,
     /// The position of the vertex.
     pub point: Point,
     /// The color components of the vertex.
@@ -375,224 +322,168 @@ fn read_function(dict: &Dict<'_>, color_space: &ColorSpace) -> Option<ShadingFun
     }
 }
 
-fn read_free_form_triangles(
-    data: &[u8],
-    bpf: u8,
-    bp_cord: u8,
-    bp_comp: u8,
-    has_function: bool,
-    decode: &[f32],
-) -> Option<(Vec<Triangle>, Option<kurbo::Rect>)> {
-    let mut triangles = vec![];
-    let mut bounds = None;
-
-    let ([x_min, x_max, y_min, y_max], decode) = split_decode(decode)?;
-    let mut reader = BitReader::new(data);
-    let helpers = InterpolationHelpers::new(bp_cord, bp_comp, x_min, x_max, y_min, y_max);
-
-    let mut read_single = |reader: &mut BitReader<'_>| -> Option<TriangleVertex> {
-        let vertex = helpers.read_triangle_vertex(reader, bpf, has_function, decode)?;
-        extend_bounds(
-            &mut bounds,
-            kurbo::Rect::from_points(vertex.point, vertex.point),
-        );
-        Some(vertex)
-    };
-
-    let mut a = None;
-    let mut b = None;
-    let mut c = None;
-
-    loop {
-        let Some(first) = read_single(&mut reader) else {
-            break;
-        };
-
-        if first.flag == 0 {
-            let second = read_single(&mut reader)?;
-            let third = read_single(&mut reader)?;
-
-            a = Some(first.clone());
-            b = Some(second.clone());
-            c = Some(third.clone());
-        } else if first.flag == 1 {
-            a = Some(b.clone()?);
-            b = Some(c.clone()?);
-            c = Some(first);
-        } else if first.flag == 2 {
-            b = Some(c.clone()?);
-            c = Some(first);
-        }
-
-        let (p0, p1, p2) = (a.clone()?, b.clone()?, c.clone()?);
-
-        if p0.point.nearly_same(p1.point) || p1.point.nearly_same(p2.point) {
-            continue;
-        }
-
-        triangles.push(Triangle {
-            vertices: [p0, p1, p2],
-        });
-    }
-
-    Some((triangles, bounds))
-}
-
-struct InterpolationHelpers {
+struct MeshReader<'a> {
+    reader: BitReader<'a>,
     bp_coord: u8,
     bp_comp: u8,
+    bpf: u8,
     coord_max: f32,
     comp_max: f32,
-    x_min: f32,
-    x_max: f32,
-    y_min: f32,
-    y_max: f32,
+    x_range: [f32; 2],
+    y_range: [f32; 2],
+    color_decode: &'a [f32],
+    has_function: bool,
 }
 
-impl InterpolationHelpers {
-    fn new(bp_coord: u8, bp_comp: u8, x_min: f32, x_max: f32, y_min: f32, y_max: f32) -> Self {
-        let coord_max = 2.0_f32.powi(bp_coord as i32) - 1.0;
-        let comp_max = 2.0_f32.powi(bp_comp as i32) - 1.0;
-        Self {
+impl<'a> MeshReader<'a> {
+    fn new(
+        data: &'a [u8],
+        bp_coord: u8,
+        bp_comp: u8,
+        bpf: u8,
+        decode: &'a [f32],
+        has_function: bool,
+    ) -> Option<Self> {
+        let ([x_min, x_max, y_min, y_max], color_decode) = decode.split_first_chunk::<4>()?;
+
+        Some(Self {
+            reader: BitReader::new(data),
             bp_coord,
             bp_comp,
-            coord_max,
-            comp_max,
-            x_min,
-            x_max,
-            y_min,
-            y_max,
-        }
+            bpf,
+            coord_max: 2.0_f32.powi(bp_coord as i32) - 1.0,
+            comp_max: 2.0_f32.powi(bp_comp as i32) - 1.0,
+            x_range: [*x_min, *x_max],
+            y_range: [*y_min, *y_max],
+            color_decode,
+            has_function,
+        })
     }
 
-    fn interpolate_coord(&self, n: u32, d_min: f32, d_max: f32) -> f32 {
-        interpolate(n as f32, 0.0, self.coord_max, d_min, d_max)
+    fn flag(&mut self) -> Option<u32> {
+        self.reader.read(self.bpf)
     }
 
-    fn interpolate_comp(&self, n: u32, d_min: f32, d_max: f32) -> f32 {
-        interpolate(n as f32, 0.0, self.comp_max, d_min, d_max)
-    }
-
-    fn read_point(&self, reader: &mut BitReader<'_>) -> Option<Point> {
-        let x = self.interpolate_coord(reader.read(self.bp_coord)?, self.x_min, self.x_max);
-        let y = self.interpolate_coord(reader.read(self.bp_coord)?, self.y_min, self.y_max);
+    fn point(&mut self) -> Option<Point> {
+        let x = self.coord(self.x_range)?;
+        let y = self.coord(self.y_range)?;
         Some(Point::new(x as f64, y as f64))
     }
 
-    fn read_colors(
-        &self,
-        reader: &mut BitReader<'_>,
-        has_function: bool,
-        decode: &[f32],
-    ) -> Option<ColorComponents> {
+    fn colors(&mut self) -> Option<ColorComponents> {
         let mut colors = smallvec![];
-        if has_function {
-            colors.push(self.interpolate_comp(
-                reader.read(self.bp_comp)?,
-                *decode.first()?,
-                *decode.get(1)?,
-            ));
+        if self.has_function {
+            let range = [*self.color_decode.first()?, *self.color_decode.get(1)?];
+            colors.push(self.component(range)?);
         } else {
-            let num_components = decode.len() / 2;
-            for (_, decode) in (0..num_components).zip(decode.as_chunks::<2>().0) {
-                colors.push(self.interpolate_comp(
-                    reader.read(self.bp_comp)?,
-                    decode[0],
-                    decode[1],
-                ));
+            for range in self.color_decode.as_chunks::<2>().0 {
+                colors.push(self.component(*range)?);
             }
         }
         Some(colors)
     }
 
-    fn read_triangle_vertex(
-        &self,
-        reader: &mut BitReader<'_>,
-        bpf: u8,
-        has_function: bool,
-        decode: &[f32],
-    ) -> Option<TriangleVertex> {
-        let flag = reader.read(bpf)?;
-        let point = self.read_point(reader)?;
-        let colors = self.read_colors(reader, has_function, decode)?;
-        reader.align();
+    fn triangle_vertex(&mut self) -> Option<TriangleVertex> {
+        let point = self.point()?;
+        let colors = self.colors()?;
+        self.reader.align();
 
-        Some(TriangleVertex {
-            flag,
-            point,
-            colors,
-        })
+        Some(TriangleVertex { point, colors })
+    }
+
+    fn coord(&mut self, [min, max]: [f32; 2]) -> Option<f32> {
+        let n = self.reader.read(self.bp_coord)?;
+        Some(interpolate(n as f32, 0.0, self.coord_max, min, max))
+    }
+
+    fn component(&mut self, [min, max]: [f32; 2]) -> Option<f32> {
+        let n = self.reader.read(self.bp_comp)?;
+        Some(interpolate(n as f32, 0.0, self.comp_max, min, max))
     }
 }
 
-fn split_decode(decode: &[f32]) -> Option<([f32; 4], &[f32])> {
-    decode.split_first_chunk::<4>().map(|(a, b)| (*a, b))
+fn read_free_form_triangles(
+    mut mesh: MeshReader<'_>,
+) -> Option<(Vec<Triangle>, Option<kurbo::Rect>)> {
+    let mut triangles = vec![];
+    let mut bounds = None;
+    let mut prev: Option<[TriangleVertex; 3]> = None;
+
+    let mut read_vertex = |mesh: &mut MeshReader<'_>| {
+        let flag = mesh.flag()?;
+        let vertex = mesh.triangle_vertex()?;
+        extend_bounds(
+            &mut bounds,
+            kurbo::Rect::from_points(vertex.point, vertex.point),
+        );
+        Some((flag, vertex))
+    };
+
+    while let Some((flag, vertex)) = read_vertex(&mut mesh) {
+        let vertices = match (flag, prev.take()) {
+            (0, _) => [vertex, read_vertex(&mut mesh)?.1, read_vertex(&mut mesh)?.1],
+            (1, Some([_, b, c])) => [b, c, vertex],
+            (2, Some([a, _, c])) => [a, c, vertex],
+            (3.., Some(prev)) => prev,
+            _ => return None,
+        };
+
+        let [p0, p1, p2] = &vertices;
+        if !p0.point.nearly_same(p1.point) && !p1.point.nearly_same(p2.point) {
+            triangles.push(Triangle {
+                vertices: vertices.clone(),
+            });
+        }
+
+        prev = Some(vertices);
+    }
+
+    Some((triangles, bounds))
 }
 
 fn read_lattice_triangles(
-    data: &[u8],
-    bp_cord: u8,
-    bp_comp: u8,
-    has_function: bool,
+    mut mesh: MeshReader<'_>,
     vertices_per_row: u32,
-    decode: &[f32],
 ) -> Option<(Vec<Triangle>, Option<kurbo::Rect>)> {
     if vertices_per_row < 2 {
         return None;
     }
 
-    let mut lattices = vec![];
+    let mut rows = vec![];
     let mut bounds = None;
 
-    let ([x_min, x_max, y_min, y_max], decode) = split_decode(decode)?;
-    let mut reader = BitReader::new(data);
-    let helpers = InterpolationHelpers::new(bp_cord, bp_comp, x_min, x_max, y_min, y_max);
-
-    let mut read_single = |reader: &mut BitReader<'_>| -> Option<TriangleVertex> {
-        let point = helpers.read_point(reader)?;
-        let colors = helpers.read_colors(reader, has_function, decode)?;
-        reader.align();
-        extend_bounds(&mut bounds, kurbo::Rect::from_points(point, point));
-
-        Some(TriangleVertex {
-            flag: 0,
-            point,
-            colors,
-        })
-    };
-
     'outer: loop {
-        let mut single_row = vec![];
+        let mut row = vec![];
 
         for _ in 0..vertices_per_row {
-            let Some(next) = read_single(&mut reader) else {
+            let Some(vertex) = mesh.triangle_vertex() else {
                 break 'outer;
             };
 
-            single_row.push(next);
+            extend_bounds(
+                &mut bounds,
+                kurbo::Rect::from_points(vertex.point, vertex.point),
+            );
+            row.push(vertex);
         }
 
-        lattices.push(single_row);
+        rows.push(row);
     }
 
     let mut triangles = vec![];
 
-    for i in 0..lattices.len().saturating_sub(1) {
-        for j in 0..(vertices_per_row as usize).saturating_sub(1) {
+    for pair in rows.windows(2) {
+        let [top, bottom] = pair else {
+            continue;
+        };
+
+        for (t, b) in top.windows(2).zip(bottom.windows(2)) {
             triangles.push(Triangle {
-                vertices: [
-                    lattices[i][j].clone(),
-                    lattices[i + 1][j].clone(),
-                    lattices[i][j + 1].clone(),
-                ],
+                vertices: [t[0].clone(), b[0].clone(), t[1].clone()],
             });
 
             triangles.push(Triangle {
-                vertices: [
-                    lattices[i + 1][j + 1].clone(),
-                    lattices[i + 1][j].clone(),
-                    lattices[i][j + 1].clone(),
-                ],
+                vertices: [b[1].clone(), b[0].clone(), t[1].clone()],
             });
         }
     }
@@ -606,89 +497,58 @@ enum PatchKind {
     TensorProduct,
 }
 
-#[allow(clippy::too_many_arguments)]
+const EDGE_POINTS: [[usize; 4]; 3] = [[3, 4, 5, 6], [6, 7, 8, 9], [9, 10, 11, 0]];
+const EDGE_COLORS: [[usize; 2]; 3] = [[1, 2], [2, 3], [3, 0]];
+
 fn read_patch_mesh(
-    data: &[u8],
-    bpf: u8,
-    bp_coord: u8,
-    bp_comp: u8,
-    has_function: bool,
-    decode: &[f32],
+    mut mesh: MeshReader<'_>,
     kind: PatchKind,
 ) -> Option<(Vec<Patch>, Option<kurbo::Rect>)> {
-    let control_points_count = match kind {
+    let num_points = match kind {
         PatchKind::Coons => 12,
         PatchKind::TensorProduct => 16,
     };
     let mut bounds = None;
-    let ([x_min, x_max, y_min, y_max], decode) = split_decode(decode)?;
-    let mut reader = BitReader::new(data);
-    let helpers = InterpolationHelpers::new(bp_coord, bp_comp, x_min, x_max, y_min, y_max);
-
-    let read_colors = |reader: &mut BitReader<'_>| -> Option<ColorComponents> {
-        helpers.read_colors(reader, has_function, decode)
-    };
-
-    let mut prev_patch_points: Option<[Point; 16]> = None;
-    let mut prev_patch_colors: Option<[ColorComponents; 4]> = None;
+    let mut prev: Option<([Point; 16], [ColorComponents; 4])> = None;
     let mut patches = vec![];
 
-    while let Some(flag) = reader.read(bpf) {
-        let mut control_points = [Point::ZERO; 16];
-        let mut colors = [smallvec![], smallvec![], smallvec![], smallvec![]];
+    while let Some(flag) = mesh.flag() {
+        let mut points = [Point::ZERO; 16];
+        let mut colors: [ColorComponents; 4] = Default::default();
 
-        match flag {
-            0 => {
-                for i in 0..control_points_count {
-                    control_points[i] = helpers.read_point(&mut reader)?;
-                }
-
-                for i in 0..4 {
-                    colors[i] = read_colors(&mut reader)?;
-                }
-
-                prev_patch_points = Some(control_points);
-                prev_patch_colors = Some(colors.clone());
-            }
+        let (first_point, first_color) = match flag {
+            0 => (0, 0),
             1..=3 => {
-                let prev_points = prev_patch_points?;
-                let prev_colors = prev_patch_colors.as_ref()?;
+                let (prev_points, prev_colors) = prev.as_ref()?;
+                let edge = flag as usize - 1;
 
-                copy_patch_control_points(flag, &prev_points, &mut control_points);
-
-                match flag {
-                    1 => {
-                        colors[0] = prev_colors[1].clone();
-                        colors[1] = prev_colors[2].clone();
-                    }
-                    2 => {
-                        colors[0] = prev_colors[2].clone();
-                        colors[1] = prev_colors[3].clone();
-                    }
-                    3 => {
-                        colors[0] = prev_colors[3].clone();
-                        colors[1] = prev_colors[0].clone();
-                    }
-                    _ => unreachable!(),
+                for (point, i) in points.iter_mut().zip(EDGE_POINTS[edge]) {
+                    *point = prev_points[i];
                 }
 
-                for i in 4..control_points_count {
-                    control_points[i] = helpers.read_point(&mut reader)?;
+                for (color, i) in colors.iter_mut().zip(EDGE_COLORS[edge]) {
+                    *color = prev_colors[i].clone();
                 }
 
-                colors[2] = read_colors(&mut reader)?;
-                colors[3] = read_colors(&mut reader)?;
-
-                prev_patch_points = Some(control_points);
-                prev_patch_colors = Some(colors.clone());
+                (4, 2)
             }
             _ => break,
+        };
+
+        for point in &mut points[first_point..num_points] {
+            *point = mesh.point()?;
         }
 
-        let patch = patch_from_stream(&control_points, colors, kind);
+        for color in &mut colors[first_color..] {
+            *color = mesh.colors()?;
+        }
+
+        prev = Some((points, colors.clone()));
+
+        let patch = patch_from_stream(&points, colors, kind);
         extend_bounds(
             &mut bounds,
-            points_bbox(patch.control_points.as_flattened()),
+            canvas::bounds(patch.control_points.as_flattened()),
         );
         patches.push(patch);
     }
@@ -698,7 +558,6 @@ fn read_patch_mesh(
 
 const STREAM_ORDER: [[usize; 4]; 4] =
     [[0, 1, 2, 3], [11, 12, 13, 4], [10, 15, 14, 5], [9, 8, 7, 6]];
-
 fn patch_from_stream(points: &[Point; 16], colors: [ColorComponents; 4], kind: PatchKind) -> Patch {
     let mut p = STREAM_ORDER.map(|column| column.map(|i| points[i]));
 
@@ -730,55 +589,23 @@ fn patch_from_stream(points: &[Point; 16], colors: [ColorComponents; 4], kind: P
     }
 }
 
-fn copy_patch_control_points(
-    flag: u32,
-    prev_control_points: &[Point; 16],
-    control_points: &mut [Point; 16],
-) {
-    match flag {
-        1 => {
-            control_points[0] = prev_control_points[3];
-            control_points[1] = prev_control_points[4];
-            control_points[2] = prev_control_points[5];
-            control_points[3] = prev_control_points[6];
-        }
-        2 => {
-            control_points[0] = prev_control_points[6];
-            control_points[1] = prev_control_points[7];
-            control_points[2] = prev_control_points[8];
-            control_points[3] = prev_control_points[9];
-        }
-        3 => {
-            control_points[0] = prev_control_points[9];
-            control_points[1] = prev_control_points[10];
-            control_points[2] = prev_control_points[11];
-            control_points[3] = prev_control_points[0];
-        }
-        _ => {}
-    }
-}
-
 fn extend_bounds(bounds: &mut Option<kurbo::Rect>, rect: kurbo::Rect) {
     *bounds = Some(bounds.map_or(rect, |bounds| bounds.union(rect)));
 }
 
-fn points_bbox(points: &[Point]) -> kurbo::Rect {
-    points
-        .iter()
-        .fold(kurbo::Rect::from_points(points[0], points[0]), |bbox, p| {
-            bbox.union_pt(*p)
-        })
-}
-
 #[cfg(test)]
 mod tests {
-    use super::read_lattice_triangles;
+    use super::{MeshReader, read_lattice_triangles};
 
     const DECODE: [f32; 6] = [0.0, 100.0, 0.0, 100.0, 0.0, 1.0];
 
+    fn mesh(data: &[u8]) -> MeshReader<'_> {
+        MeshReader::new(data, 8, 8, 0, &DECODE, false).unwrap()
+    }
+
     #[test]
     fn lattice_rejects_rows_of_fewer_than_two_vertices() {
-        assert!(read_lattice_triangles(&[], 8, 8, false, 0, &DECODE).is_none());
-        assert!(read_lattice_triangles(&[0; 3], 8, 8, false, 1, &DECODE).is_none());
+        assert!(read_lattice_triangles(mesh(&[]), 0).is_none());
+        assert!(read_lattice_triangles(mesh(&[0; 3]), 1).is_none());
     }
 }
