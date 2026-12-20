@@ -1,7 +1,8 @@
 use crate::GlyphId;
+use crate::glyph_name::glyph_name_to_unicode;
 use crate::simple::{SimpleEncoding, Widths, non_nul_to_unicode};
 use crate::util::{CacheKey, hash128};
-use crate::{CMapResolverFn, UNITS_PER_EM, glyph_name_to_unicode, read_to_unicode};
+use crate::{CMapResolverFn, UNITS_PER_EM, read_to_unicode};
 use hayro_cmap::{BfString, CMap};
 use hayro_syntax::object::Dict;
 use hayro_syntax::object::Stream;

@@ -1,13 +1,11 @@
 use crate::GlyphId;
 use crate::ProgramLoader;
 use crate::generated::{glyph_names, metrics, standard, symbol, zapf_dings};
+use crate::glyph_name::{glyph_name_to_unicode, normalized_glyph_name};
 use crate::outline::OutlineSource;
 use crate::program::FontProgram;
 use crate::simple::{SimpleEncoding, Widths};
-use crate::{
-    FallbackFontQuery, FontQuery, glyph_name_to_unicode, normalized_glyph_name, stretch_factor,
-    strip_subset_prefix,
-};
+use crate::{FallbackFontQuery, FontQuery, stretch_factor, strip_subset_prefix};
 use hayro_cmap::BfString;
 use hayro_syntax::object::dict::keys::{BASE_FONT, FONT_DESC, FONT_WEIGHT, ITALIC_ANGLE, WIDTHS};
 use hayro_syntax::object::{Array, Dict, Name};

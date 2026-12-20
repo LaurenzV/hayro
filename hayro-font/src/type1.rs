@@ -1,10 +1,11 @@
 use crate::GlyphId;
+use crate::glyph_name::{glyph_name_to_unicode, normalized_glyph_name};
 use crate::outline::OutlineSource;
 use crate::program::FontProgram;
+use crate::read_to_unicode;
 use crate::simple::{SimpleEncoding, Widths, non_nul_to_unicode};
 use crate::standard_font::{StandardFont, StandardKind, select_standard_font};
 use crate::{FontLoader, ProgramLoader};
-use crate::{glyph_name_to_unicode, normalized_glyph_name, read_to_unicode};
 use hayro_cmap::{BfString, CMap};
 use hayro_syntax::object::Dict;
 use hayro_syntax::object::Stream;
