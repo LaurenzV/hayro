@@ -18,12 +18,11 @@ This crate has two default features:
 #![deny(missing_docs)]
 
 use crate::clip::CachedClipPath;
-use crate::glyph::{CachedOutlineGlyph, CachedType3Glyph};
+use crate::glyph::CachedType3Glyph;
 use crate::mask::MaskKind;
-use crate::paint::{
-    CachedNativeGradient, CachedShading, CachedShadingPattern, CachedTilingPattern,
-};
+use crate::paint::{CachedShading, CachedShadingPattern, CachedTilingPattern};
 use hayro_interpret::font::GlyphRun;
+use hayro_interpret::gradient::SvgGradient;
 use hayro_interpret::hayro_syntax::page::Page;
 use hayro_interpret::util::{Float32Ext, TransformExt};
 use hayro_interpret::{
@@ -110,12 +109,12 @@ impl Default for SvgRenderSettings {
 struct SvgRenderer<'a> {
     pub(crate) render_settings: SvgRenderSettings,
     pub(crate) xml: XmlWriter,
-    pub(crate) outline_glyphs: Deduplicator<CachedOutlineGlyph>,
+    pub(crate) outline_glyphs: Deduplicator<BezPath>,
     pub(crate) type3_glyphs: Deduplicator<CachedType3Glyph<'a>>,
     pub(crate) clip_paths: Deduplicator<CachedClipPath>,
     pub(crate) masks: Deduplicator<MaskKind<'a>>,
     pub(crate) shadings: Deduplicator<CachedShading>,
-    pub(crate) gradients: Deduplicator<CachedNativeGradient>,
+    pub(crate) gradients: Deduplicator<SvgGradient>,
     pub(crate) shading_patterns: Deduplicator<CachedShadingPattern>,
     pub(crate) tiling_patterns: Deduplicator<CachedTilingPattern<'a>>,
     active_clips: Vec<Id>,
