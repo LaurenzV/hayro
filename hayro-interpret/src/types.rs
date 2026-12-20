@@ -252,6 +252,21 @@ pub struct DrawProps<'a> {
     pub blend_mode: BlendMode,
 }
 
+/// The properties of a transparency group.
+#[derive(Clone)]
+pub struct TransparencyGroup<'a> {
+    /// The opacity of the group.
+    pub opacity: f32,
+    /// The soft mask of the group.
+    pub soft_mask: Option<SoftMask<'a>>,
+    /// The blend mode used to composite the group.
+    pub blend_mode: BlendMode,
+    /// Whether the group is isolated.
+    pub isolated: bool,
+    /// Whether the group is a knockout group.
+    pub knockout: bool,
+}
+
 /// Properties for an image drawing operation.
 #[derive(Clone)]
 pub struct ImageDrawProps<'a> {

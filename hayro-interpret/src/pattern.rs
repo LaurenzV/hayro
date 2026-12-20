@@ -8,8 +8,7 @@ use crate::font::GlyphRun;
 use crate::interpret::state::{ActiveTransferFunction, PaintState, State};
 use crate::shading::Shading;
 use crate::util::{Float32Ext, RectExt, hash128};
-use crate::x_object::soft_mask::SoftMask;
-use crate::{BlendMode, CacheKey, ClipPath, DrawMode, DrawProps, Image, ImageDrawProps};
+use crate::{CacheKey, ClipPath, DrawMode, DrawProps, Image, ImageDrawProps, TransparencyGroup};
 use crate::{FillRule, Paint, interpret};
 use hayro_syntax::content::TypedIter;
 use hayro_syntax::object::Dict;
@@ -266,15 +265,7 @@ impl<'a, T: Device<'a>> Device<'a> for StencilPatternDevice<'a, '_, T> {
         self.inner.push_clip_path(clip_path);
     }
 
-    fn push_transparency_group(
-        &mut self,
-        _: f32,
-        _: Option<SoftMask<'_>>,
-        _: BlendMode,
-        _: bool,
-        _: bool,
-    ) {
-    }
+    fn push_transparency_group(&mut self, _: TransparencyGroup<'_>) {}
 
     fn draw_glyph_run(
         &mut self,

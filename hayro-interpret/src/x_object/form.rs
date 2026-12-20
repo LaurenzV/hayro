@@ -2,7 +2,7 @@ use super::with_optional_content;
 use crate::context::Context;
 use crate::device::Device;
 use crate::interpret::state::PaintTarget;
-use crate::{ClipPath, FillRule, interpret};
+use crate::{ClipPath, FillRule, TransparencyGroup, interpret};
 use hayro_syntax::content::TypedIter;
 use hayro_syntax::object::Dict;
 use hayro_syntax::object::Stream;
@@ -85,13 +85,13 @@ impl<'a> FormXObject<'a> {
         context.push_root_transform();
 
         if self.is_transparency_group {
-            device.push_transparency_group(
-                context.paint(PaintTarget::Fill).alpha,
-                std::mem::take(&mut context.compositing_mut().soft_mask),
-                std::mem::take(&mut context.compositing_mut().blend_mode),
-                self.isolated,
-                self.knockout,
-            );
+            device.push_transparency_group(TransparencyGroup {
+                opacity: context.paint(PaintTarget::Fill).alpha,
+                soft_mask: std::mem::take(&mut context.compositing_mut().soft_mask),
+                blend_mode: std::mem::take(&mut context.compositing_mut().blend_mode),
+                isolated: self.isolated,
+                knockout: self.knockout,
+            });
 
             context.paint_mut(PaintTarget::Fill).alpha = 1.0;
             context.paint_mut(PaintTarget::Stroke).alpha = 1.0;
