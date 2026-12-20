@@ -49,6 +49,26 @@ impl<'a> XObject<'a> {
     }
 }
 
+fn with_optional_content<'a>(
+    dict: &Dict<'_>,
+    context: &mut Context<'a>,
+    draw: impl FnOnce(&mut Context<'a>),
+) {
+    if !context.ocg_state.is_visible() {
+        return;
+    }
+
+    let has_oc = xobject_oc(dict, context);
+
+    if context.ocg_state.is_visible() {
+        draw(context);
+    }
+
+    if has_oc {
+        context.ocg_state.end_marked_content();
+    }
+}
+
 fn xobject_oc(dict: &Dict<'_>, context: &mut Context<'_>) -> bool {
     let Some(oc_dict) = dict.get::<Dict<'_>>(OC) else {
         return false;

@@ -1,5 +1,5 @@
 use super::decode::{DecodedImage, DecodedMask, decode_image, decode_mask};
-use super::xobject_oc;
+use super::with_optional_content;
 use crate::WarningSinkFn;
 use crate::cache::Cache;
 use crate::color::ColorSpace;
@@ -86,18 +86,43 @@ impl<'a> ImageXObject<'a> {
     }
 
     pub(crate) fn draw<'b>(&self, context: &mut Context<'b>, device: &mut impl Device<'b>) {
-        if !context.ocg_state.is_visible() {
-            return;
+        with_optional_content(self.stream.dict(), context, |context| {
+            self.draw_inner(context, device);
+        });
+    }
+
+    pub(crate) fn decoded_mask(&self, target_dimension: Option<(u32, u32)>) -> Option<DecodedMask> {
+        if !self.kind.is_mask() {
+            return None;
         }
 
-        let has_oc = xobject_oc(self.stream.dict(), context);
-        if !context.ocg_state.is_visible() {
-            if has_oc {
-                context.ocg_state.end_marked_content();
-            }
-            return;
+        decode_mask(self, target_dimension)
+    }
+
+    pub(crate) fn decoded_image(
+        &self,
+        target_dimension: Option<(u32, u32)>,
+    ) -> Option<DecodedImage> {
+        if self.kind.is_mask() {
+            return None;
         }
 
+        decode_image(self, target_dimension)
+    }
+
+    pub(crate) fn width(&self) -> u32 {
+        self.width
+    }
+
+    pub(crate) fn height(&self) -> u32 {
+        self.height
+    }
+
+    pub(crate) fn stream(&self) -> &Stream<'a> {
+        &self.stream
+    }
+
+    fn draw_inner<'b>(&self, context: &mut Context<'b>, device: &mut impl Device<'b>) {
         let width = self.width as f64;
         let height = self.height as f64;
 
@@ -152,41 +177,6 @@ impl<'a> ImageXObject<'a> {
         device.pop_transparency_group();
 
         context.restore_state(device);
-
-        if has_oc {
-            context.ocg_state.end_marked_content();
-        }
-    }
-
-    pub(crate) fn decoded_mask(&self, target_dimension: Option<(u32, u32)>) -> Option<DecodedMask> {
-        if !self.kind.is_mask() {
-            return None;
-        }
-
-        decode_mask(self, target_dimension)
-    }
-
-    pub(crate) fn decoded_image(
-        &self,
-        target_dimension: Option<(u32, u32)>,
-    ) -> Option<DecodedImage> {
-        if self.kind.is_mask() {
-            return None;
-        }
-
-        decode_image(self, target_dimension)
-    }
-
-    pub(crate) fn width(&self) -> u32 {
-        self.width
-    }
-
-    pub(crate) fn height(&self) -> u32 {
-        self.height
-    }
-
-    pub(crate) fn stream(&self) -> &Stream<'a> {
-        &self.stream
     }
 
     fn new_inner(
