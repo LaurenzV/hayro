@@ -62,12 +62,6 @@ pub(crate) struct Data {
     map: Mutex<FxHashMap<ObjectIdentifier, usize>>,
 }
 
-impl Debug for Data {
-    fn fmt(&self, f: &mut Formatter<'_>) -> core::fmt::Result {
-        write!(f, "Data {{ ... }}")
-    }
-}
-
 impl Data {
     pub(crate) fn new(data: PdfData) -> Self {
         Self {
@@ -112,5 +106,11 @@ impl Data {
         locked.insert(id, idx);
 
         Some(object_stream)
+    }
+}
+
+impl Debug for Data {
+    fn fmt(&self, f: &mut Formatter<'_>) -> core::fmt::Result {
+        write!(f, "Data {{ ... }}")
     }
 }

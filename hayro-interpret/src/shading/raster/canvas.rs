@@ -91,6 +91,14 @@ impl Canvas {
     }
 }
 
+pub(crate) fn bounds(points: &[Point]) -> Rect {
+    points
+        .iter()
+        .fold(Rect::from_points(points[0], points[0]), |bounds, point| {
+            bounds.union_pt(*point)
+        })
+}
+
 fn pixel_index(coordinate: f64, len: usize) -> usize {
     (coordinate - 0.5).ceil().clamp(0.0, len as f64) as usize
 }
@@ -103,12 +111,4 @@ fn edge_x(a: Point, b: Point, y: f64) -> f64 {
     };
 
     a.x + (y - a.y) * (b.x - a.x) / (b.y - a.y)
-}
-
-pub(crate) fn bounds(points: &[Point]) -> Rect {
-    points
-        .iter()
-        .fold(Rect::from_points(points[0], points[0]), |bounds, point| {
-            bounds.union_pt(*point)
-        })
 }

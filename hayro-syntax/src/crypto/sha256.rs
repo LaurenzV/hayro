@@ -13,41 +13,6 @@ const K: [u32; 64] = [
     0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
 ];
 
-#[inline]
-const fn rotr(x: u32, n: u32) -> u32 {
-    x.rotate_right(n)
-}
-
-#[inline]
-const fn ch(x: u32, y: u32, z: u32) -> u32 {
-    (x & y) ^ (!x & z)
-}
-
-#[inline]
-const fn maj(x: u32, y: u32, z: u32) -> u32 {
-    (x & y) ^ (x & z) ^ (y & z)
-}
-
-#[inline]
-const fn sigma_0(x: u32) -> u32 {
-    rotr(x, 2) ^ rotr(x, 13) ^ rotr(x, 22)
-}
-
-#[inline]
-const fn sigma_1(x: u32) -> u32 {
-    rotr(x, 6) ^ rotr(x, 11) ^ rotr(x, 25)
-}
-
-#[inline]
-const fn little_sigma_0(x: u32) -> u32 {
-    rotr(x, 7) ^ rotr(x, 18) ^ (x >> 3)
-}
-
-#[inline]
-const fn little_sigma_1(x: u32) -> u32 {
-    rotr(x, 17) ^ rotr(x, 19) ^ (x >> 10)
-}
-
 pub(crate) fn calculate(data: &[u8]) -> [u8; 32] {
     let mut h = [
         0x6a09e667_u32,
@@ -121,6 +86,41 @@ pub(crate) fn calculate(data: &[u8]) -> [u8; 32] {
     }
 
     result
+}
+
+#[inline]
+const fn rotr(x: u32, n: u32) -> u32 {
+    x.rotate_right(n)
+}
+
+#[inline]
+const fn ch(x: u32, y: u32, z: u32) -> u32 {
+    (x & y) ^ (!x & z)
+}
+
+#[inline]
+const fn maj(x: u32, y: u32, z: u32) -> u32 {
+    (x & y) ^ (x & z) ^ (y & z)
+}
+
+#[inline]
+const fn sigma_0(x: u32) -> u32 {
+    rotr(x, 2) ^ rotr(x, 13) ^ rotr(x, 22)
+}
+
+#[inline]
+const fn sigma_1(x: u32) -> u32 {
+    rotr(x, 6) ^ rotr(x, 11) ^ rotr(x, 25)
+}
+
+#[inline]
+const fn little_sigma_0(x: u32) -> u32 {
+    rotr(x, 7) ^ rotr(x, 18) ^ (x >> 3)
+}
+
+#[inline]
+const fn little_sigma_1(x: u32) -> u32 {
+    rotr(x, 17) ^ rotr(x, 19) ^ (x >> 10)
 }
 
 #[cfg(test)]

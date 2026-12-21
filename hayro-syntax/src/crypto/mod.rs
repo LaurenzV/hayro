@@ -52,13 +52,6 @@ pub(crate) struct Decryptor {
     metadata_id: Option<ObjectIdentifier>,
 }
 
-#[derive(Debug, Copy, Clone)]
-pub(crate) enum DecryptionTarget<'a> {
-    String,
-    Stream,
-    Named(&'a [u8]),
-}
-
 impl Decryptor {
     pub(crate) fn new(
         dict: &Dict<'_>,
@@ -171,6 +164,13 @@ impl Decryptor {
 
         md5::calculate(&input)[..(self.key.len() + 5).min(16)].to_vec()
     }
+}
+
+#[derive(Debug, Copy, Clone)]
+pub(crate) enum DecryptionTarget<'a> {
+    String,
+    Stream,
+    Named(&'a [u8]),
 }
 
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]

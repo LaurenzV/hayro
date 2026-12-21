@@ -8,7 +8,7 @@ fn cancelled() {
     let reference = load_reference("base");
     let settings = DecodeSettings {
         columns: reference[0].len() as u32,
-        rows: reference.len() as u32,
+        rows: Some(reference.len() as u32),
         end_of_block: false,
         end_of_line: false,
         rows_are_byte_aligned: false,

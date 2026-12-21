@@ -4,6 +4,27 @@ use crate::function::interpolate;
 use crate::x_object::image::{ImageKind, ImageXObject};
 use std::sync::LazyLock;
 
+pub(crate) fn decode_mask(
+    obj: &ImageXObject<'_>,
+    target_dimension: Option<(u32, u32)>,
+) -> Option<LumaData> {
+    let ctx = decode_context(obj, target_dimension)?;
+    let width = ctx.width;
+    let scale_factors = ctx.scale_factors;
+
+    // Stencil masks use 1 for painted, the inverse of soft masks.
+    let invert = obj.kind == ImageKind::StencilMask;
+    let (data, height) = decode_mask_data(ctx, invert)?;
+
+    Some(LumaData {
+        data,
+        width,
+        height,
+        interpolate: obj.interpolate,
+        scale_factors,
+    })
+}
+
 static BILEVEL_MASK_LUT: LazyLock<Box<[u64; 256]>> = LazyLock::new(|| {
     let mut lut = Box::new([0; 256]);
     for (byte, expanded) in lut.iter_mut().enumerate() {
@@ -16,98 +37,51 @@ static BILEVEL_MASK_LUT: LazyLock<Box<[u64; 256]>> = LazyLock::new(|| {
     lut
 });
 
-pub(crate) struct DecodedMask {
-    pub(crate) luma: LumaData,
-}
+fn decode_mask_data(ctx: DecodeContext<'_>, invert: bool) -> Option<(Vec<u8>, u32)> {
+    let num_components = ctx.color_space.num_components() as usize;
 
-pub(crate) fn decode_mask(
-    obj: &ImageXObject<'_>,
-    target_dimension: Option<(u32, u32)>,
-) -> Option<DecodedMask> {
-    let ctx = decode_context(obj, target_dimension)?;
-    let width = ctx.width;
-    let scale_factors = ctx.scale_factors;
-
-    // Stencil masks use 1 for painted, the inverse of soft masks.
-    let invert = obj.kind == ImageKind::StencilMask;
-    let (data, height) = decode_mask_data(ctx, invert)?;
-
-    Some(DecodedMask {
-        luma: LumaData {
-            data,
-            width,
-            height,
-            interpolate: obj.interpolate,
-            scale_factors,
-        },
-    })
-}
-
-fn decode_mask_data(mut ctx: DecodeContext<'_>, invert: bool) -> Option<(Vec<u8>, u32)> {
-    let default_decode = ctx
-        .color_space
-        .default_decode_arr(ctx.bits_per_component as f32);
-    let inverted_default = ctx
-        .color_space
-        .inverted_default_decode_arr(ctx.bits_per_component as f32);
-
-    let bilevel_fast_path = ctx.bits_per_component == 1
-        && ctx.color_space.num_components() == 1
-        && (ctx.decode_arr.as_slice() == default_decode.as_slice()
-            || ctx.decode_arr.as_slice() == inverted_default.as_slice());
-    let fast_path = ctx.bits_per_component == 8
-        && (ctx.decode_arr.as_slice() == default_decode.as_slice()
-            || ctx.decode_arr.as_slice() == inverted_default.as_slice());
-
-    let mut data = if bilevel_fast_path {
-        decode_bilevel_mask_data(
-            &ctx,
-            invert ^ (ctx.decode_arr.as_slice() == inverted_default.as_slice()),
-        )
-    } else if fast_path {
-        let mut decoded = ctx.decoded.data;
-        let should_invert = invert ^ (ctx.decode_arr.as_slice() == inverted_default.as_slice());
-        if should_invert {
-            for byte in decoded.to_mut() {
-                *byte = 255 - *byte;
-            }
+    let mut data = match (ctx.bits_per_component, ctx.direct_inversion()) {
+        (1, Some(inverted)) if num_components == 1 => {
+            decode_bilevel_mask_data(&ctx, invert ^ inverted)
         }
-
-        decoded.into_owned()
-    } else {
-        let num_components = ctx.color_space.num_components() as usize;
-        let components = unpack_samples(
-            &ctx.decoded.data,
-            ctx.width,
-            ctx.height,
-            num_components,
-            ctx.bits_per_component,
-        )?;
-
-        let source_max = 2.0_f32.powi(ctx.bits_per_component as i32) - 1.0;
-        let mut decoded = Vec::with_capacity(components.len());
-
-        for pixel in components.chunks(num_components) {
-            for (component, (decode_min, decode_max)) in pixel.iter().zip(&ctx.decode_arr) {
-                let value =
-                    interpolate(*component as f32, 0.0, source_max, *decode_min, *decode_max);
-                let value = if invert { 1.0 - value } else { value };
-                decoded.push((value * 255.0 + 0.5) as u8);
+        (8, Some(inverted)) => {
+            let mut decoded = ctx.decoded.data;
+            if invert ^ inverted {
+                for byte in decoded.to_mut() {
+                    *byte = 255 - *byte;
+                }
             }
-        }
 
-        decoded
+            decoded.into_owned()
+        }
+        _ => {
+            let components = unpack_samples(
+                &ctx.decoded.data,
+                ctx.width,
+                ctx.height,
+                num_components,
+                ctx.bits_per_component,
+            )?;
+
+            let source_max = 2.0_f32.powi(ctx.bits_per_component as i32) - 1.0;
+            let mut decoded = Vec::with_capacity(components.len());
+
+            for pixel in components.chunks(num_components) {
+                for (component, (decode_min, decode_max)) in pixel.iter().zip(&ctx.decode_arr) {
+                    let value =
+                        interpolate(*component as f32, 0.0, source_max, *decode_min, *decode_max);
+                    let value = if invert { 1.0 - value } else { value };
+                    decoded.push((value * 255.0 + 0.5) as u8);
+                }
+            }
+
+            decoded
+        }
     };
 
-    fix_image_length(
-        &mut data,
-        ctx.width,
-        &mut ctx.height,
-        0,
-        ctx.color_space.num_components() as usize,
-    )?;
+    let height = fix_image_length(&mut data, ctx.width, ctx.height, num_components)?;
 
-    Some((data, ctx.height))
+    Some((data, height))
 }
 
 fn decode_bilevel_mask_data(ctx: &DecodeContext<'_>, should_invert: bool) -> Vec<u8> {

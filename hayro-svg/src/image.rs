@@ -173,7 +173,7 @@ impl<'a> SvgRenderer<'a> {
     }
 }
 
-pub(crate) fn to_base64(image: &DynamicImage) -> String {
+fn to_base64(image: &DynamicImage) -> String {
     let mut png_buffer = Vec::new();
     let mut cursor = Cursor::new(&mut png_buffer);
     image.write_to(&mut cursor, ImageFormat::Png).unwrap();

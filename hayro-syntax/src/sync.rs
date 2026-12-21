@@ -38,24 +38,6 @@ pub(crate) use std::sync::RwLock;
 #[cfg(not(feature = "std"))]
 pub(crate) use core::cell::RefCell as RwLock;
 
-#[cfg(feature = "std")]
-pub(crate) type MutexGuard<'a, T> = std::sync::MutexGuard<'a, T>;
-
-#[cfg(not(feature = "std"))]
-pub(crate) type MutexGuard<'a, T> = core::cell::RefMut<'a, T>;
-
-#[cfg(feature = "std")]
-pub(crate) type RwLockReadGuard<'a, T> = std::sync::RwLockReadGuard<'a, T>;
-
-#[cfg(not(feature = "std"))]
-pub(crate) type RwLockReadGuard<'a, T> = core::cell::Ref<'a, T>;
-
-#[cfg(feature = "std")]
-pub(crate) type RwLockWriteGuard<'a, T> = std::sync::RwLockWriteGuard<'a, T>;
-
-#[cfg(not(feature = "std"))]
-pub(crate) type RwLockWriteGuard<'a, T> = core::cell::RefMut<'a, T>;
-
 pub(crate) trait MutexExt<T> {
     fn get(&self) -> MutexGuard<'_, T>;
 }
@@ -100,3 +82,21 @@ impl<T> RwLockExt<T> for RwLock<T> {
         self.borrow_mut()
     }
 }
+
+#[cfg(feature = "std")]
+type MutexGuard<'a, T> = std::sync::MutexGuard<'a, T>;
+
+#[cfg(not(feature = "std"))]
+type MutexGuard<'a, T> = core::cell::RefMut<'a, T>;
+
+#[cfg(feature = "std")]
+type RwLockReadGuard<'a, T> = std::sync::RwLockReadGuard<'a, T>;
+
+#[cfg(not(feature = "std"))]
+type RwLockReadGuard<'a, T> = core::cell::Ref<'a, T>;
+
+#[cfg(feature = "std")]
+type RwLockWriteGuard<'a, T> = std::sync::RwLockWriteGuard<'a, T>;
+
+#[cfg(not(feature = "std"))]
+type RwLockWriteGuard<'a, T> = core::cell::RefMut<'a, T>;

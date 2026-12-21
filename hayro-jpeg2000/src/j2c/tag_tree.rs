@@ -2,6 +2,45 @@ use alloc::vec::Vec;
 
 use crate::reader::BitReader;
 
+#[derive(Copy, Clone)]
+pub(crate) struct TagTree {
+    root: usize,
+    width: u32,
+    height: u32,
+}
+
+impl TagTree {
+    pub(crate) fn new(width: u32, height: u32, nodes: &mut Vec<TagNode>) -> Self {
+        let level = u32::max(
+            width.next_power_of_two().ilog2(),
+            height.next_power_of_two().ilog2(),
+        );
+
+        let node = TagNode::build(width, height, level as u16, nodes);
+        let idx = nodes.len();
+        nodes.push(node);
+
+        Self {
+            root: idx,
+            width,
+            height,
+        }
+    }
+
+    pub(crate) fn read(
+        &mut self,
+        x: u32,
+        y: u32,
+        reader: &mut BitReader<'_>,
+        max_val: u32,
+        nodes: &mut [TagNode],
+    ) -> Option<u32> {
+        debug_assert!(x < self.width && y < self.height);
+
+        read_tag_node(self.root, x, y, reader, 0, max_val, nodes)
+    }
+}
+
 #[derive(Debug, PartialEq, Eq, Clone, Default)]
 pub(crate) struct TagNode {
     width: u32,
@@ -146,44 +185,5 @@ fn read_tag_node(
             max_val,
             nodes,
         ),
-    }
-}
-
-#[derive(Copy, Clone)]
-pub(crate) struct TagTree {
-    root: usize,
-    width: u32,
-    height: u32,
-}
-
-impl TagTree {
-    pub(crate) fn new(width: u32, height: u32, nodes: &mut Vec<TagNode>) -> Self {
-        let level = u32::max(
-            width.next_power_of_two().ilog2(),
-            height.next_power_of_two().ilog2(),
-        );
-
-        let node = TagNode::build(width, height, level as u16, nodes);
-        let idx = nodes.len();
-        nodes.push(node);
-
-        Self {
-            root: idx,
-            width,
-            height,
-        }
-    }
-
-    pub(crate) fn read(
-        &mut self,
-        x: u32,
-        y: u32,
-        reader: &mut BitReader<'_>,
-        max_val: u32,
-        nodes: &mut [TagNode],
-    ) -> Option<u32> {
-        debug_assert!(x < self.width && y < self.height);
-
-        read_tag_node(self.root, x, y, reader, 0, max_val, nodes)
     }
 }

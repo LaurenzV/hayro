@@ -1,6 +1,6 @@
 use crate::bit_reader::BitReader;
 use crate::codes::Mode;
-use crate::{DecodeError, DecodeSettings, Decoder, Result};
+use crate::{DecodeError, DecodeSettings, Result, RowSink};
 use alloc::vec;
 use alloc::vec::Vec;
 
@@ -11,9 +11,9 @@ pub(crate) struct DecoderContext<'a> {
     b1_idx: u32,
     coding_changes: Vec<u32>,
     pub(crate) pixels_decoded: u32,
-    pub(crate) line_width: u32,
-    pub(crate) color: Color,
-    pub(crate) decoded_rows: u32,
+    line_width: u32,
+    color: Color,
+    decoded_rows: u32,
     pub(crate) settings: &'a DecodeSettings,
     pub(crate) has_eols: bool,
 }
@@ -35,6 +35,30 @@ impl<'a> DecoderContext<'a> {
     }
 
     #[inline(always)]
+    pub(crate) fn check_cancelled(&self) -> Result<()> {
+        if self
+            .settings
+            .cancel
+            .as_ref()
+            .is_some_and(|cancel| cancel.is_cancelled())
+        {
+            return Err(DecodeError::Cancelled);
+        }
+
+        Ok(())
+    }
+
+    #[inline(always)]
+    pub(crate) fn all_rows_decoded(&self) -> bool {
+        self.settings.rows == Some(self.decoded_rows)
+    }
+
+    pub(crate) fn fill_line_white(&mut self) {
+        self.color = Color::White;
+        self.push_run(self.line_width - self.pixels_decoded);
+    }
+
+    #[inline(always)]
     pub(crate) fn push_pixels(&mut self, count: u32) -> Result<()> {
         let remaining = self.line_width - self.pixels_decoded;
 
@@ -42,24 +66,14 @@ impl<'a> DecoderContext<'a> {
             return Err(DecodeError::InvalidCode);
         }
 
-        let count = count.min(remaining);
-
-        if count > 0 {
-            let last_is_white = self.coding_changes.len().is_multiple_of(2);
-
-            if last_is_white != self.color.is_white() {
-                self.coding_changes.push(self.pixels_decoded);
-            }
-
-            self.pixels_decoded += count;
-        }
+        self.push_run(count.min(remaining));
 
         Ok(())
     }
 
     #[inline(always)]
-    pub(crate) fn next_line(&mut self, decoder: &mut impl Decoder) {
-        decoder.push_row(&self.coding_changes);
+    pub(crate) fn next_line(&mut self, sink: &mut impl RowSink) {
+        sink.push_row(&self.coding_changes);
         core::mem::swap(&mut self.ref_changes, &mut self.coding_changes);
         self.coding_changes.clear();
         self.pixels_decoded = 0;
@@ -69,15 +83,6 @@ impl<'a> DecoderContext<'a> {
         self.decoded_rows += 1;
 
         self.update_b();
-    }
-
-    #[inline(always)]
-    fn a0(&self) -> Option<u32> {
-        if self.pixels_decoded == 0 {
-            None
-        } else {
-            Some(self.pixels_decoded)
-        }
     }
 
     #[inline(always)]
@@ -98,7 +103,11 @@ impl<'a> DecoderContext<'a> {
 
     #[inline(always)]
     fn update_b(&mut self) {
-        let min_idx = self.a0().map_or(0, |a| a + 1);
+        let min_idx = if self.pixels_decoded == 0 {
+            0
+        } else {
+            self.pixels_decoded.saturating_add(1)
+        };
         let mut idx = self.ref_pos as usize;
 
         while self.ref_changes.get(idx).is_some_and(|&c| c < min_idx) {
@@ -115,8 +124,21 @@ impl<'a> DecoderContext<'a> {
     }
 
     #[inline(always)]
-    fn at_eol(&self) -> bool {
-        self.a0().unwrap_or(0) == self.line_width
+    fn line_complete(&self) -> bool {
+        self.pixels_decoded == self.line_width
+    }
+
+    #[inline(always)]
+    fn push_run(&mut self, count: u32) {
+        if count > 0 {
+            let last_is_white = self.coding_changes.len().is_multiple_of(2);
+
+            if last_is_white != self.color.is_white() {
+                self.coding_changes.push(self.pixels_decoded);
+            }
+
+            self.pixels_decoded += count;
+        }
     }
 }
 
@@ -125,7 +147,7 @@ pub(crate) fn decode_1d_line(
     ctx: &mut DecoderContext<'_>,
     reader: &mut BitReader<'_>,
 ) -> Result<()> {
-    while !ctx.at_eol() {
+    while !ctx.line_complete() {
         let run_length = reader.decode_run(ctx.color)?;
         ctx.push_pixels(run_length)?;
         ctx.color = ctx.color.opposite();
@@ -139,25 +161,24 @@ pub(crate) fn decode_2d_line(
     ctx: &mut DecoderContext<'_>,
     reader: &mut BitReader<'_>,
 ) -> Result<()> {
-    while !ctx.at_eol() {
+    while !ctx.line_complete() {
         let mode = reader.decode_mode()?;
 
         match mode {
             Mode::Pass => {
-                ctx.push_pixels(ctx.b2() - ctx.a0().unwrap_or(0))?;
+                ctx.push_pixels(ctx.b2() - ctx.pixels_decoded)?;
                 ctx.update_b();
             }
             Mode::Vertical(i) => {
-                let b1 = ctx.b1();
-                let a1 = if i >= 0 {
-                    b1.checked_add(i as u32).ok_or(DecodeError::Overflow)?
-                } else {
-                    b1.checked_sub((-i) as u32).ok_or(DecodeError::Overflow)?
-                };
+                let a1 = ctx
+                    .b1()
+                    .checked_add_signed(i32::from(i))
+                    .ok_or(DecodeError::InvalidCode)?;
+                let a0a1 = a1
+                    .checked_sub(ctx.pixels_decoded)
+                    .ok_or(DecodeError::InvalidCode)?;
 
-                let a0 = ctx.a0().unwrap_or(0);
-
-                ctx.push_pixels(a1.checked_sub(a0).ok_or(DecodeError::Overflow)?)?;
+                ctx.push_pixels(a0a1)?;
                 ctx.color = ctx.color.opposite();
 
                 ctx.update_b();

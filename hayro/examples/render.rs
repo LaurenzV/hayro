@@ -9,7 +9,9 @@ use hayro::hayro_interpret::util::TransformExt;
 use hayro::hayro_syntax::Pdf;
 use hayro::kurbo::Affine;
 use hayro::vello_cpu::color::palette::css::{TRANSPARENT, WHITE};
-use hayro::vello_cpu::{Pixmap, RasterizerSettings, RenderContext, Resources, TargetInit};
+use hayro::vello_cpu::{
+    Pixmap, RasterizerSettings, RenderContext, ResetOptions, Resources, TargetInit,
+};
 use hayro::{PixmapSettings, RenderCache, RenderSettings, render, render_into};
 use std::path::Path;
 use std::sync::Arc;
@@ -34,7 +36,7 @@ fn main() {
         font_resolver: Arc::new(move |query| match query {
             FontQuery::Standard(s) => {
                 let name = pick_standard_font(s);
-                load_asset(name).or_else(|| Some(s.get_font_data()))
+                load_asset(name).or_else(|| Some(s.font_data()))
             }
             FontQuery::Fallback(f) => {
                 if let Some(cc) = &f.character_collection {
@@ -63,7 +65,7 @@ fn main() {
                         _ => {
                             let name = pick_standard_font(&f.pick_standard_font());
                             return load_asset(name)
-                                .or_else(|| Some(f.pick_standard_font().get_font_data()));
+                                .or_else(|| Some(f.pick_standard_font().font_data()));
                         }
                     };
 
@@ -73,7 +75,7 @@ fn main() {
                 }
 
                 let name = pick_standard_font(&f.pick_standard_font());
-                load_asset(name).or_else(|| Some(f.pick_standard_font().get_font_data()))
+                load_asset(name).or_else(|| Some(f.pick_standard_font().font_data()))
             }
         }),
         ..Default::default()
@@ -134,7 +136,10 @@ fn render_advanced(pdf: &Pdf, interpreter_settings: &InterpreterSettings, output
         let (width, height) = page.render_dimensions();
 
         // Reset the context and pixmap to the requested size.
-        ctx.reset_and_resize(width as u16, height as u16);
+        ctx.reset_with(ResetOptions {
+            size: Some((width as u16, height as u16)),
+            shrink: false,
+        });
         pixmap.resize(ctx.width(), ctx.height());
 
         // Zoom in by 50%, keeping the page center at the viewport center.

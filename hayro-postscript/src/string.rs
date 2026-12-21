@@ -1,18 +1,11 @@
 mod ascii_85;
-pub(crate) mod ascii_hex;
+mod ascii_hex;
 mod literal;
 
 use alloc::vec::Vec;
 
 use crate::error::{Error, Result};
 use crate::reader::Reader;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum StringInner<'a> {
-    Literal(&'a [u8]),
-    Hex(&'a [u8]),
-    Ascii85(&'a [u8]),
-}
 
 /// A PostScript string object.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -21,24 +14,6 @@ pub struct String<'a> {
 }
 
 impl<'a> String<'a> {
-    pub(crate) const fn from_literal(data: &'a [u8]) -> Self {
-        Self {
-            inner: StringInner::Literal(data),
-        }
-    }
-
-    pub(crate) const fn from_hex(data: &'a [u8]) -> Self {
-        Self {
-            inner: StringInner::Hex(data),
-        }
-    }
-
-    pub(crate) const fn from_ascii85(data: &'a [u8]) -> Self {
-        Self {
-            inner: StringInner::Ascii85(data),
-        }
-    }
-
     /// Decode the string content into `out`, replacing any previous contents.
     pub fn decode_into(&self, out: &mut Vec<u8>) -> Result<()> {
         out.clear();
@@ -56,16 +31,44 @@ impl<'a> String<'a> {
         self.decode_into(&mut out)?;
         Ok(out)
     }
+
+    pub(crate) const fn from_literal(data: &'a [u8]) -> Self {
+        Self {
+            inner: StringInner::Literal(data),
+        }
+    }
+
+    pub(crate) const fn from_hex(data: &'a [u8]) -> Self {
+        Self {
+            inner: StringInner::Hex(data),
+        }
+    }
+
+    pub(crate) const fn from_ascii85(data: &'a [u8]) -> Self {
+        Self {
+            inner: StringInner::Ascii85(data),
+        }
+    }
 }
 
-pub(crate) fn parse_literal<'a>(r: &mut Reader<'a>) -> Option<&'a [u8]> {
+pub(crate) fn parse<'a>(r: &mut Reader<'a>) -> Option<String<'a>> {
+    if r.peek_byte()? == b'(' {
+        parse_literal(r).map(String::from_literal)
+    } else if r.peek_bytes(2) == Some(b"<~") {
+        parse_ascii85(r).map(String::from_ascii85)
+    } else {
+        parse_hex(r).map(String::from_hex)
+    }
+}
+
+fn parse_literal<'a>(r: &mut Reader<'a>) -> Option<&'a [u8]> {
     let start = r.offset();
     skip_literal(r)?;
     let end = r.offset();
     r.range(start + 1..end - 1)
 }
 
-pub(crate) fn parse_hex<'a>(r: &mut Reader<'a>) -> Option<&'a [u8]> {
+fn parse_hex<'a>(r: &mut Reader<'a>) -> Option<&'a [u8]> {
     r.forward_tag(b"<")?;
     let start = r.offset();
     while let Some(b) = r.read_byte() {
@@ -76,7 +79,7 @@ pub(crate) fn parse_hex<'a>(r: &mut Reader<'a>) -> Option<&'a [u8]> {
     None
 }
 
-pub(crate) fn parse_ascii85<'a>(r: &mut Reader<'a>) -> Option<&'a [u8]> {
+fn parse_ascii85<'a>(r: &mut Reader<'a>) -> Option<&'a [u8]> {
     r.forward_tag(b"<~")?;
     let start = r.offset();
     loop {
@@ -87,6 +90,13 @@ pub(crate) fn parse_ascii85<'a>(r: &mut Reader<'a>) -> Option<&'a [u8]> {
             return r.range(start..end);
         }
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum StringInner<'a> {
+    Literal(&'a [u8]),
+    Hex(&'a [u8]),
+    Ascii85(&'a [u8]),
 }
 
 fn skip_literal(r: &mut Reader<'_>) -> Option<()> {
@@ -114,8 +124,7 @@ mod tests {
 
     fn decode_literal(input: &[u8]) -> Result<Vec<u8>> {
         let mut r = Reader::new(input);
-        let data = parse_literal(&mut r).ok_or(Error::SyntaxError)?;
-        String::from_literal(data).decode()
+        parse(&mut r).ok_or(Error::SyntaxError)?.decode()
     }
 
     #[test]
@@ -187,6 +196,11 @@ mod tests {
     }
 
     #[test]
+    fn literal_octal_overflow() {
+        assert_eq!(decode_literal(b"(\\777\\400)").unwrap(), b"\xFF\x00");
+    }
+
+    #[test]
     fn literal_line_continuation_lf() {
         assert_eq!(decode_literal(b"(Hi \\\nthere)").unwrap(), b"Hi there");
     }
@@ -216,10 +230,19 @@ mod tests {
         assert_eq!(decode_literal(b"(a\r\nb)").unwrap(), b"a\nb");
     }
 
+    #[test]
+    fn literal_consecutive_eols() {
+        assert_eq!(decode_literal(b"(a\n\nb)").unwrap(), b"a\n\nb");
+        assert_eq!(decode_literal(b"(a\r\n\r\nb)").unwrap(), b"a\n\nb");
+        assert_eq!(decode_literal(b"(a\r\rb)").unwrap(), b"a\n\nb");
+        assert_eq!(decode_literal(b"(a\n\rb)").unwrap(), b"a\n\nb");
+        assert_eq!(decode_literal(b"(a\\\n\nb)").unwrap(), b"a\nb");
+        assert_eq!(decode_literal(b"(a\\\r\n\r\nb)").unwrap(), b"a\nb");
+    }
+
     fn decode_hex(input: &[u8]) -> Result<Vec<u8>> {
         let mut r = Reader::new(input);
-        let data = parse_hex(&mut r).ok_or(Error::SyntaxError)?;
-        String::from_hex(data).decode()
+        parse(&mut r).ok_or(Error::SyntaxError)?.decode()
     }
 
     #[test]
@@ -254,8 +277,7 @@ mod tests {
 
     fn decode_a85(input: &[u8]) -> Result<Vec<u8>> {
         let mut r = Reader::new(input);
-        let data = parse_ascii85(&mut r).ok_or(Error::SyntaxError)?;
-        String::from_ascii85(data).decode()
+        parse(&mut r).ok_or(Error::SyntaxError)?.decode()
     }
 
     #[test]

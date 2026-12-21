@@ -73,6 +73,7 @@ figure { margin: 0; display: flex; flex-direction: column; align-items: center; 
 figcaption { font-size: 11px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; color: var(--muted); }
 .frame { position: relative; line-height: 0; background: #fff; border-radius: 4px; box-shadow: var(--shadow); outline: 1px solid var(--border); }
 .frame img { display: block; max-width: var(--max-w); max-height: var(--max-h); }
+.frame img[hidden] { display: none; }
 .frame .layer { position: absolute; inset: 0; width: 100%; height: 100%; max-width: none; max-height: none; }
 .dimmed { filter: grayscale(1); opacity: .3; }
 .footer { display: flex; justify-content: center; gap: 16px; padding: 0 20px 16px; color: var(--muted); font-size: 12px; align-items: center; }
@@ -123,7 +124,8 @@ for (const test of data.tests) {
   else for (const page of test.pages) entries.push({ test, page });
 }
 
-const state = { mode: 'side', filtered: [], index: 0, showActual: false };
+const BLINK_INTERVAL = 500;
+const state = { mode: 'side', filtered: [], index: 0, showActual: false, paused: false, timer: null };
 try { state.mode = localStorage.getItem('hayro-report-mode') || state.mode; } catch (_) {}
 if (!['side', 'diff', 'blink'].includes(state.mode)) state.mode = 'side';
 
@@ -224,6 +226,8 @@ function fit() {
 }
 
 function renderView() {
+  clearInterval(state.timer);
+  state.timer = null;
   document.querySelectorAll('[data-mode]').forEach(b => b.classList.toggle('active', b.dataset.mode === state.mode));
   const heading = $('heading');
   const stage = $('stage');
@@ -285,24 +289,64 @@ function renderView() {
     footer.innerHTML = '<span class="sev1"><i class="swatch"></i>Δ 1–2</span><span class="sev2"><i class="swatch"></i>Δ 3–20</span><span class="sev3"><i class="swatch"></i>Δ &gt; 20</span>';
     stage.append(footer);
   } else {
-    const fig = figure(state.showActual ? 'Actual' : 'Reference', img(state.showActual ? p.actual : p.reference));
+    const reference = img(p.reference);
+    const actual = img(p.actual);
+    const fig = figure('', reference, actual);
     fig.querySelector('.frame').style.cursor = 'pointer';
-    fig.querySelector('.frame').onclick = flip;
+    fig.querySelector('.frame').onclick = step;
     canvas.append(fig);
+    const footer = document.createElement('div');
+    footer.className = 'footer';
+    footer.id = 'blink-hint';
+    stage.append(footer);
+    showBlink();
+    if (!state.paused) state.timer = setInterval(flip, BLINK_INTERVAL);
   }
   fit();
 }
 
-function flip() {
-  const entry = state.filtered[state.index];
-  if (state.mode !== 'blink' || !entry || !entry.page || entry.page.missing) return;
-  state.showActual = !state.showActual;
+function showBlink() {
   const fig = $('stage').querySelector('figure');
+  if (!fig) return;
+  const [reference, actual] = fig.querySelectorAll('img');
+  reference.hidden = state.showActual;
+  actual.hidden = !state.showActual;
   fig.querySelector('figcaption').textContent = state.showActual ? 'Actual' : 'Reference';
-  fig.querySelector('img').src = state.showActual ? entry.page.actual : entry.page.reference;
+  $('blink-hint').textContent = state.paused
+    ? 'Paused · Space to resume · click to switch'
+    : 'Space to pause · click to switch';
+}
+
+function blinking() {
+  const entry = state.filtered[state.index];
+  return state.mode === 'blink' && entry && entry.page && !entry.page.missing;
+}
+
+function flip() {
+  if (!blinking()) return;
+  state.showActual = !state.showActual;
+  showBlink();
+}
+
+function pause(paused) {
+  state.paused = paused;
+  clearInterval(state.timer);
+  state.timer = paused ? null : setInterval(flip, BLINK_INTERVAL);
+  showBlink();
+}
+
+function step() {
+  if (!blinking()) return;
+  pause(true);
+  flip();
+}
+
+function togglePause() {
+  if (blinking()) pause(!state.paused);
 }
 
 function setMode(mode) {
+  if (mode === 'blink' && state.mode !== 'blink') state.paused = false;
   state.mode = mode;
   try { localStorage.setItem('hayro-report-mode', mode); } catch (_) {}
   renderView();
@@ -326,7 +370,7 @@ document.addEventListener('keydown', (e) => {
   if (typing || e.target.tagName === 'SELECT') return;
   const modes = { '1': 'side', '2': 'diff', '3': 'blink' };
   if (modes[e.key]) setMode(modes[e.key]);
-  else if (e.key === ' ') { if (state.mode !== 'blink') setMode('blink'); else flip(); e.preventDefault(); }
+  else if (e.key === ' ') { if (state.mode !== 'blink') setMode('blink'); else togglePause(); e.preventDefault(); }
   else if (e.key === '/') { $('filter').focus(); e.preventDefault(); }
 });
 

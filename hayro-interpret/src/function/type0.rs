@@ -12,29 +12,6 @@ pub(crate) struct Type0 {
     samples: Vec<f32>,
 }
 
-#[derive(Debug)]
-struct SampledInput {
-    domain: Interval,
-    encode: Interval,
-    size: u32,
-    stride: usize,
-}
-
-impl SampledInput {
-    fn sample_position(&self, x: f32) -> (usize, Option<f32>) {
-        let last = self.size - 1;
-        let position = self.domain.map(x, self.encode).max(0.0);
-        let floor = position.floor();
-        let index = (floor as u32).min(last);
-        let fraction = position - floor;
-
-        (
-            index as usize,
-            (index < last && fraction > 0.0).then_some(fraction),
-        )
-    }
-}
-
 impl Type0 {
     pub(crate) fn new(
         stream: &Stream<'_>,
@@ -148,6 +125,29 @@ impl Type0 {
         for (output, decode) in output.iter_mut().zip(&self.decode) {
             *output = self.sample_range.map(*output, *decode);
         }
+    }
+}
+
+#[derive(Debug)]
+struct SampledInput {
+    domain: Interval,
+    encode: Interval,
+    size: u32,
+    stride: usize,
+}
+
+impl SampledInput {
+    fn sample_position(&self, x: f32) -> (usize, Option<f32>) {
+        let last = self.size - 1;
+        let position = self.domain.map(x, self.encode).max(0.0);
+        let floor = position.floor();
+        let index = (floor as u32).min(last);
+        let fraction = position - floor;
+
+        (
+            index as usize,
+            (index < last && fraction > 0.0).then_some(fraction),
+        )
     }
 }
 

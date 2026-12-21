@@ -1,7 +1,7 @@
-use crate::canvas::{Canvas, bounds};
-use crate::color::{color_error, lerp_color};
-use crate::encode::EncodedShadingPattern;
 use crate::shading::ShadingFunction;
+use crate::shading::encode::EncodedShadingPattern;
+use crate::shading::raster::canvas::{Canvas, bounds};
+use crate::shading::{color_error, lerp_color};
 use kurbo::{Affine, Point, Rect};
 
 const FUNCTION_CELL: usize = 16;

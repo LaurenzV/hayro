@@ -1,74 +1,56 @@
 use hayro_syntax::object::dict::keys::{BASE_STATE, D, OCGS, OCMD, OCPROPERTIES, OFF, ON, P, TYPE};
 use hayro_syntax::object::{Array, Dict, Name, ObjectIdentifier};
 use std::collections::HashSet;
+use std::sync::Arc;
 
-pub(crate) struct OcgState {
+#[derive(Default)]
+pub(crate) struct OcgConfig {
     inactive_ocgs: HashSet<ObjectIdentifier>,
-    visibility_stack: Vec<bool>,
 }
 
-impl OcgState {
-    fn dummy() -> Self {
-        Self {
-            inactive_ocgs: HashSet::default(),
-            visibility_stack: vec![],
-        }
-    }
-
+impl OcgConfig {
     pub(crate) fn from_catalog(catalog: &Dict<'_>) -> Self {
         let Some(oc_properties) = catalog.get::<Dict<'_>>(OCPROPERTIES) else {
-            return Self::dummy();
+            return Self::default();
         };
 
         let Some(config) = oc_properties.get::<Dict<'_>>(D) else {
-            return Self::dummy();
+            return Self::default();
         };
 
         let mut inactive = HashSet::new();
 
-        let base_state = config
-            .get::<Name<'_>>(BASE_STATE)
-            .and_then(|b| BaseState::from_name(b.as_ref()));
-
-        if base_state.unwrap_or(BaseState::On) == BaseState::Off
-            && let Some(ocgs) = oc_properties.get::<Array<'_>>(OCGS)
-        {
-            for item in ocgs.raw_iter() {
-                if let Some(ref_) = item.as_obj_ref() {
-                    let id: ObjectIdentifier = ref_.into();
-                    inactive.insert(id);
-                }
-            }
+        if config.get::<Name<'_>>(BASE_STATE).as_deref() == Some(OFF) {
+            inactive.extend(ocg_refs(&oc_properties, OCGS));
         }
 
-        let mut read_ocg_array = |key, insert_active: bool| {
-            if let Some(arr) = config.get::<Array<'_>>(key) {
-                for item in arr.raw_iter() {
-                    if let Some(ref_) = item.as_obj_ref() {
-                        let id: ObjectIdentifier = ref_.into();
-                        if insert_active {
-                            inactive.remove(&id);
-                        } else {
-                            inactive.insert(id);
-                        }
-                    }
-                }
-            }
-        };
+        for id in ocg_refs(&config, ON) {
+            inactive.remove(&id);
+        }
 
-        read_ocg_array(ON, true);
-        read_ocg_array(OFF, false);
+        inactive.extend(ocg_refs(&config, OFF));
 
         Self {
             inactive_ocgs: inactive,
+        }
+    }
+}
+
+pub(crate) struct OcgState {
+    config: Arc<OcgConfig>,
+    visibility_stack: Vec<bool>,
+}
+
+impl OcgState {
+    pub(crate) fn new(config: Arc<OcgConfig>) -> Self {
+        Self {
+            config,
             visibility_stack: Vec::new(),
         }
     }
 
-    pub(crate) fn begin_single_oc(&mut self, ocg_id: ObjectIdentifier) {
-        let is_active = !self.inactive_ocgs.contains(&ocg_id);
-        let visible = self.is_visible() && is_active;
-        self.visibility_stack.push(visible);
+    pub(crate) fn config(&self) -> &Arc<OcgConfig> {
+        &self.config
     }
 
     pub(crate) fn begin_ocmd(&mut self, ocmd: &Dict<'_>) {
@@ -89,14 +71,15 @@ impl OcgState {
             ocg_ids.push(ref_.into());
         }
 
+        let inactive = &self.config.inactive_ocgs;
         let is_active = if ocg_ids.is_empty() {
             true
         } else {
             match policy {
-                OcmdPolicy::AllOn => ocg_ids.iter().all(|id| !self.inactive_ocgs.contains(id)),
-                OcmdPolicy::AnyOn => ocg_ids.iter().any(|id| !self.inactive_ocgs.contains(id)),
-                OcmdPolicy::AnyOff => ocg_ids.iter().any(|id| self.inactive_ocgs.contains(id)),
-                OcmdPolicy::AllOff => ocg_ids.iter().all(|id| self.inactive_ocgs.contains(id)),
+                OcmdPolicy::AllOn => ocg_ids.iter().all(|id| !inactive.contains(id)),
+                OcmdPolicy::AnyOn => ocg_ids.iter().any(|id| !inactive.contains(id)),
+                OcmdPolicy::AnyOff => ocg_ids.iter().any(|id| inactive.contains(id)),
+                OcmdPolicy::AllOff => ocg_ids.iter().all(|id| inactive.contains(id)),
             }
         };
 
@@ -123,29 +106,11 @@ impl OcgState {
     pub(crate) fn is_visible(&self) -> bool {
         self.visibility_stack.last().copied().unwrap_or(true)
     }
-}
 
-impl Default for OcgState {
-    fn default() -> Self {
-        Self::dummy()
-    }
-}
-
-#[derive(Debug, PartialEq, Eq, Copy, Clone)]
-enum BaseState {
-    On,
-    Off,
-    Unchanged,
-}
-
-impl BaseState {
-    fn from_name(name: &[u8]) -> Option<Self> {
-        match name {
-            b"ON" => Some(Self::On),
-            b"OFF" => Some(Self::Off),
-            b"Unchanged" => Some(Self::Unchanged),
-            _ => None,
-        }
+    fn begin_single_oc(&mut self, ocg_id: ObjectIdentifier) {
+        let is_active = !self.config.inactive_ocgs.contains(&ocg_id);
+        let visible = self.is_visible() && is_active;
+        self.visibility_stack.push(visible);
     }
 }
 
@@ -167,4 +132,15 @@ impl OcmdPolicy {
             _ => None,
         }
     }
+}
+
+fn ocg_refs(dict: &Dict<'_>, key: &[u8]) -> Vec<ObjectIdentifier> {
+    let Some(array) = dict.get::<Array<'_>>(key) else {
+        return Vec::new();
+    };
+
+    array
+        .raw_iter()
+        .filter_map(|item| item.as_obj_ref().map(ObjectIdentifier::from))
+        .collect()
 }

@@ -57,3 +57,11 @@ fn unresolved() {
         reference("palette_unresolved"),
     );
 }
+
+#[test]
+fn column_too_deep_ignored() {
+    check(
+        "errors_palette_column_too_deep",
+        reference("palette_unresolved"),
+    );
+}
