@@ -44,11 +44,6 @@ pub(crate) struct Cancel<'a>(pub(crate) Option<&'a CancelHandle>);
 
 impl Cancel<'_> {
     #[inline(always)]
-    pub(crate) fn is_cancelled(self) -> bool {
-        self.0.is_some_and(|c| c.is_cancelled())
-    }
-
-    #[inline(always)]
     pub(crate) fn check(self) -> core::result::Result<(), Cancelled> {
         if self.is_cancelled() {
             Err(Cancelled)
@@ -69,5 +64,10 @@ impl Cancel<'_> {
         }
 
         Ok(())
+    }
+
+    #[inline(always)]
+    fn is_cancelled(self) -> bool {
+        self.0.is_some_and(|c| c.is_cancelled())
     }
 }

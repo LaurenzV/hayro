@@ -150,6 +150,8 @@ The tests replace a suite of files from SerenityOS, OpenJPEG and hayro itself. E
 | `poc_subsampled` | Custom |
 | `poc_offset` | Custom |
 | `poc_tile_parts` | Custom, OpenJPEG (`e1_colr.j2c`), OpenJPEG (`p0_07.j2k`) |
+| `components_256` | T.800 A.5.1, Table A.9 |
+| `poc_start_256` | T.800 A.6.6, Table A.32 |
 | `mixed_levels_lrcp` | Custom |
 | `mixed_levels_rlcp` | Custom |
 | `mixed_levels_rpcl` | Custom |
@@ -200,6 +202,8 @@ The tests replace a suite of files from SerenityOS, OpenJPEG and hayro itself. E
 | Test | Provenance |
 |---|---|
 | `too_few_exponents` | OpenJPEG (`4241ac039aba57e6a9c948d519d94216_asan_heap-oob_14650f2_7469_602.jp2`), OpenJPEG (`dwt_interleave_h.gsr105.jp2`) |
+| `palette_empty_cmap` | T.800 I.5.3.5 |
+| `palette_column_too_deep` | T.800 I.5.3.4, Table I.13 |
 | `reduced_below_tile_levels` | OpenJPEG (`issue399.j2k`) |
 | `jp2_invalid_codestream` | OpenJPEG (`4241ac039aba57e6a9c948d519d94216_asan_heap-oob_14650f2_7469_602.jp2`), OpenJPEG (`dwt_interleave_h.gsr105.jp2`) |
 
@@ -240,6 +244,7 @@ The tests replace a suite of files from SerenityOS, OpenJPEG and hayro itself. E
 | `colr_ycck` | Custom |
 | `colr_sycc_signed_chroma` | T.801 M.11.7.2 |
 | `colr_ycck_signed_chroma` | T.801 M.11.7.2 |
+| `colr_sycc_mixed_precision` | T.800 I.5.3.3 |
 
 ### `palette`
 
@@ -254,6 +259,7 @@ The tests replace a suite of files from SerenityOS, OpenJPEG and hayro itself. E
 | `signed_indices` | T.800 I.5.3.4 |
 | `cmap_outside_jp2h` | OpenJPEG (`issue235.jp2`) |
 | `unresolved` | OpenJPEG (`file9.jp2`) |
+| `column_too_deep_ignored` | T.800 I.5.3.4, Table I.13 |
 
 ### `wavelet`
 
@@ -304,4 +310,5 @@ The tests replace a suite of files from SerenityOS, OpenJPEG and hayro itself. E
 | `colr_cielab_alpha` | SerenityOS (`kakadu-lossless-lab-alpha-u8-prog1-layers1-res6.jp2`) |
 | `colr_cielab_16bit` | OpenJPEG (`issue559-eci-090-CIELab.jp2`) |
 | `colr_cielab_signed` | T.801 M.11.7.4 |
+| `colr_cielab_31bit` | T.801 M.11.7.4, T.800 Table A.11 |
 | `icc_invalid` | OpenJPEG (`orb-blue10-lin-jp2.jp2`), OpenJPEG (`orb-blue10-win-jp2.jp2`) |

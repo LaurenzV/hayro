@@ -37,7 +37,7 @@ impl<'a, 'b> StencilImage<'a, 'b> {
         target_dimension: Option<(u32, u32)>,
     ) {
         if let Some(decoded) = self.image_xobject.decoded_mask(target_dimension) {
-            func(decoded.luma, &self.paint);
+            func(decoded, &self.paint);
         }
     }
 
@@ -252,6 +252,21 @@ pub struct DrawProps<'a> {
     pub blend_mode: BlendMode,
 }
 
+/// The properties of a transparency group.
+#[derive(Clone)]
+pub struct TransparencyGroup<'a> {
+    /// The opacity of the group.
+    pub opacity: f32,
+    /// The soft mask of the group.
+    pub soft_mask: Option<SoftMask<'a>>,
+    /// The blend mode used to composite the group.
+    pub blend_mode: BlendMode,
+    /// Whether the group is isolated.
+    pub isolated: bool,
+    /// Whether the group is a knockout group.
+    pub knockout: bool,
+}
+
 /// Properties for an image drawing operation.
 #[derive(Clone)]
 pub struct ImageDrawProps<'a> {
@@ -270,8 +285,6 @@ pub enum DrawMode {
     Fill(FillRule),
     /// Draw using a stroke.
     Stroke(StrokeProps),
-    /// Draw using both fill and stroke.
-    FillAndStroke(FillRule, StrokeProps),
     /// Invisible text (for text extraction but not visual rendering).
     Invisible,
 }

@@ -5,8 +5,6 @@ pub enum DecodeError {
     UnexpectedEof,
     /// An invalid code was encountered.
     InvalidCode,
-    /// Arithmetic overflow in run length or position calculation.
-    Overflow,
     /// Decoding was cancelled.
     Cancelled,
 }
@@ -16,7 +14,6 @@ impl core::fmt::Display for DecodeError {
         match self {
             Self::UnexpectedEof => write!(f, "unexpected end of input"),
             Self::InvalidCode => write!(f, "invalid CCITT code sequence"),
-            Self::Overflow => write!(f, "arithmetic overflow in position calculation"),
             Self::Cancelled => write!(f, "decoding was cancelled"),
         }
     }

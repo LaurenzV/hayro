@@ -6,12 +6,8 @@ pub(crate) mod soft_mask;
 pub(crate) use form::FormXObject;
 pub(crate) use image::ImageXObject;
 
-use crate::WarningSinkFn;
-use crate::cache::Cache;
-use crate::color::ColorSpace;
 use crate::context::Context;
 use crate::device::Device;
-use crate::interpret::state::ActiveTransferFunction;
 use hayro_syntax::object::Dict;
 use hayro_syntax::object::Name;
 use hayro_syntax::object::Stream;
@@ -27,19 +23,13 @@ pub(crate) enum XObject<'a> {
 impl<'a> XObject<'a> {
     pub(crate) fn new(
         stream: &Stream<'a>,
-        resolve_cs: impl FnOnce(&Name<'_>) -> Option<ColorSpace>,
-        warning_sink: &WarningSinkFn,
-        cache: &Cache,
-        transfer_function: Option<ActiveTransferFunction>,
+        context: &Context<'_>,
+        resources: &Resources<'_>,
     ) -> Option<Self> {
         let dict = stream.dict();
         match dict.get::<Name<'_>>(SUBTYPE)?.deref() {
             IMAGE => Some(Self::ImageXObject(ImageXObject::new(
-                stream,
-                resolve_cs,
-                warning_sink,
-                cache,
-                transfer_function,
+                stream, context, resources,
             )?)),
             FORM => Some(Self::FormXObject(FormXObject::new(stream)?)),
             _ => None,
@@ -56,6 +46,26 @@ impl<'a> XObject<'a> {
             Self::FormXObject(form) => form.draw(resources, context, device),
             Self::ImageXObject(image) => image.draw(context, device),
         }
+    }
+}
+
+fn with_optional_content<'a>(
+    dict: &Dict<'_>,
+    context: &mut Context<'a>,
+    draw: impl FnOnce(&mut Context<'a>),
+) {
+    if !context.ocg_state.is_visible() {
+        return;
+    }
+
+    let has_oc = xobject_oc(dict, context);
+
+    if context.ocg_state.is_visible() {
+        draw(context);
+    }
+
+    if has_oc {
+        context.ocg_state.end_marked_content();
     }
 }
 

@@ -1,74 +1,5 @@
 pub(crate) const LOOKUP_BITS: u32 = 13;
 pub(crate) const LOOKUP_INVALID: u16 = 0xFFF;
-pub(crate) static WHITE_LOOKUP: [u16; 1 << LOOKUP_BITS] =
-    build_lookup(&WHITE_TERMINATING, &WHITE_MAKEUP);
-pub(crate) static BLACK_LOOKUP: [u16; 1 << LOOKUP_BITS] =
-    build_lookup(&BLACK_TERMINATING, &BLACK_MAKEUP);
-
-// Entry: code length in the upper 4 bits, run length (or LOOKUP_INVALID) in the lower 12.
-const fn build_lookup(
-    terminating: &[(u16, u8, u16)],
-    makeup: &[(u16, u8, u16)],
-) -> [u16; 1 << LOOKUP_BITS] {
-    let code_tables = [terminating, makeup, &COMMON_MAKEUP];
-    let mut table = [LOOKUP_INVALID; 1 << LOOKUP_BITS];
-
-    let mut t = 0;
-    while t < code_tables.len() {
-        let codes = code_tables[t];
-        let mut c = 0;
-
-        while c < codes.len() {
-            let (run_length, length, code) = codes[c];
-            let shift = LOOKUP_BITS - length as u32;
-            let start = (code as usize) << shift;
-            let mut i = 0;
-
-            while i < 1 << shift {
-                table[start + i] = run_length | ((length as u16) << 12);
-                i += 1;
-            }
-
-            c += 1;
-        }
-
-        t += 1;
-    }
-
-    let mut bits = 0;
-
-    while bits < table.len() {
-        if table[bits] == LOOKUP_INVALID {
-            let mut longest_prefix = 0;
-            let mut t = 0;
-
-            while t < code_tables.len() {
-                let codes = code_tables[t];
-                let mut c = 0;
-
-                while c < codes.len() {
-                    let (_, length, code) = codes[c];
-                    let diff = (bits as u32 >> (LOOKUP_BITS - length as u32)) ^ code as u32;
-                    let prefix = length as u32 - (u32::BITS - diff.leading_zeros());
-
-                    if prefix > longest_prefix {
-                        longest_prefix = prefix;
-                    }
-
-                    c += 1;
-                }
-
-                t += 1;
-            }
-
-            table[bits] = LOOKUP_INVALID | (((longest_prefix + 1) as u16) << 12);
-        }
-
-        bits += 1;
-    }
-
-    table
-}
 
 const WHITE_TERMINATING: [(u16, u8, u16); 64] = [
     (0, 8, 0b00110101),
@@ -279,3 +210,73 @@ const COMMON_MAKEUP: [(u16, u8, u16); 13] = [
     (2496, 12, 0b000000011110),
     (2560, 12, 0b000000011111),
 ];
+
+pub(crate) static WHITE_LOOKUP: [u16; 1 << LOOKUP_BITS] =
+    build_lookup(&WHITE_TERMINATING, &WHITE_MAKEUP);
+pub(crate) static BLACK_LOOKUP: [u16; 1 << LOOKUP_BITS] =
+    build_lookup(&BLACK_TERMINATING, &BLACK_MAKEUP);
+
+// Entry: code length in the upper 4 bits, run length (or LOOKUP_INVALID) in the lower 12.
+const fn build_lookup(
+    terminating: &[(u16, u8, u16)],
+    makeup: &[(u16, u8, u16)],
+) -> [u16; 1 << LOOKUP_BITS] {
+    let code_tables = [terminating, makeup, &COMMON_MAKEUP];
+    let mut table = [LOOKUP_INVALID; 1 << LOOKUP_BITS];
+
+    let mut t = 0;
+    while t < code_tables.len() {
+        let codes = code_tables[t];
+        let mut c = 0;
+
+        while c < codes.len() {
+            let (run_length, length, code) = codes[c];
+            let shift = LOOKUP_BITS - length as u32;
+            let start = (code as usize) << shift;
+            let mut i = 0;
+
+            while i < 1 << shift {
+                table[start + i] = run_length | ((length as u16) << 12);
+                i += 1;
+            }
+
+            c += 1;
+        }
+
+        t += 1;
+    }
+
+    let mut bits = 0;
+
+    while bits < table.len() {
+        if table[bits] == LOOKUP_INVALID {
+            let mut longest_prefix = 0;
+            let mut t = 0;
+
+            while t < code_tables.len() {
+                let codes = code_tables[t];
+                let mut c = 0;
+
+                while c < codes.len() {
+                    let (_, length, code) = codes[c];
+                    let diff = (bits as u32 >> (LOOKUP_BITS - length as u32)) ^ code as u32;
+                    let prefix = length as u32 - (u32::BITS - diff.leading_zeros());
+
+                    if prefix > longest_prefix {
+                        longest_prefix = prefix;
+                    }
+
+                    c += 1;
+                }
+
+                t += 1;
+            }
+
+            table[bits] = LOOKUP_INVALID | (((longest_prefix + 1) as u16) << 12);
+        }
+
+        bits += 1;
+    }
+
+    table
+}

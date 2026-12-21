@@ -1,201 +1,3 @@
-// INITDEC, BYTEIN and DECODE follow the T.88 Annex G variant.
-pub(crate) struct ArithmeticDecoder<'a> {
-    data: &'a [u8],
-    c: u32,
-    a: u32,
-    base_pointer: u32,
-    shift_count: u32,
-}
-
-impl<'a> ArithmeticDecoder<'a> {
-    pub(crate) fn new(data: &'a [u8]) -> Self {
-        let mut decoder = ArithmeticDecoder {
-            data,
-            c: 0,
-            a: 0,
-            base_pointer: 0,
-            shift_count: 0,
-        };
-
-        decoder.initialize();
-
-        decoder
-    }
-
-    #[inline(always)]
-    pub(crate) fn read_bit(&mut self, context: &mut ArithmeticDecoderContext) -> u32 {
-        self.decode(context)
-    }
-
-    fn initialize(&mut self) {
-        self.c = ((self.current_byte() as u32) ^ 0xff) << 16;
-        self.read_byte();
-
-        self.c <<= 7;
-        self.shift_count -= 7;
-        self.a = 0x8000;
-    }
-
-    #[inline(always)]
-    fn read_byte(&mut self) {
-        if self.current_byte() == 0xff {
-            let b1 = self.next_byte();
-
-            if b1 > 0x8f {
-                self.shift_count = 8;
-            } else {
-                self.base_pointer += 1;
-                self.c = self
-                    .c
-                    .wrapping_add(0xfe00)
-                    .wrapping_sub((self.current_byte() as u32) << 9);
-                self.shift_count = 7;
-            }
-        } else {
-            self.base_pointer += 1;
-            self.c = self
-                .c
-                .wrapping_add(0xff00)
-                .wrapping_sub((self.current_byte() as u32) << 8);
-            self.shift_count = 8;
-        }
-    }
-
-    #[inline(always)]
-    fn renormalize(&mut self) {
-        while self.a & 0x8000 == 0 {
-            if self.shift_count == 0 {
-                self.read_byte();
-            }
-
-            let shifts_needed = self.a.leading_zeros() - 16;
-            let batch = shifts_needed.min(self.shift_count);
-            self.a <<= batch;
-            self.c <<= batch;
-            self.shift_count -= batch;
-        }
-    }
-
-    #[inline(always)]
-    #[allow(unused, reason = "for reference")]
-    fn exchange_lps(&mut self, context: &mut ArithmeticDecoderContext, qe_entry: &QeData) -> u32 {
-        let cond = (self.a < qe_entry.qe) as u32;
-        let inv_cond = 1 - cond;
-
-        self.a = qe_entry.qe;
-        let d = context.mps() ^ inv_cond;
-        context.xor_mps(inv_cond & (qe_entry.switch as u32));
-        let cond_u8 = cond as u8;
-        let inv_cond_u8 = inv_cond as u8;
-        context.set_index(cond_u8 * qe_entry.nmps + inv_cond_u8 * qe_entry.nlps);
-
-        d
-    }
-
-    #[inline(always)]
-    #[allow(unused, reason = "for reference")]
-    fn exchange_mps(&mut self, context: &mut ArithmeticDecoderContext, qe_entry: &QeData) -> u32 {
-        let cond = (self.a < qe_entry.qe) as u32;
-        let inv_cond = 1 - cond;
-        let d = context.mps() ^ cond;
-        context.xor_mps(cond & (qe_entry.switch as u32));
-        let cond_u8 = cond as u8;
-        let inv_cond_u8 = inv_cond as u8;
-        context.set_index(cond_u8 * qe_entry.nlps + inv_cond_u8 * qe_entry.nmps);
-        d
-    }
-
-    #[inline(always)]
-    pub(crate) fn decode(&mut self, context: &mut ArithmeticDecoderContext) -> u32 {
-        let qe_entry = &QE_TABLE[context.index() as usize];
-
-        self.a -= qe_entry.qe;
-
-        if (self.c >> 16) < self.a && self.a & 0x8000 != 0 {
-            return context.mps();
-        }
-
-        let is_lps = ((self.c >> 16) >= self.a) as u32;
-
-        let lps_mask = is_lps.wrapping_neg();
-        self.c -= (self.a << 16) & lps_mask;
-
-        let cond = (self.a < qe_entry.qe) as u32;
-
-        self.a = (self.a & !lps_mask) | (qe_entry.qe & lps_mask);
-
-        let d = context.mps() ^ cond ^ is_lps;
-
-        context.xor_mps((cond ^ is_lps) & (qe_entry.switch as u32));
-
-        let pick_nlps = ((cond ^ is_lps) as u8).wrapping_neg();
-        context.set_index(qe_entry.nmps ^ ((qe_entry.nmps ^ qe_entry.nlps) & pick_nlps));
-
-        self.renormalize();
-
-        d
-    }
-
-    #[inline(always)]
-    fn current_byte(&self) -> u8 {
-        self.data
-            .get(self.base_pointer as usize)
-            .copied()
-            .unwrap_or(0xFF)
-    }
-
-    #[inline(always)]
-    fn next_byte(&self) -> u8 {
-        self.data
-            .get((self.base_pointer + 1) as usize)
-            .copied()
-            .unwrap_or(0xFF)
-    }
-}
-
-#[derive(Copy, Clone, Debug, Default)]
-pub(crate) struct ArithmeticDecoderContext(u8);
-
-impl ArithmeticDecoderContext {
-    #[inline(always)]
-    pub(crate) fn index(self) -> u32 {
-        (self.0 & 0x7F) as u32
-    }
-
-    #[inline(always)]
-    pub(crate) fn mps(self) -> u32 {
-        (self.0 >> 7) as u32
-    }
-
-    #[inline(always)]
-    fn set_index(&mut self, index: u8) {
-        self.0 = (self.0 & 0x80) | index;
-    }
-
-    #[inline(always)]
-    fn xor_mps(&mut self, val: u32) {
-        self.0 ^= ((val & 1) << 7) as u8;
-    }
-
-    #[inline(always)]
-    pub(crate) fn reset(&mut self) {
-        self.0 = 0;
-    }
-
-    #[inline(always)]
-    pub(crate) fn reset_with_index(&mut self, index: u8) {
-        self.0 = index;
-    }
-}
-
-#[derive(Debug, Clone, Copy)]
-struct QeData {
-    qe: u32,
-    nmps: u8,
-    nlps: u8,
-    switch: bool,
-}
-
 macro_rules! qe {
     ($($qe:expr, $nmps:expr, $nlps:expr, $switch:expr),+ $(,)?) => {
         [
@@ -261,3 +63,172 @@ static QE_TABLE: [QeData; 47] = qe!(
     0x0001, 45, 43, false,
     0x5601, 46, 46, false,
 );
+
+// INITDEC, BYTEIN and DECODE follow the T.88 Annex G variant.
+pub(crate) struct ArithmeticDecoder<'a> {
+    data: &'a [u8],
+    c: u32,
+    a: u32,
+    base_pointer: u32,
+    shift_count: u32,
+}
+
+impl<'a> ArithmeticDecoder<'a> {
+    pub(crate) fn new(data: &'a [u8]) -> Self {
+        let mut decoder = ArithmeticDecoder {
+            data,
+            c: 0,
+            a: 0,
+            base_pointer: 0,
+            shift_count: 0,
+        };
+
+        decoder.initialize();
+
+        decoder
+    }
+
+    #[inline(always)]
+    pub(crate) fn read_bit(&mut self, context: &mut ArithmeticDecoderContext) -> u32 {
+        self.decode(context)
+    }
+
+    #[inline(always)]
+    fn decode(&mut self, context: &mut ArithmeticDecoderContext) -> u32 {
+        let qe_entry = &QE_TABLE[context.index() as usize];
+
+        self.a -= qe_entry.qe;
+
+        if (self.c >> 16) < self.a && self.a & 0x8000 != 0 {
+            return context.mps();
+        }
+
+        let is_lps = ((self.c >> 16) >= self.a) as u32;
+
+        let lps_mask = is_lps.wrapping_neg();
+        self.c -= (self.a << 16) & lps_mask;
+
+        let cond = (self.a < qe_entry.qe) as u32;
+
+        self.a = (self.a & !lps_mask) | (qe_entry.qe & lps_mask);
+
+        let d = context.mps() ^ cond ^ is_lps;
+
+        context.xor_mps((cond ^ is_lps) & (qe_entry.switch as u32));
+
+        let pick_nlps = ((cond ^ is_lps) as u8).wrapping_neg();
+        context.set_index(qe_entry.nmps ^ ((qe_entry.nmps ^ qe_entry.nlps) & pick_nlps));
+
+        self.renormalize();
+
+        d
+    }
+
+    fn initialize(&mut self) {
+        self.c = ((self.current_byte() as u32) ^ 0xff) << 16;
+        self.read_byte();
+
+        self.c <<= 7;
+        self.shift_count -= 7;
+        self.a = 0x8000;
+    }
+
+    #[inline(always)]
+    fn read_byte(&mut self) {
+        if self.current_byte() == 0xff {
+            let b1 = self.next_byte();
+
+            if b1 > 0x8f {
+                self.shift_count = 8;
+            } else {
+                self.base_pointer += 1;
+                self.c = self
+                    .c
+                    .wrapping_add(0xfe00)
+                    .wrapping_sub((self.current_byte() as u32) << 9);
+                self.shift_count = 7;
+            }
+        } else {
+            self.base_pointer += 1;
+            self.c = self
+                .c
+                .wrapping_add(0xff00)
+                .wrapping_sub((self.current_byte() as u32) << 8);
+            self.shift_count = 8;
+        }
+    }
+
+    #[inline(always)]
+    fn renormalize(&mut self) {
+        while self.a & 0x8000 == 0 {
+            if self.shift_count == 0 {
+                self.read_byte();
+            }
+
+            let shifts_needed = self.a.leading_zeros() - 16;
+            let batch = shifts_needed.min(self.shift_count);
+            self.a <<= batch;
+            self.c <<= batch;
+            self.shift_count -= batch;
+        }
+    }
+
+    #[inline(always)]
+    fn current_byte(&self) -> u8 {
+        self.data
+            .get(self.base_pointer as usize)
+            .copied()
+            .unwrap_or(0xFF)
+    }
+
+    #[inline(always)]
+    fn next_byte(&self) -> u8 {
+        self.data
+            .get((self.base_pointer + 1) as usize)
+            .copied()
+            .unwrap_or(0xFF)
+    }
+}
+
+#[derive(Copy, Clone, Debug, Default)]
+pub(crate) struct ArithmeticDecoderContext(u8);
+
+impl ArithmeticDecoderContext {
+    #[inline(always)]
+    pub(crate) fn reset(&mut self) {
+        self.0 = 0;
+    }
+
+    #[inline(always)]
+    pub(crate) fn reset_with_index(&mut self, index: u8) {
+        self.0 = index;
+    }
+
+    #[inline(always)]
+    fn index(self) -> u32 {
+        (self.0 & 0x7F) as u32
+    }
+
+    #[inline(always)]
+    fn mps(self) -> u32 {
+        (self.0 >> 7) as u32
+    }
+
+    #[inline(always)]
+    fn set_index(&mut self, index: u8) {
+        self.0 = (self.0 & 0x80) | index;
+    }
+
+    #[inline(always)]
+    fn xor_mps(&mut self, val: u32) {
+        self.0 ^= ((val & 1) << 7) as u8;
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+struct QeData {
+    qe: u32,
+    nmps: u8,
+    nlps: u8,
+    switch: bool,
+}

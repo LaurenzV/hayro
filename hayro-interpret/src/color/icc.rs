@@ -6,25 +6,8 @@ use moxcms::{
 use std::fmt::{Debug, Formatter};
 use std::sync::{Arc, OnceLock};
 
-struct ICCColorRepr {
-    number_components: usize,
-    is_srgb: bool,
-    is_lab: bool,
-    src_profile: Option<ColorProfile>,
-    src_layout: Layout,
-    transform_u8: OnceLock<Option<Arc<Transform8BitExecutor>>>,
-    transform_in_place_u8: Option<Arc<dyn InPlaceTransformExecutor<u8> + Send + Sync>>,
-    transform_in_place_luma_u8: Option<Arc<dyn InPlaceTransformExecutor<u8> + Send + Sync>>,
-}
-
 #[derive(Clone)]
 pub(crate) struct ICCProfile(Arc<ICCColorRepr>);
-
-impl Debug for ICCProfile {
-    fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
-        write!(f, "ICCColor {{..}}")
-    }
-}
 
 impl ICCProfile {
     pub(super) fn new(profile: &[u8], number_components: usize) -> Option<Self> {
@@ -142,6 +125,12 @@ impl ICCProfile {
     }
 }
 
+impl Debug for ICCProfile {
+    fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
+        write!(f, "ICCColor {{..}}")
+    }
+}
+
 impl ToRgb for ICCProfile {
     fn convert(&self, input: &[u8], output: &mut [u8]) -> Option<()> {
         self.transform_u8()?.transform(input, output).ok()?;
@@ -172,4 +161,15 @@ impl ToLuma for ICCProfile {
 
         Some(())
     }
+}
+
+struct ICCColorRepr {
+    number_components: usize,
+    is_srgb: bool,
+    is_lab: bool,
+    src_profile: Option<ColorProfile>,
+    src_layout: Layout,
+    transform_u8: OnceLock<Option<Arc<Transform8BitExecutor>>>,
+    transform_in_place_u8: Option<Arc<dyn InPlaceTransformExecutor<u8> + Send + Sync>>,
+    transform_in_place_luma_u8: Option<Arc<dyn InPlaceTransformExecutor<u8> + Send + Sync>>,
 }

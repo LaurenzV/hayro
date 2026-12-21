@@ -13,6 +13,12 @@ impl Transform {
     /// The identity transform.
     pub const IDENTITY: Self = Self::scale(1.0);
 
+    /// Get the coefficients of the transform.
+    #[inline(always)]
+    pub const fn as_coeffs(self) -> [f64; 6] {
+        self.0
+    }
+
     #[inline(always)]
     pub(crate) const fn new(c: [f64; 6]) -> Self {
         Self(c)
@@ -30,12 +36,6 @@ impl Transform {
     #[inline(always)]
     pub(crate) const fn translate(p: (f64, f64)) -> Self {
         Self([1.0, 0.0, 0.0, 1.0, p.0, p.1])
-    }
-
-    /// Get the coefficients of the transform.
-    #[inline(always)]
-    pub const fn as_coeffs(self) -> [f64; 6] {
-        self.0
     }
 }
 

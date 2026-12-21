@@ -1,44 +1,13 @@
 use crate::WORKSPACE_PATH;
 use crate::harness::runner::{Outcome, Test};
+use crate::render::{load_pdf, read, render_pages};
+use hayro::RenderSettings;
 use hayro::hayro_interpret::InterpreterSettings;
-use hayro::{RenderSettings, render_pdf};
 use hayro_jpeg2000::{DecodeSettings, Image};
 use hayro_syntax::metadata::Metadata;
 use hayro_syntax::object::{DateTime, Dict, ObjectIdentifier, Stream};
 use hayro_syntax::{DecryptionError, LoadPdfError, Pdf};
 use std::sync::Barrier;
-
-fn load_pdf(file: &[u8]) {
-    let pdf = Pdf::new(file.to_vec());
-
-    if let Ok(pdf) = pdf {
-        let _pixmaps = render_pdf(
-            &pdf,
-            1.0,
-            InterpreterSettings::default(),
-            &RenderSettings::default(),
-            None,
-        );
-    }
-}
-
-fn load_jbig2(file: &[u8]) {
-    if let Ok(file) = hayro_jbig2::File::new(file, &hayro_jbig2::DecodeSettings::default()) {
-        for page in file.pages() {
-            let _ = page.decode();
-        }
-    }
-}
-
-fn load_jpeg2000(file: &[u8]) {
-    use image::ImageDecoder;
-
-    let settings = DecodeSettings::default();
-    if let Ok(image) = Image::new(file, &settings) {
-        let mut buf = vec![0_u8; image.total_bytes() as usize];
-        let _ = image.read_image(&mut buf);
-    }
-}
 
 pub(crate) fn tests() -> Vec<Test> {
     let dir = WORKSPACE_PATH.join("pdfs/load");
@@ -50,7 +19,7 @@ pub(crate) fn tests() -> Vec<Test> {
 
     let files = files.into_iter().filter_map(|path| {
         let loader: fn(&[u8]) = match path.extension()?.to_str()? {
-            "pdf" => load_pdf,
+            "pdf" => load_and_render_pdf,
             "jb2" => load_jbig2,
             "jp2" => load_jpeg2000,
             _ => return None,
@@ -99,13 +68,39 @@ pub(crate) fn tests() -> Vec<Test> {
         .collect()
 }
 
-fn read(path: &str) -> Vec<u8> {
-    std::fs::read(WORKSPACE_PATH.join(path)).unwrap()
+fn load_and_render_pdf(file: &[u8]) {
+    let pdf = Pdf::new(file.to_vec());
+
+    if let Ok(pdf) = pdf {
+        let _pixmaps = render_pages(
+            &pdf,
+            &InterpreterSettings::default(),
+            &RenderSettings::default(),
+            None,
+        );
+    }
+}
+
+fn load_jbig2(file: &[u8]) {
+    if let Ok(file) = hayro_jbig2::File::new(file, &hayro_jbig2::DecodeSettings::default()) {
+        for page in file.pages() {
+            let _ = page.decode();
+        }
+    }
+}
+
+fn load_jpeg2000(file: &[u8]) {
+    use image::ImageDecoder;
+
+    let settings = DecodeSettings::default();
+    if let Ok(image) = Image::new(file, &settings) {
+        let mut buf = vec![0_u8; image.total_bytes() as usize];
+        let _ = image.read_image(&mut buf);
+    }
 }
 
 fn metadata_in_object_stream() {
-    let file = &read("pdfs/custom/metadata_in_object_stream_encrypted.pdf");
-    let pdf = Pdf::new(file.to_vec()).unwrap();
+    let pdf = load_pdf("pdfs/custom/metadata_in_object_stream_encrypted.pdf");
 
     let expected = Metadata {
         creation_date: Some(DateTime {
@@ -144,24 +139,15 @@ fn concurrent_object_stream_resolution() {
 
     for _ in 0..32 {
         let pdf = Pdf::new(data.to_vec()).unwrap();
-        let barrier = Barrier::new(8);
 
-        std::thread::scope(|scope| {
-            for thread in 0..8 {
-                let pdf = &pdf;
-                let barrier = &barrier;
-                scope.spawn(move || {
-                    barrier.wait();
-
-                    for offset in 0..24 {
-                        let number = 6 + (thread * 12 + offset) % 24;
-                        let value = pdf
-                            .xref()
-                            .get::<Dict<'_>>(ObjectIdentifier::new(number, 0))
-                            .and_then(|dict| dict.get::<u32>(b"V"));
-                        assert_eq!(value, Some(100 + number));
-                    }
-                });
+        run_concurrently(|thread| {
+            for offset in 0..24 {
+                let number = 6 + (thread * 12 + offset) % 24;
+                let value = pdf
+                    .xref()
+                    .get::<Dict<'_>>(ObjectIdentifier::new(number, 0))
+                    .and_then(|dict| dict.get::<u32>(b"V"));
+                assert_eq!(value, Some(100 + number));
             }
         });
     }
@@ -172,23 +158,14 @@ fn concurrent_xref_repair_does_not_panic() {
 
     for _ in 0..32 {
         let pdf = Pdf::new(data.to_vec()).unwrap();
-        let barrier = Barrier::new(8);
 
-        std::thread::scope(|scope| {
-            for thread in 0..8 {
-                let pdf = &pdf;
-                let barrier = &barrier;
-                scope.spawn(move || {
-                    barrier.wait();
-
-                    if thread % 2 == 0 {
-                        let _ = pdf
-                            .xref()
-                            .get::<Dict<'_>>(ObjectIdentifier::new(3 + thread, 0));
-                    } else {
-                        assert!(pdf.xref().get::<Dict<'_>>(pdf.xref().root_id()).is_some());
-                    }
-                });
+        run_concurrently(|thread| {
+            if thread % 2 == 0 {
+                let _ = pdf
+                    .xref()
+                    .get::<Dict<'_>>(ObjectIdentifier::new(3 + thread, 0));
+            } else {
+                assert!(pdf.xref().get::<Dict<'_>>(pdf.xref().root_id()).is_some());
             }
         });
 
@@ -205,27 +182,40 @@ fn concurrent_xref_repair_retries_original_entries() {
 
     for _ in 0..32 {
         let pdf = Pdf::new(data.to_vec()).unwrap();
-        let barrier = Barrier::new(8);
 
-        std::thread::scope(|scope| {
-            for thread in 0..8 {
-                let pdf = &pdf;
-                let barrier = &barrier;
-                scope.spawn(move || {
-                    barrier.wait();
-
-                    for offset in 0..8 {
-                        let number = 3 + (thread + offset) % 8;
-                        let value = pdf
-                            .xref()
-                            .get::<Dict<'_>>(ObjectIdentifier::new(number, 0))
-                            .and_then(|dict| dict.get::<u32>(b"V"));
-                        assert_eq!(value, Some(100 + number));
-                    }
-                });
+        run_concurrently(|thread| {
+            for offset in 0..8 {
+                let number = 3 + (thread + offset) % 8;
+                let value = pdf
+                    .xref()
+                    .get::<Dict<'_>>(ObjectIdentifier::new(number, 0))
+                    .and_then(|dict| dict.get::<u32>(b"V"));
+                assert_eq!(value, Some(100 + number));
             }
         });
     }
+}
+
+fn run_concurrently(f: impl Fn(u32) + Sync) {
+    let barrier = Barrier::new(8);
+
+    std::thread::scope(|scope| {
+        let handles: Vec<_> = (0..8)
+            .map(|thread| {
+                let (f, barrier) = (&f, &barrier);
+                scope.spawn(move || {
+                    barrier.wait();
+                    f(thread);
+                })
+            })
+            .collect();
+
+        for handle in handles {
+            if let Err(payload) = handle.join() {
+                std::panic::resume_unwind(payload);
+            }
+        }
+    });
 }
 
 fn jbig2_globals_chain() {
@@ -269,11 +259,23 @@ fn encrypted_unknown_cfm() {
 }
 
 fn encrypted_no_metadata_encryption() {
-    let pdf = Pdf::new(read("pdfs/custom/encrypted_no_metadata_encryption.pdf")).unwrap();
+    let pdf = load_pdf("pdfs/custom/encrypted_no_metadata_encryption.pdf");
     let stream = pdf
         .xref()
         .get::<Stream<'_>>(ObjectIdentifier::new(6, 0))
         .unwrap();
 
     assert!(stream.decoded().unwrap().starts_with(b"<?xpacket begin="));
+}
+
+#[expect(dead_code)]
+fn load_errors_are_exhaustive(error: &LoadPdfError) {
+    match error {
+        LoadPdfError::Decryption(d) => match d {
+            DecryptionError::PasswordProtected => {}
+            DecryptionError::InvalidEncryption => {}
+            DecryptionError::UnsupportedAlgorithm => {}
+        },
+        LoadPdfError::Invalid => {}
+    }
 }

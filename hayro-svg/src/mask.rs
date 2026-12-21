@@ -7,18 +7,6 @@ use image::DynamicImage;
 use kurbo::{Affine, Rect, Shape};
 use std::sync::Arc;
 
-pub(crate) struct ImageLuminanceMask {
-    pub(crate) image: DynamicImage,
-    pub(crate) transform: Affine,
-    pub(crate) interpolate: bool,
-}
-
-#[derive(Clone)]
-pub(crate) enum MaskKind<'a> {
-    SoftMask(SoftMask<'a>),
-    Image(Arc<ImageLuminanceMask>),
-}
-
 impl<'a> SvgRenderer<'a> {
     pub(crate) fn get_mask_id(&mut self, mask: MaskKind<'a>) -> Id {
         match mask {
@@ -54,10 +42,8 @@ impl<'a> SvgRenderer<'a> {
         self.xml.start_element("defs");
         self.xml.write_attribute("id", "mask");
 
-        let masks = self.masks.clone();
-
-        for (id, mask) in masks.iter() {
-            if let MaskKind::SoftMask(mask) = mask
+        for (id, mask) in self.masks.entries() {
+            if let MaskKind::SoftMask(mask) = &mask
                 && let Some(transfer_function) = mask.transfer_function()
             {
                 self.write_transfer_function_filter(
@@ -159,6 +145,18 @@ impl<'a> SvgRenderer<'a> {
         self.xml.end_element();
         self.xml.end_element();
     }
+}
+
+#[derive(Clone)]
+pub(crate) enum MaskKind<'a> {
+    SoftMask(SoftMask<'a>),
+    Image(Arc<ImageLuminanceMask>),
+}
+
+pub(crate) struct ImageLuminanceMask {
+    pub(crate) image: DynamicImage,
+    pub(crate) transform: Affine,
+    pub(crate) interpolate: bool,
 }
 
 fn sampled_transfer_function(transfer_function: &TransferFunction) -> String {

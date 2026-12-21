@@ -1,8 +1,6 @@
-use alloc::vec::Vec;
-
 use super::{
-    AdaptiveTemplatePixel, RefinementTemplate, RegionBitmap, RegionSegmentInfo,
-    parse_refinement_at_pixels, parse_region_segment_info,
+    AdaptiveTemplatePixel, RefinementConfig, RefinementTemplate, RegionSegmentInfo,
+    parse_region_segment_info,
 };
 use crate::DecodeState;
 use crate::arithmetic_decoder::{ArithmeticDecoder, ArithmeticDecoderContext};
@@ -13,28 +11,6 @@ use crate::error::{FormatError, OverflowError, ParseError, RegionError, Result, 
 use crate::reader::Reader;
 
 pub(crate) fn decode(
-    header: &GenericRefinementRegionHeader<'_>,
-    reference: &Bitmap,
-    ctx: &mut DecodeState<'_>,
-) -> Result<RegionBitmap> {
-    let mut region = Bitmap::new_with(
-        header.region_info.width,
-        header.region_info.height,
-        header.region_info.x_location,
-        header.region_info.y_location,
-        false,
-        &mut ctx.budget,
-    )?;
-
-    decode_into(header, reference, &mut region, ctx)?;
-
-    Ok(RegionBitmap {
-        bitmap: region,
-        combination_operator: header.region_info.combination_operator,
-    })
-}
-
-pub(crate) fn decode_into(
     header: &GenericRefinementRegionHeader<'_>,
     reference: &Bitmap,
     region: &mut Bitmap,
@@ -64,20 +40,19 @@ pub(crate) fn decode_into(
         .ok_or(OverflowError::ReferenceOffset)?;
 
     let mut decoder = ArithmeticDecoder::new(data);
-    let num_context_bits = header.template.context_bits();
+    let num_context_bits = header.refinement.template.context_bits();
     ctx.contexts.clear();
     ctx.contexts
         .resize(1 << num_context_bits, ArithmeticDecoderContext::default());
 
     decode_bitmap(
         &mut decoder,
-        &mut ctx.contexts,
+        ctx.contexts,
         region,
         reference,
         reference_dx,
         reference_dy,
-        header.template,
-        &header.adaptive_template_pixels,
+        &header.refinement,
         header.tpgron,
         ctx.cancel,
     )?;
@@ -88,9 +63,8 @@ pub(crate) fn decode_into(
 #[derive(Debug, Clone)]
 pub(crate) struct GenericRefinementRegionHeader<'a> {
     pub(crate) region_info: RegionSegmentInfo,
-    pub(crate) template: RefinementTemplate,
+    pub(crate) refinement: RefinementConfig,
     pub(crate) tpgron: bool,
-    pub(crate) adaptive_template_pixels: Vec<AdaptiveTemplatePixel>,
     pub(crate) data: &'a [u8],
 }
 
@@ -105,35 +79,133 @@ pub(crate) fn parse<'a>(
         bail!(FormatError::ReservedBits);
     }
 
-    let template = RefinementTemplate::from_byte(flags);
     let tpgron = flags & 0x02 != 0;
-    let adaptive_template_pixels = if template == RefinementTemplate::Template0 {
-        parse_refinement_at_pixels(reader)?
-    } else {
-        Vec::new()
-    };
+    let refinement = RefinementConfig::parse(reader, RefinementTemplate::from_byte(flags))?;
     let data = reader.tail().ok_or(ParseError::UnexpectedEof)?;
 
     Ok(GenericRefinementRegionHeader {
         region_info,
-        template,
+        refinement,
         tpgron,
-        adaptive_template_pixels,
         data,
     })
 }
 
-fn has_default_at_pixels(at_pixels: &[AdaptiveTemplatePixel]) -> bool {
-    at_pixels.len() >= 2
-        && at_pixels[0].x == -1
-        && at_pixels[0].y == -1
-        && at_pixels[1].x == -1
-        && at_pixels[1].y == -1
+pub(crate) fn decode_bitmap(
+    decoder: &mut ArithmeticDecoder<'_>,
+    contexts: &mut [ArithmeticDecoderContext],
+    region: &mut Bitmap,
+    reference: &Bitmap,
+    reference_dx: i32,
+    reference_dy: i32,
+    config: &RefinementConfig,
+    tpgron: bool,
+    cancel: Cancel<'_>,
+) -> Result<()> {
+    let gr_template = config.template;
+    macro_rules! refinement_decode_loop {
+        ($gatherer:expr, $tpgron:expr, $sltp_context:expr, $gather:expr) => {{
+            let gatherer: &mut RefinementContextGatherer<'_> = $gatherer;
+            let width = region.width;
+            let height = region.height;
+
+            let mut ltp = false;
+            let check_mask = row_mask(width);
+
+            for y in 0..height {
+                if decoder.is_exhausted() {
+                    bail!(ParseError::UnexpectedEof);
+                }
+
+                if y & check_mask == check_mask {
+                    cancel.check()?;
+                }
+
+                if $tpgron {
+                    let sltp = decoder.read_bit(&mut contexts[$sltp_context as usize]);
+                    ltp = ltp != (sltp != 0);
+                }
+
+                gatherer.start_row(region, reference, y);
+
+                if !ltp {
+                    for x in 0..width {
+                        gatherer.maybe_reload_buffers(region, reference, x);
+                        let context = ($gather)(gatherer, region, reference, x) as usize;
+                        let pixel = decoder.read_bit(&mut contexts[context]);
+                        let value = pixel as u8;
+
+                        if value != 0 {
+                            region.set_pixel(x, y, value);
+                            gatherer.update_current_row(x, value);
+                        }
+                    }
+                } else {
+                    for x in 0..width {
+                        gatherer.maybe_reload_buffers(region, reference, x);
+
+                        let context = ($gather)(gatherer, region, reference, x) as usize;
+
+                        if gatherer.tpgr_all_same(x) {
+                            let val = gatherer.ref_center_pixel(x);
+
+                            if val != 0 {
+                                region.set_pixel(x, y, val);
+                                gatherer.update_current_row(x, val);
+                            }
+                        } else {
+                            let pixel = decoder.read_bit(&mut contexts[context]);
+                            let value = pixel as u8;
+
+                            if value != 0 {
+                                region.set_pixel(x, y, value);
+                                gatherer.update_current_row(x, value);
+                            }
+                        }
+                    }
+                }
+            }
+        }};
+    }
+
+    let mut gatherer = RefinementContextGatherer::new(config, reference_dx, reference_dy);
+
+    let sltp_context: u16 = match gr_template {
+        RefinementTemplate::Template0 => 0b0000000010000,
+        RefinementTemplate::Template1 => 0b0000001000,
+    };
+
+    match gr_template {
+        RefinementTemplate::Template0 if gatherer.use_default_at => refinement_decode_loop!(
+            &mut gatherer,
+            tpgron,
+            sltp_context,
+            RefinementContextGatherer::gather_template0_default
+        ),
+        RefinementTemplate::Template0 => refinement_decode_loop!(
+            &mut gatherer,
+            tpgron,
+            sltp_context,
+            RefinementContextGatherer::gather_template0_custom
+        ),
+        RefinementTemplate::Template1 => refinement_decode_loop!(
+            &mut gatherer,
+            tpgron,
+            sltp_context,
+            RefinementContextGatherer::gather_template1
+        ),
+    }
+
+    Ok(())
 }
 
-pub(crate) struct RefinementContextGatherer<'a> {
+const SHIFT_MASK_T0_DEFAULT: u16 = 0b1_1001_1011_0110;
+const SHIFT_MASK_T0_CUSTOM: u16 = 0b0_1000_1011_0110;
+const SHIFT_MASK_T1: u16 = 0b11_0001_1010;
+
+struct RefinementContextGatherer<'a> {
     template: RefinementTemplate,
-    at_pixels: &'a [AdaptiveTemplatePixel],
+    at_pixels: &'a [AdaptiveTemplatePixel; 2],
     use_default_at: bool,
     reference_dx: i32,
     reference_dy: i32,
@@ -148,25 +220,18 @@ pub(crate) struct RefinementContextGatherer<'a> {
     ctx: u16,
 }
 
-const SHIFT_MASK_T0_DEFAULT: u16 = 0b1_1001_1011_0110;
-const SHIFT_MASK_T0_CUSTOM: u16 = 0b0_1000_1011_0110;
-const SHIFT_MASK_T1: u16 = 0b11_0001_1010;
-
 impl<'a> RefinementContextGatherer<'a> {
-    pub(crate) fn new(
-        template: RefinementTemplate,
-        at_pixels: &'a [AdaptiveTemplatePixel],
-        reference_dx: i32,
-        reference_dy: i32,
-    ) -> Self {
+    fn new(config: &'a RefinementConfig, reference_dx: i32, reference_dy: i32) -> Self {
         // Larger offsets put all reference pixels outside the bitmap; clamping keeps coordinates in `i32`.
         const MAX_OFFSET: i32 = 4 * MAX_DIMENSION as i32;
+        const NOMINAL_AT_PIXELS: [AdaptiveTemplatePixel; 2] =
+            [AdaptiveTemplatePixel { x: -1, y: -1 }; 2];
 
-        let use_default_at =
-            template == RefinementTemplate::Template0 && has_default_at_pixels(at_pixels);
+        let use_default_at = config.template == RefinementTemplate::Template0
+            && config.at_pixels == NOMINAL_AT_PIXELS;
         Self {
-            template,
-            at_pixels,
+            template: config.template,
+            at_pixels: &config.at_pixels,
             use_default_at,
             reference_dx: reference_dx.clamp(-MAX_OFFSET, MAX_OFFSET),
             reference_dy: reference_dy.clamp(-MAX_OFFSET, MAX_OFFSET),
@@ -182,7 +247,7 @@ impl<'a> RefinementContextGatherer<'a> {
         }
     }
 
-    pub(crate) fn start_row(&mut self, region: &Bitmap, reference: &Bitmap, y: u32) {
+    fn start_row(&mut self, region: &Bitmap, reference: &Bitmap, y: u32) {
         self.reg_y = y;
 
         self.reg_cur_x = 0;
@@ -240,7 +305,7 @@ impl<'a> RefinementContextGatherer<'a> {
     }
 
     #[inline(always)]
-    pub(crate) fn maybe_reload_buffers(&mut self, region: &Bitmap, reference: &Bitmap, x: u32) {
+    fn maybe_reload_buffers(&mut self, region: &Bitmap, reference: &Bitmap, x: u32) {
         if x + 1 >= self.reg_cur_x + WORD_BITS {
             let new_start = x.saturating_sub(1);
             self.reg_cur_x = new_start;
@@ -284,7 +349,7 @@ impl<'a> RefinementContextGatherer<'a> {
     }
 
     #[inline(always)]
-    pub(crate) fn tpgr_all_same(&self, x: u32) -> bool {
+    fn tpgr_all_same(&self, x: u32) -> bool {
         let rbx = self.reference_buffer_x(x);
 
         // The buffers are reloaded so that the pixels left and right of `rbx` always lie within them.
@@ -305,14 +370,14 @@ impl<'a> RefinementContextGatherer<'a> {
     }
 
     #[inline(always)]
-    pub(crate) fn ref_center_pixel(&self, x: u32) -> u8 {
+    fn ref_center_pixel(&self, x: u32) -> u8 {
         let rbx = self.reference_buffer_x(x);
 
         ContextGatherer::get_buf_pixel(self.ref_cur, rbx) as u8
     }
 
     #[inline(always)]
-    pub(crate) fn update_current_row(&mut self, x: u32, value: u8) {
+    fn update_current_row(&mut self, x: u32, value: u8) {
         let bx = x - self.reg_cur_x;
         debug_assert!(bx < WORD_BITS);
         let bit_pos = WORD_SHIFT - bx;
@@ -380,117 +445,4 @@ impl<'a> RefinementContextGatherer<'a> {
         self.ctx = ((self.ctx << 1) & SHIFT_MASK_T1) | new_pixels;
         self.ctx
     }
-}
-
-pub(crate) fn decode_bitmap(
-    decoder: &mut ArithmeticDecoder<'_>,
-    contexts: &mut [ArithmeticDecoderContext],
-    region: &mut Bitmap,
-    reference: &Bitmap,
-    reference_dx: i32,
-    reference_dy: i32,
-    gr_template: RefinementTemplate,
-    adaptive_template_pixels: &[AdaptiveTemplatePixel],
-    tpgron: bool,
-    cancel: Cancel<'_>,
-) -> Result<()> {
-    macro_rules! refinement_decode_loop {
-        ($gatherer:expr, $tpgron:expr, $sltp_context:expr, $gather:expr) => {{
-            let gatherer: &mut RefinementContextGatherer<'_> = $gatherer;
-            let width = region.width;
-            let height = region.height;
-
-            let mut ltp = false;
-            let check_mask = row_mask(width);
-
-            for y in 0..height {
-                if decoder.is_exhausted() {
-                    bail!(ParseError::UnexpectedEof);
-                }
-
-                if y & check_mask == check_mask {
-                    cancel.check()?;
-                }
-
-                if $tpgron {
-                    let sltp = decoder.read_bit(&mut contexts[$sltp_context as usize]);
-                    ltp = ltp != (sltp != 0);
-                }
-
-                gatherer.start_row(region, reference, y);
-
-                if !ltp {
-                    for x in 0..width {
-                        gatherer.maybe_reload_buffers(region, reference, x);
-                        let context = ($gather)(gatherer, region, reference, x) as usize;
-                        let pixel = decoder.read_bit(&mut contexts[context]);
-                        let value = pixel as u8;
-
-                        if value != 0 {
-                            region.set_pixel(x, y, value);
-                            gatherer.update_current_row(x, value);
-                        }
-                    }
-                } else {
-                    for x in 0..width {
-                        gatherer.maybe_reload_buffers(region, reference, x);
-
-                        let context = ($gather)(gatherer, region, reference, x) as usize;
-
-                        if gatherer.tpgr_all_same(x) {
-                            let val = gatherer.ref_center_pixel(x);
-
-                            if val != 0 {
-                                region.set_pixel(x, y, val);
-                                gatherer.update_current_row(x, val);
-                            }
-                        } else {
-                            let pixel = decoder.read_bit(&mut contexts[context]);
-                            let value = pixel as u8;
-
-                            if value != 0 {
-                                region.set_pixel(x, y, value);
-                                gatherer.update_current_row(x, value);
-                            }
-                        }
-                    }
-                }
-            }
-        }};
-    }
-
-    let mut gatherer = RefinementContextGatherer::new(
-        gr_template,
-        adaptive_template_pixels,
-        reference_dx,
-        reference_dy,
-    );
-
-    let sltp_context: u16 = match gr_template {
-        RefinementTemplate::Template0 => 0b0000000010000,
-        RefinementTemplate::Template1 => 0b0000001000,
-    };
-
-    match gr_template {
-        RefinementTemplate::Template0 if gatherer.use_default_at => refinement_decode_loop!(
-            &mut gatherer,
-            tpgron,
-            sltp_context,
-            RefinementContextGatherer::gather_template0_default
-        ),
-        RefinementTemplate::Template0 => refinement_decode_loop!(
-            &mut gatherer,
-            tpgron,
-            sltp_context,
-            RefinementContextGatherer::gather_template0_custom
-        ),
-        RefinementTemplate::Template1 => refinement_decode_loop!(
-            &mut gatherer,
-            tpgron,
-            sltp_context,
-            RefinementContextGatherer::gather_template1
-        ),
-    }
-
-    Ok(())
 }

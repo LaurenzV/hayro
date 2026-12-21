@@ -125,6 +125,10 @@ fn read_stream(stream: &str) -> Vec<u8> {
 fn decode(stream: &str, settings: &DecodeSettings) -> Result<Decoded, String> {
     let data = read_stream(stream);
     let image = Image::new(&data, settings).map_err(|e| e.to_string())?;
+    decode_image(&image)
+}
+
+fn decode_image<'a>(image: &'a Image<'a>) -> Result<Decoded, String> {
     let (width, height) = (image.width(), image.height());
     let mut ctx = DecoderContext::default();
     let decoded = image.decode(&mut ctx).map_err(|e| e.to_string())?;
@@ -197,6 +201,19 @@ fn check_with(stream: &str, settings: DecodeSettings, expected: Reference) {
 fn check_components(stream: &str, expected: Reference) {
     let actual = decode(stream, &DecodeSettings::default())
         .unwrap_or_else(|e| panic!("{stream}: decoding failed: {e}"));
+    compare_components(stream, &actual, expected);
+}
+
+fn check_codestream_components(stream: &str, color_channels: u8, expected: Reference) {
+    let data = read_stream(stream);
+    let actual = Image::from_codestream(&data, color_channels, &DecodeSettings::default())
+        .map_err(|e| e.to_string())
+        .and_then(|image| decode_image(&image))
+        .unwrap_or_else(|e| panic!("{stream}: decoding failed: {e}"));
+    compare_components(stream, &actual, expected);
+}
+
+fn compare_components(stream: &str, actual: &Decoded, expected: Reference) {
     let (width, channels) = (actual.width as usize, actual.channels);
     let samples = actual
         .samples
