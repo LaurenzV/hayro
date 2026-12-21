@@ -1,7 +1,7 @@
 use super::ToRgb;
 use super::icc::ICCProfile;
 use hayro_syntax::object::Dict;
-use hayro_syntax::object::dict::keys::{BLACK_POINT, RANGE, WHITE_POINT};
+use hayro_syntax::object::dict::keys::{RANGE, WHITE_POINT};
 use moxcms::{ColorProfile, Xyzd};
 
 #[derive(Debug, Clone)]
@@ -13,7 +13,6 @@ pub(crate) struct Lab {
 impl Lab {
     pub(super) fn new(dict: &Dict<'_>) -> Option<Self> {
         let white_point = dict.get::<[f32; 3]>(WHITE_POINT).unwrap_or([1.0, 1.0, 1.0]);
-        let _black_point = dict.get::<[f32; 3]>(BLACK_POINT).unwrap_or([0.0, 0.0, 0.0]);
         let range = dict
             .get::<[f32; 4]>(RANGE)
             .unwrap_or([-100.0, 100.0, -100.0, 100.0]);

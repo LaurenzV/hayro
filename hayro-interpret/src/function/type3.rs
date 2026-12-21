@@ -63,16 +63,6 @@ impl Type3 {
         self.functions[index].eval(&[interval.map(input, self.encode[index])], output)
     }
 
-    fn find_interval(&self, x: f32) -> usize {
-        let inner = &self.bounds[1..self.bounds.len() - 1];
-
-        if inner.first() == Some(&self.bounds[0]) && x == self.bounds[0] {
-            return 0;
-        }
-
-        inner.partition_point(|bound| *bound <= x)
-    }
-
     pub(crate) fn stitching_bounds(&self) -> Vec<f32> {
         let mut stitching_bounds = self.bounds[1..self.bounds.len() - 1].to_vec();
 
@@ -107,6 +97,16 @@ impl Type3 {
         stitching_bounds.dedup_by(|a, b| (*a - *b).abs() <= f32::EPSILON);
 
         stitching_bounds
+    }
+
+    fn find_interval(&self, x: f32) -> usize {
+        let inner = &self.bounds[1..self.bounds.len() - 1];
+
+        if inner.first() == Some(&self.bounds[0]) && x == self.bounds[0] {
+            return 0;
+        }
+
+        inner.partition_point(|bound| *bound <= x)
     }
 }
 
