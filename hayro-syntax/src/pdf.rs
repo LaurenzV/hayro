@@ -232,6 +232,53 @@ trailer <</Root 1 0 R>>"
     }
 
     #[test]
+    fn page_replaced_by_a_repair() {
+        let objects = "%PDF-1.7
+1 0 obj <</Type/Catalog/Pages 2 0 R>> endobj
+2 0 obj <</Type/Pages/Kids[3 0 R 4 0 R]>> endobj
+3 0 obj <</Type/Page>> endobj
+4 0 obj <</Type/Page>> endobj
+3 0 obj 42 endobj
+";
+        let mut data = format!("{objects}xref\n1 4\n");
+        for id in 1..4 {
+            let offset = objects.find(&format!("{id} 0 obj")).unwrap();
+            data += &format!("{offset:010} 00000 n \n");
+        }
+        // Object 4 has a wrong entry.
+        data += &format!(
+            "0000000000 00000 n \ntrailer <</Root 1 0 R>>\nstartxref\n{}\n%%EOF",
+            objects.len()
+        );
+
+        assert_eq!(Pdf::new(data.into_bytes()).unwrap().pages().len(), 2);
+    }
+
+    #[test]
+    fn shared_kids_found_by_a_repair() {
+        let objects = "%PDF-1.7
+1 0 obj <</Type/Catalog/Pages 2 0 R>> endobj
+2 0 obj <</Type/Pages/Kids[3 0 R 5 0 R 4 0 R]>> endobj
+3 0 obj <</Type/Pages/Kids 6 0 R>> endobj
+4 0 obj <</Type/Pages/Kids 6 0 R>> endobj
+5 0 obj <</Type/Page>> endobj
+6 0 obj [<</Type/Page>>] endobj
+";
+        let mut data = format!("{objects}xref\n1 5\n");
+        for id in 1..5 {
+            let offset = objects.find(&format!("{id} 0 obj")).unwrap();
+            data += &format!("{offset:010} 00000 n \n");
+        }
+        // Object 5 has a wrong entry and object 6 has none.
+        data += &format!(
+            "0000000000 00000 n \ntrailer <</Root 1 0 R>>\nstartxref\n{}\n%%EOF",
+            objects.len()
+        );
+
+        assert_eq!(Pdf::new(data.into_bytes()).unwrap().pages().len(), 2);
+    }
+
+    #[test]
     fn xref_stream_in_encrypted_pdf() {
         let data = std::fs::read("../tests/pdfs/custom/catalog-in-objstm-aes.pdf").unwrap();
         let pdf = Pdf::new(data).unwrap();

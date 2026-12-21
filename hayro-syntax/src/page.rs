@@ -447,12 +447,14 @@ fn resolve_pages<'a>(
     reader_ctx: &ReaderContext<'a>,
 ) -> Option<()> {
     let mut visited = FxHashSet::default();
-    let mut visited_kids = FxHashSet::<ObjectIdentifier>::default();
+    let mut visited_kids = FxHashSet::<(ObjectIdentifier, bool)>::default();
 
     if let Some(id) = pages_dict.obj_id() {
         visited.insert(id);
     }
-    visited_kids.extend(pages_dict.get_ref(KIDS).map(ObjectIdentifier::from));
+    if let Some(kids) = pages_dict.get_ref(KIDS) {
+        visited_kids.extend([(kids.into(), false), (kids.into(), true)]);
+    }
 
     let mut stack = vec![PageTreeFrame::new(pages_dict, ctx)?];
 
@@ -483,11 +485,13 @@ fn resolve_pages<'a>(
         match dict.get::<Name<'_>>(TYPE).as_deref() {
             Some(PAGES) => {
                 // Different nodes can share the same kids.
-                if dict
-                    .get_ref(KIDS)
-                    .is_none_or(|kids| visited_kids.insert(kids.into()))
+                let kids = dict.get_ref(KIDS).map(ObjectIdentifier::from);
+                let is_repaired = reader_ctx.xref().is_repaired();
+                if kids.is_none_or(|kids| visited_kids.insert((kids, is_repaired)))
                     && let Some(child) = PageTreeFrame::new(&dict, frame.ctx.clone())
                 {
+                    // Only kids that couldn't be read are tried again after a repair.
+                    visited_kids.extend(kids.map(|kids| (kids, true)));
                     stack.push(child);
                 }
             }
