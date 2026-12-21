@@ -3,6 +3,7 @@ mod type2;
 mod type3;
 mod type4;
 
+use crate::CacheKey;
 use crate::color::AlphaColor;
 use crate::function::type0::Type0;
 use crate::function::type2::Type2;
@@ -199,14 +200,6 @@ impl ActiveTransferFunction {
         AlphaColor::new(rgba)
     }
 
-    pub(crate) fn cache_key(&self) -> u128 {
-        let channels = match self {
-            Self::Single(f) => [f.samples(); 3],
-            Self::Four([r, g, b, _]) => [r.samples(), g.samples(), b.samples()],
-        };
-        hash128(&channels)
-    }
-
     pub(crate) fn apply_to(&self, values: &mut [u8]) {
         match self {
             Self::Single(function) => function.apply_to(values),
@@ -216,6 +209,18 @@ impl ActiveTransferFunction {
                 }
             }
         }
+    }
+}
+
+impl CacheKey for ActiveTransferFunction {
+    fn cache_key(&self) -> u128 {
+        // TODO: Reconsider how to hash this, instead of hashing all samples on each call.
+        let channels = match self {
+            Self::Single(f) => [f.samples(); 3],
+            Self::Four([r, g, b, _]) => [r.samples(), g.samples(), b.samples()],
+        };
+
+        hash128(&channels)
     }
 }
 
@@ -251,7 +256,7 @@ impl TransferFunction {
         self.samples()[(value * 255.0 + 0.5) as u8 as usize] as f32 / 255.0
     }
 
-    pub(crate) fn samples(&self) -> &[u8; 256] {
+    fn samples(&self) -> &[u8; 256] {
         self.samples.get_or_init(|| {
             let mut output = [0.0; MAX_COMPONENTS];
             let output = &mut output[..self.function.num_outputs()];
