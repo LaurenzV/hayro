@@ -124,13 +124,14 @@ fn append_text_string<'a>(
 
     let bytes = text.as_bytes();
 
-    let show_glyphs = matches!(font, TextStateFont::Font(_)) || bytes.is_ascii();
+    let show_glyphs = (matches!(font, TextStateFont::Font(_)) || bytes.is_ascii())
+        && (ctx.ocg_state.is_visible() || ctx.text_state().render_mode.clip());
 
     let mut rest = bytes;
     while let Some(code) = font.read_code(rest) {
         rest = &rest[code.len as usize..];
 
-        if show_glyphs && ctx.ocg_state.is_visible() {
+        if show_glyphs {
             let origin_displacement = font.origin_displacement(code);
             let glyph_id = font.map_code(code);
             let transform = ctx.text_state().full_transform()
@@ -162,31 +163,33 @@ fn show_glyph_run<'a>(ctx: &mut Context<'a>, device: &mut impl Device<'a>) {
         writing_mode,
     };
 
-    let (fill, stroke) = if matches!(&*run.glyphs[0], Glyph::Type3(_)) {
-        (render_mode.fill() || render_mode.stroke(), false)
-    } else {
-        (render_mode.fill(), render_mode.stroke())
-    };
+    if ctx.ocg_state.is_visible() {
+        let (fill, stroke) = if matches!(&*run.glyphs[0], Glyph::Type3(_)) {
+            (render_mode.fill() || render_mode.stroke(), false)
+        } else {
+            (render_mode.fill(), render_mode.stroke())
+        };
 
-    if !fill && !stroke {
-        // Invisible text still reaches the device, e.g. for text extraction.
-        // TODO: Pass clipping-only text with its own draw mode, so that devices
-        // can tell it apart from invisible text.
-        device.draw_glyph_run(
-            &run,
-            ctx.draw_props(PaintTarget::Fill),
-            &DrawMode::Invisible,
-        );
-    }
+        if !fill && !stroke {
+            // Invisible text still reaches the device, e.g. for text extraction.
+            // TODO: Pass clipping-only text with its own draw mode, so that devices
+            // can tell it apart from invisible text.
+            device.draw_glyph_run(
+                &run,
+                ctx.draw_props(PaintTarget::Fill),
+                &DrawMode::Invisible,
+            );
+        }
 
-    if fill {
-        let draw_mode = DrawMode::Fill(FillRule::NonZero);
-        device.draw_glyph_run(&run, ctx.draw_props(PaintTarget::Fill), &draw_mode);
-    }
+        if fill {
+            let draw_mode = DrawMode::Fill(FillRule::NonZero);
+            device.draw_glyph_run(&run, ctx.draw_props(PaintTarget::Fill), &draw_mode);
+        }
 
-    if stroke {
-        let draw_mode = DrawMode::Stroke(ctx.stroke_props().clone());
-        device.draw_glyph_run(&run, ctx.draw_props(PaintTarget::Stroke), &draw_mode);
+        if stroke {
+            let draw_mode = DrawMode::Stroke(ctx.stroke_props().clone());
+            device.draw_glyph_run(&run, ctx.draw_props(PaintTarget::Stroke), &draw_mode);
+        }
     }
 
     let clip_path = render_mode.clip().then(|| {
