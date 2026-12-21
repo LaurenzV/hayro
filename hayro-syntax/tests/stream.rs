@@ -481,6 +481,25 @@ fn an_object_cut_by_another_entry_is_read_whole() {
 }
 
 #[test]
+fn a_cut_stream_that_contains_an_end_is_read_whole() {
+    let content = "1 2 3\nendstream\nendobj\n4 5 6 7 8 9";
+
+    for length in [content.len().to_string(), "5 0 R".to_owned()] {
+        let objects = [
+            "<</Type/Catalog/Pages 2 0 R>>".to_owned(),
+            "<</Type/Pages/Count 1/Kids[3 0 R]>>".to_owned(),
+            "<</Type/Page/Contents 4 0 R>>".to_owned(),
+            format!("<</Length {length}>>\nstream\n{content}\nendstream"),
+            content.len().to_string(),
+        ];
+        let (pdf, _) = open(&file(&objects, &["7 8 9"]));
+        let pdf = pdf.unwrap();
+        let stream = pdf.page(0).unwrap().page_stream().unwrap().to_vec();
+        assert_eq!(stream, content.as_bytes(), "{length}");
+    }
+}
+
+#[test]
 fn cut_objects_share_one_copy_of_the_file() {
     let mut objects = vec![
         "<</Type/Catalog/Pages 2 0 R>>".to_owned(),

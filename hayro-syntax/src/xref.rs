@@ -7,8 +7,9 @@ use crate::object::Name;
 use crate::object::ObjectIdentifier;
 use crate::object::Stream;
 use crate::object::dict::keys::{
-    AUTHOR, CREATION_DATE, CREATOR, ENCRYPT, FIRST, ID, INDEX, INFO, KEYWORDS, METADATA, MOD_DATE,
-    N, OCPROPERTIES, PAGES, PREV, PRODUCER, ROOT, SIZE, SUBJECT, TITLE, TYPE, VERSION, W, XREF_STM,
+    AUTHOR, CREATION_DATE, CREATOR, ENCRYPT, FIRST, ID, INDEX, INFO, KEYWORDS, LENGTH, METADATA,
+    MOD_DATE, N, OCPROPERTIES, PAGES, PREV, PRODUCER, ROOT, SIZE, SUBJECT, TITLE, TYPE, VERSION, W,
+    XREF_STM,
 };
 use crate::object::dict::probe_dict;
 use crate::object::indirect::IndirectObject;
@@ -198,7 +199,7 @@ impl XRef {
                 let mut bytes = data.range(offset, next_offset.unwrap_or(data.len()))?;
 
                 // The next offset might be wrong and cut the object short.
-                if next_offset.is_some() && !is_complete::<T>(bytes) {
+                if next_offset.is_some() && !self.is_complete::<T>(bytes, &ctx) {
                     bytes = data.as_ref().get(offset..)?;
                 }
 
@@ -363,6 +364,70 @@ impl XRef {
         Ok(xref)
     }
 
+    /// Whether the bytes contain the end of the object they start with.
+    fn is_complete<'a, T: ObjectLike<'a>>(
+        &'a self,
+        bytes: &'a [u8],
+        ctx: &ReaderContext<'a>,
+    ) -> bool {
+        let mut r = Reader::new(bytes);
+
+        if r.skip::<IndirectObject<Object<'_>>>(false).is_none() {
+            return false;
+        }
+
+        if bytes[r.offset()..].starts_with(b"stream") {
+            if !T::CAN_BE_STREAM {
+                return true;
+            }
+
+            let Some(end) = findr_needle(bytes, b"endstream") else {
+                return false;
+            };
+            // The data itself can contain `endstream`.
+            let data_start = r.offset() + b"stream\n".len();
+            if self
+                .stream_length(bytes, ctx)
+                .is_some_and(|length| end < data_start.saturating_add(length))
+            {
+                return false;
+            }
+
+            r.jump(end);
+            r.forward_tag(b"endstream");
+            r.skip_white_spaces_and_comments();
+            r.forward_tag(b"endobj");
+        }
+
+        bytes[..r.offset()].ends_with(b"endobj")
+    }
+
+    /// The length of a stream object, unless it is stored in an object stream.
+    fn stream_length<'a>(&'a self, bytes: &'a [u8], ctx: &ReaderContext<'a>) -> Option<usize> {
+        let dict = Reader::new(bytes)
+            .read_with_context::<IndirectObject<Dict<'_>>>(ctx)?
+            .get();
+
+        let length = match dict.get_raw::<u32>(LENGTH)? {
+            MaybeRef::NotRef(length) => length,
+            MaybeRef::Ref(id) => {
+                let id = id.into();
+                let Inner::Some(repr) = &self.0 else {
+                    return None;
+                };
+
+                // Decoding object streams here could take exponential time.
+                if !matches!(repr.map.get().xref_map.get(&id), Some(EntryType::Normal(_))) {
+                    return None;
+                }
+
+                self.get_with(id, ctx)?
+            }
+        };
+
+        Some(length as usize)
+    }
+
     fn repair_and_get<'a, T>(
         &'a self,
         id: ObjectIdentifier,
@@ -518,32 +583,6 @@ type XrefMap = FxHashMap<ObjectIdentifier, EntryType>;
 enum XRefInput<'a> {
     TrailerDictData(&'a [u8]),
     RootRef(ObjectIdentifier),
-}
-
-/// Whether the bytes contain the end of the object they start with.
-fn is_complete<'a, T: ObjectLike<'a>>(bytes: &[u8]) -> bool {
-    let mut r = Reader::new(bytes);
-
-    if r.skip::<IndirectObject<Object<'_>>>(false).is_none() {
-        return false;
-    }
-
-    if bytes[r.offset()..].starts_with(b"stream") {
-        if !T::CAN_BE_STREAM {
-            return true;
-        }
-
-        // Resolving the length here could take exponential time.
-        let Some(end) = findr_needle(bytes, b"endstream") else {
-            return false;
-        };
-        r.jump(end);
-        r.forward_tag(b"endstream");
-        r.skip_white_spaces_and_comments();
-        r.forward_tag(b"endobj");
-    }
-
-    bytes[..r.offset()].ends_with(b"endobj")
 }
 
 fn last_xref_pos(data: &PdfData) -> Option<usize> {
