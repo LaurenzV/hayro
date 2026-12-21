@@ -7,11 +7,13 @@ use crate::object::Name;
 use crate::object::ObjectIdentifier;
 use crate::object::Stream;
 use crate::object::dict::keys::{
-    AUTHOR, CREATION_DATE, CREATOR, ENCRYPT, FIRST, ID, INDEX, INFO, KEYWORDS, METADATA, MOD_DATE,
-    N, OCPROPERTIES, PAGES, PREV, PRODUCER, ROOT, SIZE, SUBJECT, TITLE, TYPE, VERSION, W, XREF_STM,
+    AUTHOR, CREATION_DATE, CREATOR, ENCRYPT, FIRST, ID, INDEX, INFO, KEYWORDS, LENGTH, METADATA,
+    MOD_DATE, N, OCPROPERTIES, PAGES, PREV, PRODUCER, ROOT, SIZE, SUBJECT, TITLE, TYPE, VERSION, W,
+    XREF_STM,
 };
 use crate::object::dict::probe_dict;
 use crate::object::indirect::IndirectObject;
+use crate::object::stream::skip_stream_start;
 use crate::object::{Array, MaybeRef};
 use crate::object::{DateTime, Dict};
 use crate::object::{Object, ObjectLike};
@@ -20,7 +22,7 @@ use crate::reader::Reader;
 use crate::reader::{Readable, ReaderContext, ReaderExt};
 use crate::sync::{Arc, FxHashMap, RwLock, RwLockExt};
 use crate::trivia::is_white_space_character;
-use crate::util::findr_needle;
+use crate::util::{find_needle, findr_needle};
 use crate::{PdfData, object};
 use alloc::boxed::Box;
 use alloc::collections::BTreeSet;
@@ -599,6 +601,7 @@ fn fallback_xref_map_inner<'a>(
     let mut r = Reader::new(data.as_ref());
 
     let mut last_obj_num = None;
+    let mut more_stream_ends = true;
 
     loop {
         let cur_pos = r.offset();
@@ -624,46 +627,58 @@ fn fallback_xref_map_inner<'a>(
                     { probe_dict(&mut probe_reader, &dummy_ctx, Some(b"<<"), b">>") }
             {
                 r = probe_reader;
-                if probe.has_root || probe.has_type {
-                    let mut dict_reader = Reader::new(probe.data);
-                    if let Some(dict) = dict_reader.read_with_context::<Dict<'_>>(&dummy_ctx) {
-                        if probe.has_root && dict.contains_key(ROOT) {
-                            trailer_dicts.push(dict.clone());
-                        }
+                let mut stream_data = r.clone();
+                let followed_by_stream = skip_stream_start(&mut stream_data).is_some();
 
-                        if dict
-                            .get::<Name<'_>>(TYPE)
-                            .is_some_and(|n| n.as_str() == "Catalog")
-                        {
-                            root_ref = last_obj_num;
-                        }
+                if (probe.has_root || probe.has_type || followed_by_stream)
+                    && let Some(dict) =
+                        Reader::new(probe.data).read_with_context::<Dict<'_>>(&dummy_ctx)
+                {
+                    if probe.has_root && dict.contains_key(ROOT) {
+                        trailer_dicts.push(dict.clone());
+                    }
 
-                        if dict.get::<Name<'_>>(TYPE).as_deref() == Some(b"ObjStm")
-                            && {
-                                let mut after_dict = r.clone();
-                                after_dict.skip_white_spaces_and_comments();
-                                after_dict.forward_tag(b"stream").is_some()
+                    if dict
+                        .get::<Name<'_>>(TYPE)
+                        .is_some_and(|n| n.as_str() == "Catalog")
+                    {
+                        root_ref = last_obj_num;
+                    }
+
+                    if followed_by_stream
+                        && dict.get::<Name<'_>>(TYPE).as_deref() == Some(b"ObjStm")
+                        && let Some(stream) = old_r.read_indirect::<Stream<'_>>(&dummy_ctx)
+                        && let Some(last_obj_num) = last_obj_num
+                        && let Some(obj_stream) = ObjectStream::new(&stream)
+                    {
+                        for (idx, (obj_num, range)) in obj_stream.members.iter().enumerate() {
+                            if range.is_none() {
+                                continue;
                             }
-                            && let Some(stream) = old_r.read_indirect::<Stream<'_>>(&dummy_ctx)
-                            && let Some(last_obj_num) = last_obj_num
-                            && let Some(obj_stream) = ObjectStream::new(&stream)
-                        {
-                            for (idx, (obj_num, range)) in obj_stream.members.iter().enumerate() {
-                                if range.is_none() {
-                                    continue;
-                                }
 
-                                let id = ObjectIdentifier::new(*obj_num, 0);
-                                if xref_map
-                                    .get(&id)
-                                    .is_none_or(|e| !matches!(e, &EntryType::Normal(_)))
-                                {
-                                    xref_map.insert(
-                                        id,
-                                        EntryType::ObjStream(last_obj_num.obj_number, idx as u32),
-                                    );
-                                }
+                            let id = ObjectIdentifier::new(*obj_num, 0);
+                            if xref_map
+                                .get(&id)
+                                .is_none_or(|e| !matches!(e, &EntryType::Normal(_)))
+                            {
+                                xref_map.insert(
+                                    id,
+                                    EntryType::ObjStream(last_obj_num.obj_number, idx as u32),
+                                );
                             }
+                        }
+                    }
+
+                    // Stream data can contain `<<` by chance, which would be probed as a dict.
+                    if followed_by_stream {
+                        let end = stream_end_from_length(&stream_data, &dict).or_else(|| {
+                            let end = more_stream_ends.then(|| find_stream_end(&stream_data))?;
+                            more_stream_ends = end.is_some();
+                            end
+                        });
+
+                        if let Some(end) = end {
+                            r.jump(end);
                         }
                     }
                 }
@@ -764,6 +779,31 @@ fn fallback_xref_map_inner<'a>(
         (xref_map, Some(XRefInput::RootRef(root_ref)))
     } else {
         (xref_map, None)
+    }
+}
+
+fn stream_end_from_length(data: &Reader<'_>, dict: &Dict<'_>) -> Option<usize> {
+    let mut r = data.clone();
+    r.read_bytes(dict.get::<u32>(LENGTH)? as usize)?;
+    let _ = r.read_eol();
+    r.peek_tag(b"endstream")?;
+
+    Some(r.offset())
+}
+
+// Also stops at `endobj`, so that a stream without `endstream` doesn't hide the objects after it.
+fn find_stream_end(data: &Reader<'_>) -> Option<usize> {
+    let mut r = data.clone();
+
+    loop {
+        let offset = find_needle(r.tail()?, b"end")?;
+        r.read_bytes(offset)?;
+
+        if r.peek_tag(b"endstream").is_some() || r.peek_tag(b"endobj").is_some() {
+            return Some(r.offset());
+        }
+
+        r.forward_tag(b"end")?;
     }
 }
 
@@ -1190,6 +1230,42 @@ mod tests {
         assert_eq!(map[&ObjectIdentifier::new(1, 0)], EntryType::Normal(21));
         assert_eq!(map[&ObjectIdentifier::new(2, 0)], EntryType::Normal(12));
         assert_eq!(map[&ObjectIdentifier::new(4, 0)], EntryType::Normal(34));
+    }
+
+    #[test]
+    fn fallback_does_not_probe_stream_data() {
+        for (length, end) in [
+            ("3", "endstream\nendobj"),
+            ("4 0 R", "endstream\nendobj"),
+            ("9999", "endstream\nendobj"),
+            ("3", "endobj"),
+            ("3", "endstream"),
+        ] {
+            let data = PdfData::from(
+                format!(
+                    "1 0 obj\n<< /Length {length} >>\nstream\n<<)\n{end}\n\
+                     2 0 obj\n<< /Length 3 >>\nstream\n>>\x7f\nendstream\nendobj\n\
+                     3 0 obj\nnull\nendobj\n"
+                )
+                .into_bytes(),
+            );
+
+            let (xref_map, _) = fallback_xref_map(&data, b"");
+            assert!(xref_map.contains_key(&ObjectIdentifier::new(2, 0)));
+            assert!(xref_map.contains_key(&ObjectIdentifier::new(3, 0)));
+        }
+    }
+
+    #[test]
+    fn fallback_ignores_objects_in_stream_data() {
+        let data = PdfData::from(
+            b"1 0 obj\n42\nendobj\n\
+              2 0 obj\n<< /Length 17 >>\nstream\n1 0 obj\n43\nendobj\nendstream\nendobj\n"
+                .to_vec(),
+        );
+
+        let (xref_map, _) = fallback_xref_map(&data, b"");
+        assert_eq!(xref_map[&ObjectIdentifier::new(1, 0)], EntryType::Normal(0));
     }
 
     #[test]

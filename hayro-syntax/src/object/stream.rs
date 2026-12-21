@@ -321,6 +321,14 @@ pub enum ImageColorSpace {
     Unknown(u8),
 }
 
+pub(crate) fn skip_stream_start(r: &mut Reader<'_>) -> Option<()> {
+    r.skip_white_spaces_and_comments();
+    r.forward_tag(b"stream")?;
+    r.forward_while(|b| matches!(b, b' ' | b'\t'));
+    // A lone `\r` is technically not allowed, but no reason to not try it.
+    r.read_eol()
+}
+
 struct FiltersAndParams<'a> {
     filters: SmallVec<[Filter; 2]>,
     params: SmallVec<[Dict<'a>; 2]>,
@@ -329,12 +337,7 @@ struct FiltersAndParams<'a> {
 fn parse_proper<'a>(r: &mut Reader<'a>, dict: &Dict<'a>) -> Option<Stream<'a>> {
     let length = dict.get::<u32>(LENGTH)?;
 
-    r.skip_white_spaces_and_comments();
-    r.forward_tag(b"stream")?;
-    skip_blanks_before_eol(r);
-    r.forward_tag(b"\n")
-        .or_else(|| r.forward_tag(b"\r\n"))
-        .or_else(|| r.forward_tag(b"\r"))?;
+    skip_stream_start(r)?;
     let data = r.read_bytes(length as usize)?;
     r.skip_white_spaces();
     r.forward_tag(b"endstream")?;
@@ -343,14 +346,7 @@ fn parse_proper<'a>(r: &mut Reader<'a>, dict: &Dict<'a>) -> Option<Stream<'a>> {
 }
 
 fn parse_fallback<'a>(r: &mut Reader<'a>, dict: &Dict<'a>) -> Option<Stream<'a>> {
-    r.skip_white_spaces_and_comments();
-    r.forward_tag(b"stream")?;
-    skip_blanks_before_eol(r);
-
-    r.forward_tag(b"\n")
-        .or_else(|| r.forward_tag(b"\r\n"))
-        // Technically not allowed, but no reason to not try it.
-        .or_else(|| r.forward_tag(b"\r"))?;
+    skip_stream_start(r)?;
 
     // TODO: This search can take quadratic time in total when many streams with a wrong length
     // have no `endstream` after them, or only a distant one.
@@ -364,12 +360,6 @@ fn parse_fallback<'a>(r: &mut Reader<'a>, dict: &Dict<'a>) -> Option<Stream<'a>>
     r.forward_tag(b"endstream")?;
 
     Some(Stream::new(data, dict.clone()))
-}
-
-fn skip_blanks_before_eol(r: &mut Reader<'_>) {
-    while matches!(r.peek_byte(), Some(b' ' | b'\t')) {
-        r.read_byte();
-    }
 }
 
 fn trim_trailing_ascii_whitespace(data: &[u8]) -> usize {
