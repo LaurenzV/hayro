@@ -244,6 +244,7 @@ The tests replace a suite of files from SerenityOS, OpenJPEG and hayro itself. E
 | `colr_ycck` | Custom |
 | `colr_sycc_signed_chroma` | T.801 M.11.7.2 |
 | `colr_ycck_signed_chroma` | T.801 M.11.7.2 |
+| `colr_sycc_mixed_precision` | T.800 I.5.3.3 |
 
 ### `palette`
 
@@ -309,4 +310,5 @@ The tests replace a suite of files from SerenityOS, OpenJPEG and hayro itself. E
 | `colr_cielab_alpha` | SerenityOS (`kakadu-lossless-lab-alpha-u8-prog1-layers1-res6.jp2`) |
 | `colr_cielab_16bit` | OpenJPEG (`issue559-eci-090-CIELab.jp2`) |
 | `colr_cielab_signed` | T.801 M.11.7.4 |
+| `colr_cielab_31bit` | T.801 M.11.7.4, T.800 Table A.11 |
 | `icc_invalid` | OpenJPEG (`orb-blue10-lin-jp2.jp2`), OpenJPEG (`orb-blue10-win-jp2.jp2`) |

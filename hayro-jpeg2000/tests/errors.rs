@@ -50,3 +50,15 @@ fn jp2_invalid_codestream() {
         "failed to parse COD marker",
     );
 }
+
+#[test]
+#[should_panic(expected = "buffer has the wrong size")]
+fn store_u8_into_short_buffer() {
+    let data = read_stream("code_blocks_all_styles");
+    let image = Image::new(&data, &DecodeSettings::default()).unwrap();
+    let mut ctx = DecoderContext::default();
+    let decoded = image.decode(&mut ctx).unwrap();
+    let mut buf = vec![0; decoded.components()[0].samples().len()];
+
+    let _ = decoded.store_u8_into(&mut buf[1..]);
+}

@@ -2,7 +2,30 @@
 
 use alloc::vec;
 
-pub(super) const K: [u64; 80] = [
+pub(crate) fn calculate(data: &[u8]) -> [u8; 64] {
+    let mut h = [
+        0x6a09e667f3bcc908_u64,
+        0xbb67ae8584caa73b,
+        0x3c6ef372fe94f82b,
+        0xa54ff53a5f1d36f1,
+        0x510e527fade682d1,
+        0x9b05688c2b3e6c1f,
+        0x1f83d9abfb41bd6b,
+        0x5be0cd19137e2179,
+    ];
+
+    calculate_with_initial_values(data, &mut h);
+
+    let mut result = [0_u8; 64];
+    for (i, &hash_word) in h.iter().enumerate() {
+        let bytes = hash_word.to_be_bytes();
+        result[i * 8..(i + 1) * 8].copy_from_slice(&bytes);
+    }
+
+    result
+}
+
+const K: [u64; 80] = [
     0x428a2f98d728ae22,
     0x7137449123ef65cd,
     0xb5c0fbcfec4d3b2f,
@@ -85,41 +108,6 @@ pub(super) const K: [u64; 80] = [
     0x6c44198c4a475817,
 ];
 
-#[inline]
-const fn rotr(x: u64, n: u32) -> u64 {
-    x.rotate_right(n)
-}
-
-#[inline]
-pub(super) const fn ch(x: u64, y: u64, z: u64) -> u64 {
-    (x & y) ^ (!x & z)
-}
-
-#[inline]
-pub(super) const fn maj(x: u64, y: u64, z: u64) -> u64 {
-    (x & y) ^ (x & z) ^ (y & z)
-}
-
-#[inline]
-pub(super) const fn sigma_0(x: u64) -> u64 {
-    rotr(x, 28) ^ rotr(x, 34) ^ rotr(x, 39)
-}
-
-#[inline]
-pub(super) const fn sigma_1(x: u64) -> u64 {
-    rotr(x, 14) ^ rotr(x, 18) ^ rotr(x, 41)
-}
-
-#[inline]
-pub(super) const fn little_sigma_0(x: u64) -> u64 {
-    rotr(x, 1) ^ rotr(x, 8) ^ (x >> 7)
-}
-
-#[inline]
-pub(super) const fn little_sigma_1(x: u64) -> u64 {
-    rotr(x, 19) ^ rotr(x, 61) ^ (x >> 6)
-}
-
 pub(super) fn calculate_with_initial_values(data: &[u8], h: &mut [u64; 8]) {
     let bit_len = data.len() as u128 * 8;
     let padded_len = (data.len() + 17).div_ceil(128) * 128;
@@ -186,27 +174,39 @@ pub(super) fn calculate_with_initial_values(data: &[u8], h: &mut [u64; 8]) {
     }
 }
 
-pub(crate) fn calculate(data: &[u8]) -> [u8; 64] {
-    let mut h = [
-        0x6a09e667f3bcc908_u64,
-        0xbb67ae8584caa73b,
-        0x3c6ef372fe94f82b,
-        0xa54ff53a5f1d36f1,
-        0x510e527fade682d1,
-        0x9b05688c2b3e6c1f,
-        0x1f83d9abfb41bd6b,
-        0x5be0cd19137e2179,
-    ];
+#[inline]
+const fn rotr(x: u64, n: u32) -> u64 {
+    x.rotate_right(n)
+}
 
-    calculate_with_initial_values(data, &mut h);
+#[inline]
+const fn ch(x: u64, y: u64, z: u64) -> u64 {
+    (x & y) ^ (!x & z)
+}
 
-    let mut result = [0_u8; 64];
-    for (i, &hash_word) in h.iter().enumerate() {
-        let bytes = hash_word.to_be_bytes();
-        result[i * 8..(i + 1) * 8].copy_from_slice(&bytes);
-    }
+#[inline]
+const fn maj(x: u64, y: u64, z: u64) -> u64 {
+    (x & y) ^ (x & z) ^ (y & z)
+}
 
-    result
+#[inline]
+const fn sigma_0(x: u64) -> u64 {
+    rotr(x, 28) ^ rotr(x, 34) ^ rotr(x, 39)
+}
+
+#[inline]
+const fn sigma_1(x: u64) -> u64 {
+    rotr(x, 14) ^ rotr(x, 18) ^ rotr(x, 41)
+}
+
+#[inline]
+const fn little_sigma_0(x: u64) -> u64 {
+    rotr(x, 1) ^ rotr(x, 8) ^ (x >> 7)
+}
+
+#[inline]
+const fn little_sigma_1(x: u64) -> u64 {
+    rotr(x, 19) ^ rotr(x, 61) ^ (x >> 6)
 }
 
 #[cfg(test)]

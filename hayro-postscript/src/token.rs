@@ -21,58 +21,18 @@ pub enum Token<'a> {
 pub(crate) fn read<'a>(r: &mut Reader<'a>) -> Result<Token<'a>> {
     skip_whitespace_and_comments(r);
 
-    let b = r.peek_byte().ok_or(Error::SyntaxError)?;
+    let token = match r.peek_byte().ok_or(Error::SyntaxError)? {
+        b'<' if r.peek_bytes(2) == Some(b"<<") => delimiter(r, 2),
+        b'>' if r.peek_bytes(2) == Some(b">>") => delimiter(r, 2),
+        b'(' | b'<' => string::parse(r).map(Token::String),
+        b'/' => name::parse_slashed(r).map(Token::Name),
+        b'{' => procedure::parse(r).map(Token::Procedure),
+        b'[' | b']' => delimiter(r, 1),
+        b')' | b'>' | b'}' => None,
+        _ => return executable_or_number(r),
+    };
 
-    match b {
-        b'(' => string::parse_literal(r)
-            .map(|s| Token::String(String::from_literal(s)))
-            .ok_or(Error::SyntaxError),
-        b'<' => {
-            if r.peek_bytes(2) == Some(b"<~") {
-                string::parse_ascii85(r)
-                    .map(|s| Token::String(String::from_ascii85(s)))
-                    .ok_or(Error::SyntaxError)
-            } else if r.peek_bytes(2) == Some(b"<<") {
-                read_delimiter_name(r, 2)
-            } else {
-                string::parse_hex(r)
-                    .map(|s| Token::String(String::from_hex(s)))
-                    .ok_or(Error::SyntaxError)
-            }
-        }
-        b'/' => if r.peek_bytes(2) == Some(b"//") {
-            name::parse_immediate(r).map(|s| Token::Name(Name::new_immediate(s)))
-        } else {
-            name::parse_literal(r).map(|s| Token::Name(Name::new(s, true)))
-        }
-        .ok_or(Error::SyntaxError),
-        b'[' | b']' => read_delimiter_name(r, 1),
-        b'>' => {
-            if r.peek_bytes(2) == Some(b">>") {
-                read_delimiter_name(r, 2)
-            } else {
-                Err(Error::SyntaxError)
-            }
-        }
-        b'{' => procedure::parse(r).map(|d| Token::Procedure(Procedure::new(d))),
-        b'.' | b'+' | b'-' | b'0'..=b'9' => {
-            let token = name::parse_executable(r).ok_or(Error::SyntaxError)?;
-
-            match number::parse(token) {
-                Err(Error::SyntaxError) => Ok(Token::Name(Name::new(token, false))),
-                n => n.map(Token::Number),
-            }
-        }
-        _ => name::parse_executable(r)
-            .map(|s| Token::Name(Name::new(s, false)))
-            .ok_or(Error::SyntaxError),
-    }
-}
-
-fn read_delimiter_name<'a>(r: &mut Reader<'a>, len: usize) -> Result<Token<'a>> {
-    r.read_bytes(len)
-        .map(|s| Token::Name(Name::new(s, false)))
-        .ok_or(Error::SyntaxError)
+    token.ok_or(Error::SyntaxError)
 }
 
 pub(crate) fn at_end(r: &mut Reader<'_>) -> bool {
@@ -93,6 +53,19 @@ pub(crate) fn skip_whitespace_and_comments(r: &mut Reader<'_>) {
             _ => return,
         }
     }
+}
+
+fn executable_or_number<'a>(r: &mut Reader<'a>) -> Result<Token<'a>> {
+    let token = name::parse_executable(r).ok_or(Error::SyntaxError)?;
+
+    Ok(match number::parse(token)? {
+        Some(number) => Token::Number(number),
+        None => Token::Name(Name::new(token, false)),
+    })
+}
+
+fn delimiter<'a>(r: &mut Reader<'a>, len: usize) -> Option<Token<'a>> {
+    r.read_bytes(len).map(|s| Token::Name(Name::new(s, false)))
 }
 
 #[cfg(test)]

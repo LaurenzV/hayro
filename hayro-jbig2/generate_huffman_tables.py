@@ -169,7 +169,7 @@ def generate_rust_node(node: HuffmanNode) -> str:
     if node.is_intermediate():
         zero = f"Some(nz({node.zero}))" if node.zero is not None else "None"
         one = f"Some(nz({node.one}))" if node.one is not None else "None"
-        return f"N::Intermediate {{ zero: {zero}, one: {one} }}"
+        return f"N::Intermediate([{zero}, {one}])"
     else:
         leaf = node.leaf
         assert leaf is not None
@@ -183,15 +183,11 @@ def generate_rust_table(name: str, nodes: list[HuffmanNode]) -> str:
     """Generate Rust code for a complete table."""
     node_strs = [generate_rust_node(node) for node in nodes]
 
-    # Pad to INLINE_TABLE_SIZE (43) nodes with Empty variants
-    while len(node_strs) < 43:
-        node_strs.append("N::Empty")
-
     nodes_str = ",\n        ".join(node_strs)
     return f"""#[rustfmt::skip]
-const {name}: [N; INLINE_TABLE_SIZE] = [
+pub(crate) static {name}: HuffmanTable = HuffmanTable(Cow::Borrowed(&[
         {nodes_str},
-];"""
+]));"""
 
 
 # Standard Huffman tables from JBIG2 Annex B

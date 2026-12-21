@@ -1,13 +1,12 @@
 use crate::harness::args::args;
+use crate::harness::references;
+use crate::harness::report::{self, Page};
 use crate::harness::runner::Outcome;
 use crate::harness::ui::count;
-use crate::harness::{references, report};
 use image::buffer::ConvertBuffer;
 use image::codecs::png::{CompressionType, FilterType, PngEncoder};
 use image::{ExtendedColorType, ImageEncoder, RgbImage, Rgba, RgbaImage};
-use std::cmp::max;
 use std::fmt::Write;
-use std::path::Path;
 
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum Suite {
@@ -28,20 +27,16 @@ impl Suite {
 
 pub(crate) fn check(
     suite: Suite,
-    name: &str,
+    kind: &str,
+    stem: &str,
     pages: Vec<RgbaImage>,
     max_diff_pixels: u32,
-) -> Outcome {
+) -> (Outcome, Vec<Page>) {
     const PIXEL_THRESHOLD: u8 = 3;
 
     if pages.is_empty() {
-        return Outcome::Failed("document has no pages".into());
+        return (Outcome::Failed("document has no pages".into()), vec![]);
     }
-
-    let (kind, stem) = ["pdfjs", "pdfbox", "pdfium", "corpus"]
-        .into_iter()
-        .find_map(|kind| Some((kind, name.strip_prefix(kind)?.strip_prefix('_')?)))
-        .unwrap_or(("custom", name));
 
     let ci = args().ci.is_some();
     let tolerance = if ci { 0 } else { PIXEL_THRESHOLD };
@@ -50,26 +45,24 @@ pub(crate) fn check(
     let mut new = 0;
     let mut changed = 0;
     let mut failures = vec![];
+    let mut report_pages = vec![];
 
     for (index, actual) in pages.iter().enumerate() {
-        let file = if pages.len() == 1 {
-            format!("{stem}.png")
+        let base = if pages.len() == 1 {
+            format!("{relative}/{stem}")
         } else {
-            format!("{stem}_p{index}.png")
+            format!("{relative}/{stem}_p{index}")
         };
-        let key = format!("{relative}/{file}");
+        let key = format!("{base}.png");
         let page_index = (pages.len() > 1).then_some(index);
 
         let hash = references::hash(actual);
         references::record(&key, &hash, actual);
 
-        let report_dir = report::files_dir().join(&relative);
-
         let Some(expected) = references::expected(&key) else {
-            write_file(&report_dir.join(&file), &encode_png(actual));
-            report::add(report::Page::Missing {
+            report_pages.push(Page::Missing {
                 index: page_index,
-                actual: format!("report/{relative}/{file}"),
+                actual: report::save(&key, &encode_png(actual)),
                 size: actual.dimensions(),
             });
             if ci {
@@ -105,19 +98,15 @@ pub(crate) fn check(
             continue;
         }
 
-        let reference_file = file.replace(".png", ".ref.png");
-        let diff_file = file.replace(".png", ".diff.png");
-        write_file(&report_dir.join(&file), &encode_png(actual));
-        std::fs::copy(&reference_path, report_dir.join(&reference_file)).unwrap();
-        diff.mask
-            .save_with_format(report_dir.join(&diff_file), image::ImageFormat::Png)
-            .unwrap();
+        let actual_href = report::save(&key, &encode_png(actual));
+        let reference_href = report::copy(&format!("{base}.ref.png"), &reference_path);
+        let diff_href = report::save(&format!("{base}.diff.png"), &diff.mask_png());
 
-        report::add(report::Page::Changed {
+        report_pages.push(Page::Changed {
             index: page_index,
-            reference: format!("report/{relative}/{reference_file}"),
-            actual: format!("report/{relative}/{file}"),
-            diff: format!("report/{relative}/{diff_file}"),
+            reference: reference_href,
+            actual: actual_href,
+            diff: diff_href,
             pixels: diff.pixels,
             max_delta: diff.max_delta,
             reference_size: reference.dimensions(),
@@ -138,7 +127,7 @@ pub(crate) fn check(
         }
     }
 
-    match failures.as_slice() {
+    let outcome = match failures.as_slice() {
         [] if changed > 0 => Outcome::Changed(changed),
         [] if new > 0 => Outcome::New(new),
         [] => Outcome::Passed,
@@ -153,7 +142,9 @@ pub(crate) fn check(
             }
             Outcome::Failed(message)
         }
-    }
+    };
+
+    (outcome, report_pages)
 }
 
 pub(crate) fn encode_png(image: &RgbaImage) -> Vec<u8> {
@@ -172,21 +163,9 @@ pub(crate) fn encode_png(image: &RgbaImage) -> Vec<u8> {
     png
 }
 
-fn write_file(path: &Path, data: &[u8]) {
-    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-    std::fs::write(path, data).unwrap();
-}
-
-struct Diff {
-    pixels: u32,
-    exceeding: u32,
-    max_delta: u8,
-    mask: RgbaImage,
-}
-
 fn get_diff(expected: &RgbaImage, actual: &RgbaImage, tolerance: u8) -> Diff {
-    let width = max(expected.width(), actual.width());
-    let height = max(expected.height(), actual.height());
+    let width = expected.width().max(actual.width());
+    let height = expected.height().max(actual.height());
 
     let mut mask = RgbaImage::new(width, height);
     let mut pixels = 0;
@@ -231,6 +210,35 @@ fn get_diff(expected: &RgbaImage, actual: &RgbaImage, tolerance: u8) -> Diff {
     }
 }
 
+struct Diff {
+    pixels: u32,
+    exceeding: u32,
+    max_delta: u8,
+    mask: RgbaImage,
+}
+
+impl Diff {
+    fn mask_png(&self) -> Vec<u8> {
+        let mut png = vec![];
+        let (width, height) = self.mask.dimensions();
+        PngEncoder::new(&mut png)
+            .write_image(&self.mask, width, height, ExtendedColorType::Rgba8)
+            .unwrap();
+
+        png
+    }
+}
+
+fn deviation(pixel1: &Rgba<u8>, pixel2: &Rgba<u8>) -> u8 {
+    pixel1
+        .0
+        .iter()
+        .zip(pixel2.0.iter())
+        .map(|(a, b)| a.abs_diff(*b))
+        .max()
+        .unwrap_or(0)
+}
+
 // Keeps single differing pixels visible when the report scales a page down.
 fn add_halo(mask: &mut RgbaImage) {
     const RADIUS: i64 = 3;
@@ -254,14 +262,4 @@ fn add_halo(mask: &mut RgbaImage) {
             }
         }
     }
-}
-
-fn deviation(pixel1: &Rgba<u8>, pixel2: &Rgba<u8>) -> u8 {
-    pixel1
-        .0
-        .iter()
-        .zip(pixel2.0.iter())
-        .map(|(a, b)| a.abs_diff(*b))
-        .max()
-        .unwrap_or(0)
 }

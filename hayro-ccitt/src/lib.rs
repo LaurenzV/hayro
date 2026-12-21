@@ -6,7 +6,7 @@
 //!
 //! The main entry point is the [`decode`] function, which takes encoded data and
 //! [`DecodeSettings`], and outputs each decoded row as a list of color changes
-//! through a [`Decoder`] trait that can be implemented according to your needs.
+//! through the [`RowSink`] trait that can be implemented according to your needs.
 //!
 //! The crate is `no_std` compatible but requires an allocator to be available.
 //!
@@ -22,7 +22,7 @@
 //! at your option.
 //!
 //! [`decode`]: crate::decode
-//! [`Decoder`]: crate::Decoder
+//! [`RowSink`]: crate::RowSink
 //! [`DecodeSettings`]: crate::DecodeSettings
 
 #![cfg_attr(not(feature = "std"), no_std)]
@@ -47,9 +47,9 @@ mod tables;
 pub use cancel::{CancelCheck, CancelHandle};
 pub use error::{DecodeError, Result};
 
-/// Decode `data` into `decoder`, returning the number of bytes read.
-pub fn decode(data: &[u8], decoder: &mut impl Decoder, settings: &DecodeSettings) -> Result<usize> {
-    if settings.columns == 0 {
+/// Decode `data` into `sink`, returning the number of bytes read.
+pub fn decode(data: &[u8], sink: &mut impl RowSink, settings: &DecodeSettings) -> Result<usize> {
+    if settings.columns == 0 || settings.rows == Some(0) {
         return Ok(0);
     }
 
@@ -57,9 +57,10 @@ pub fn decode(data: &[u8], decoder: &mut impl Decoder, settings: &DecodeSettings
     let mut ctx = DecoderContext::new(settings);
 
     match settings.encoding {
-        EncodingMode::Group4 => group4::decode(&mut ctx, &mut reader, decoder)?,
-        EncodingMode::Group3_1D => group3::decode_1d(&mut ctx, &mut reader, decoder)?,
-        EncodingMode::Group3_2D => group3::decode_2d(&mut ctx, &mut reader, decoder)?,
+        EncodingMode::Group4 => group4::decode(&mut ctx, &mut reader, sink)?,
+        EncodingMode::Group3_1D | EncodingMode::Group3_2D => {
+            group3::decode(&mut ctx, &mut reader, sink)?;
+        }
     }
 
     reader.align();
@@ -67,7 +68,7 @@ pub fn decode(data: &[u8], decoder: &mut impl Decoder, settings: &DecodeSettings
 }
 
 /// A sink for the rows of a CCITT image.
-pub trait Decoder {
+pub trait RowSink {
     /// Push a row as the ascending positions where its color changes, starting from white.
     fn push_row(&mut self, changes: &[u32]);
 }
@@ -77,8 +78,8 @@ pub trait Decoder {
 pub struct DecodeSettings {
     /// The width of the image.
     pub columns: u32,
-    /// The height of the image, or 0 to decode until an end-of-block marker or the end of data.
-    pub rows: u32,
+    /// The height of the image, or `None` to decode until an end-of-block marker or the end of data.
+    pub rows: Option<u32>,
     /// Whether the stream may contain an end-of-block marker.
     pub end_of_block: bool,
     /// Whether the stream contains end-of-line markers.

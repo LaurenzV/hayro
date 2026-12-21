@@ -5,8 +5,8 @@ pub(crate) const MAX_SIMD_WIDTH: usize = 16;
 
 #[cfg(feature = "jxl-simd")]
 mod inner {
-    use core::ops::{Add, AddAssign, DivAssign, Mul, MulAssign, Sub, SubAssign};
-    use jxl_simd::{F32SimdVec, I32SimdVec, ScalarDescriptor, SimdDescriptor, U8SimdVec};
+    use core::ops::{Add, Mul, Sub};
+    use jxl_simd::{F32SimdVec, I32SimdVec, ScalarDescriptor, SimdDescriptor, SimdMask, U8SimdVec};
 
     pub(crate) trait Simd: SimdDescriptor {
         const LANES: usize = <Self::F32Vec as F32SimdVec>::LEN;
@@ -224,34 +224,6 @@ mod inner {
         }
     }
 
-    impl<S: Simd> AddAssign for F32Vec<S> {
-        #[inline(always)]
-        fn add_assign(&mut self, rhs: Self) {
-            self.inner += rhs.inner;
-        }
-    }
-
-    impl<S: Simd> SubAssign for F32Vec<S> {
-        #[inline(always)]
-        fn sub_assign(&mut self, rhs: Self) {
-            self.inner -= rhs.inner;
-        }
-    }
-
-    impl<S: Simd> MulAssign<f32> for F32Vec<S> {
-        #[inline(always)]
-        fn mul_assign(&mut self, rhs: f32) {
-            self.inner *= S::F32Vec::splat(self.simd, rhs);
-        }
-    }
-
-    impl<S: Simd> DivAssign<f32> for F32Vec<S> {
-        #[inline(always)]
-        fn div_assign(&mut self, rhs: f32) {
-            self.inner /= S::F32Vec::splat(self.simd, rhs);
-        }
-    }
-
     #[inline(always)]
     pub(super) fn round_and_interleave<S: Simd, const N: usize>(
         simd: S,
@@ -284,6 +256,35 @@ mod inner {
     }
 
     #[inline(always)]
+    pub(crate) fn reconstruct_coefficients<S: Simd>(
+        simd: S,
+        coefficients: &[i32],
+        bit_positions: &[i32],
+        irreversible: bool,
+        step: f32,
+        out: &mut [f32],
+    ) {
+        let coefficients = S::I32Vec::load(simd, coefficients);
+        let bit_positions = S::I32Vec::load(simd, bit_positions);
+        let zero = S::F32Vec::zero(simd);
+
+        let magnitude = coefficients & S::I32Vec::splat(simd, i32::MAX);
+        let sign = coefficients & S::I32Vec::splat(simd, i32::MIN);
+        let mut offset = (bit_positions + S::I32Vec::splat(simd, 126))
+            .shl::<23, 23>()
+            .bitcast_to_f32();
+        if !irreversible {
+            offset = bit_positions.eq_zero().if_then_else_f32(zero, offset);
+        }
+
+        let value = ((magnitude.as_f32() + offset).bitcast_to_i32() | sign).bitcast_to_f32();
+        magnitude
+            .eq_zero()
+            .if_then_else_f32(zero, value * S::F32Vec::splat(simd, step))
+            .store(out);
+    }
+
+    #[inline(always)]
     fn convert_to_u8_slice<S: Simd>(simd: S, values: &[f32], scale: f32, out: &mut [u8]) {
         let scale = S::F32Vec::splat(simd, scale);
         let half = S::F32Vec::splat(simd, 0.5);
@@ -310,7 +311,7 @@ mod inner {
 
 #[cfg(all(feature = "simd", not(feature = "jxl-simd")))]
 mod inner {
-    use core::ops::{Add, AddAssign, DivAssign, Mul, MulAssign, Sub, SubAssign};
+    use core::ops::{Add, Mul, Sub};
     use fearless_simd::{SimdBase, SimdFloat};
 
     pub(crate) use fearless_simd::{Level, dispatch};
@@ -440,33 +441,36 @@ mod inner {
         }
     }
 
-    impl<S: Simd> AddAssign for F32Vec<S> {
-        #[inline(always)]
-        fn add_assign(&mut self, rhs: Self) {
-            self.inner = self.inner + rhs.inner;
+    #[inline(always)]
+    pub(crate) fn reconstruct_coefficients<S: Simd>(
+        simd: S,
+        coefficients: &[i32],
+        bit_positions: &[i32],
+        irreversible: bool,
+        step: f32,
+        out: &mut [f32],
+    ) {
+        use fearless_simd::{Bytes, f32x8, i32x8};
+
+        let coefficients = i32x8::from_slice(simd, &coefficients[..LANES]);
+        let bit_positions = i32x8::from_slice(simd, &bit_positions[..LANES]);
+        let zero = i32x8::splat(simd, 0);
+        let zero_f32 = f32x8::splat(simd, 0.0);
+
+        let magnitude = coefficients & i32x8::splat(simd, i32::MAX);
+        let sign = coefficients & i32x8::splat(simd, i32::MIN);
+        let mut offset: f32x8<S> = ((bit_positions + i32x8::splat(simd, 126)) << 23).bitcast();
+        if !irreversible {
+            offset = simd.select_f32x8(simd.simd_eq_i32x8(bit_positions, zero), zero_f32, offset);
         }
+
+        let unsigned: i32x8<S> = (simd.cvt_f32_i32x8(magnitude) + offset).bitcast();
+        let value: f32x8<S> = (unsigned | sign).bitcast();
+        simd.select_f32x8(simd.simd_eq_i32x8(magnitude, zero), zero_f32, value * step)
+            .store_slice(&mut out[..LANES]);
     }
 
-    impl<S: Simd> SubAssign for F32Vec<S> {
-        #[inline(always)]
-        fn sub_assign(&mut self, rhs: Self) {
-            self.inner = self.inner - rhs.inner;
-        }
-    }
-
-    impl<S: Simd> MulAssign<f32> for F32Vec<S> {
-        #[inline(always)]
-        fn mul_assign(&mut self, rhs: f32) {
-            self.inner = self.inner * rhs;
-        }
-    }
-
-    impl<S: Simd> DivAssign<f32> for F32Vec<S> {
-        #[inline(always)]
-        fn div_assign(&mut self, rhs: f32) {
-            self.inner = self.inner / rhs;
-        }
-    }
+    const THREE_WAY: [[[u8; 16]; 3]; 3] = three_way_indices();
 
     #[inline(always)]
     pub(super) fn round_and_interleave<S: Simd, const N: usize>(
@@ -517,34 +521,36 @@ mod inner {
     fn to_u8<S: Simd>(simd: S, values: &[f32], scale: f32) -> fearless_simd::u8x16<S> {
         let scale = fearless_simd::f32x8::splat(simd, scale);
         let half = fearless_simd::f32x8::splat(simd, 0.5);
-        let convert = |i: usize| {
-            let v = fearless_simd::f32x8::from_slice(simd, &values[i..i + 8]) * scale + half;
+        let convert = {
+            #[inline(always)]
+            |i: usize| {
+                let v = fearless_simd::f32x8::from_slice(simd, &values[i..i + 8]) * scale + half;
 
-            // On NEON, the unsigned conversion and the narrowing saturate by themselves,
-            // which saves the explicit clamping.
-            #[cfg(target_arch = "aarch64")]
-            {
-                let (a, b) = simd.split_u32x8(simd.cvt_u32_precise_f32x8(v));
-                simd.saturating_narrow_u32x4(a, b)
-            }
+                // On NEON, the unsigned conversion and the narrowing saturate by themselves,
+                // which saves the explicit clamping.
+                #[cfg(target_arch = "aarch64")]
+                {
+                    let (a, b) = simd.split_u32x8(simd.cvt_u32_precise_f32x8(v));
+                    simd.saturating_narrow_u32x4(a, b)
+                }
 
-            #[cfg(not(target_arch = "aarch64"))]
-            {
-                use fearless_simd::Bytes;
+                #[cfg(not(target_arch = "aarch64"))]
+                {
+                    use fearless_simd::Bytes;
 
-                let zero = fearless_simd::f32x8::splat(simd, 0.0);
-                let max = fearless_simd::f32x8::splat(simd, 255.0);
-                let (a, b) = simd
-                    .split_i32x8(simd.cvt_i32_f32x8(simd.min_f32x8(simd.max_f32x8(v, zero), max)));
-                simd.relaxed_narrow_i32x4(a, b).bitcast()
+                    let zero = fearless_simd::f32x8::splat(simd, 0.0);
+                    let max = fearless_simd::f32x8::splat(simd, 255.0);
+                    let (a, b) = simd.split_i32x8(
+                        simd.cvt_i32_f32x8(simd.min_f32x8(simd.max_f32x8(v, zero), max)),
+                    );
+                    simd.relaxed_narrow_i32x4(a, b).bitcast()
+                }
             }
         };
         // A relaxed narrow here makes LLVM fuse both steps into a 32-to-8-bit truncation,
         // which it scalarizes on wasm.
         simd.saturating_narrow_u16x8(convert(0), convert(8))
     }
-
-    const THREE_WAY: [[[u8; 16]; 3]; 3] = three_way_indices();
 
     const fn three_way_indices() -> [[[u8; 16]; 3]; 3] {
         let mut indices = [[[0x80; 16]; 3]; 3];
@@ -560,7 +566,7 @@ mod inner {
 #[cfg(not(any(feature = "simd", feature = "jxl-simd")))]
 mod inner {
     use core::marker::PhantomData;
-    use core::ops::{Add, AddAssign, DivAssign, Mul, MulAssign, Sub, SubAssign};
+    use core::ops::{Add, Mul, Sub};
 
     const LANES: usize = 8;
 
@@ -735,42 +741,6 @@ mod inner {
         }
     }
 
-    impl<S: Simd> AddAssign for F32Vec<S> {
-        #[inline(always)]
-        fn add_assign(&mut self, rhs: Self) {
-            for i in 0..LANES {
-                self.val[i] += rhs.val[i];
-            }
-        }
-    }
-
-    impl<S: Simd> SubAssign for F32Vec<S> {
-        #[inline(always)]
-        fn sub_assign(&mut self, rhs: Self) {
-            for i in 0..LANES {
-                self.val[i] -= rhs.val[i];
-            }
-        }
-    }
-
-    impl<S: Simd> MulAssign<f32> for F32Vec<S> {
-        #[inline(always)]
-        fn mul_assign(&mut self, rhs: f32) {
-            for i in 0..LANES {
-                self.val[i] *= rhs;
-            }
-        }
-    }
-
-    impl<S: Simd> DivAssign<f32> for F32Vec<S> {
-        #[inline(always)]
-        fn div_assign(&mut self, rhs: f32) {
-            for i in 0..LANES {
-                self.val[i] /= rhs;
-            }
-        }
-    }
-
     #[inline(always)]
     pub(super) fn round_and_interleave<S: Simd, const N: usize>(
         _simd: S,
@@ -785,8 +755,22 @@ mod inner {
         }
     }
 
-    /// Scalar fallback for SIMD dispatch.
-    #[macro_export]
+    #[inline(always)]
+    pub(crate) fn reconstruct_coefficients<S: Simd>(
+        _simd: S,
+        coefficients: &[i32],
+        bit_positions: &[i32],
+        irreversible: bool,
+        step: f32,
+        out: &mut [f32],
+    ) {
+        for ((out, &coefficient), &bit_position) in
+            out[..LANES].iter_mut().zip(coefficients).zip(bit_positions)
+        {
+            *out = super::reconstruct_coefficient(coefficient, bit_position, irreversible, step);
+        }
+    }
+
     macro_rules! simd_dispatch {
         ($level:expr, $simd:ident => $body:expr) => {{
             let _ = $level;
@@ -796,6 +780,62 @@ mod inner {
     }
 
     pub(crate) use simd_dispatch as dispatch;
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct SimdBuffer<const N: usize> {
+    data: Vec<f32>,
+    original_len: usize,
+}
+
+impl<const N: usize> SimdBuffer<N> {
+    pub(crate) fn new(mut data: Vec<f32>) -> Self {
+        let original_len = data.len();
+        let padded_len = Self::padded_len(original_len);
+        if padded_len > original_len {
+            data.resize(padded_len, 0.0);
+        }
+        Self { data, original_len }
+    }
+
+    pub(crate) fn zeros(original_len: usize) -> Self {
+        let padded_len = Self::padded_len(original_len);
+        let data = vec![0.0; padded_len];
+        Self { data, original_len }
+    }
+
+    pub(crate) fn truncated(&self) -> &[f32] {
+        &self.data[..self.original_len]
+    }
+
+    pub(crate) fn swap_data(&mut self, data: &mut Vec<f32>) {
+        debug_assert_eq!(data.len(), self.original_len);
+
+        core::mem::swap(&mut self.data, data);
+        self.data.resize(Self::padded_len(self.original_len), 0.0);
+    }
+
+    fn padded_len(original_len: usize) -> usize {
+        let remainder = original_len % N;
+        let padding = N - remainder;
+        original_len + padding
+    }
+}
+
+impl<const N: usize> core::ops::Deref for SimdBuffer<N> {
+    type Target = [f32];
+
+    #[inline]
+    fn deref(&self) -> &Self::Target {
+        &self.data
+    }
+}
+
+impl<const N: usize> core::ops::DerefMut for SimdBuffer<N> {
+    #[inline]
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.data
+    }
 }
 
 #[inline(always)]
@@ -922,7 +962,30 @@ pub(crate) fn pow2i(exp: i32) -> f32 {
 
 #[inline(always)]
 #[cfg_attr(any(feature = "simd", feature = "jxl-simd"), allow(dead_code))]
-pub(crate) fn min_f32(a: f32, b: f32) -> f32 {
+pub(crate) fn reconstruct_coefficient(
+    coefficient: i32,
+    bit_position: i32,
+    irreversible: bool,
+    step: f32,
+) -> f32 {
+    let magnitude = coefficient & i32::MAX;
+    if magnitude == 0 {
+        return 0.0;
+    }
+
+    let offset = if irreversible || bit_position != 0 {
+        f32::from_bits(((bit_position + 126) << 23) as u32)
+    } else {
+        0.0
+    };
+    let value = (magnitude as f32 + offset).to_bits() | (coefficient & i32::MIN) as u32;
+
+    f32::from_bits(value) * step
+}
+
+#[inline(always)]
+#[cfg_attr(any(feature = "simd", feature = "jxl-simd"), allow(dead_code))]
+fn min_f32(a: f32, b: f32) -> f32 {
     #[cfg(feature = "std")]
     {
         a.min(b)
@@ -935,7 +998,7 @@ pub(crate) fn min_f32(a: f32, b: f32) -> f32 {
 
 #[inline(always)]
 #[cfg_attr(any(feature = "simd", feature = "jxl-simd"), allow(dead_code))]
-pub(crate) fn max_f32(a: f32, b: f32) -> f32 {
+fn max_f32(a: f32, b: f32) -> f32 {
     #[cfg(feature = "std")]
     {
         a.max(b)
@@ -947,55 +1010,6 @@ pub(crate) fn max_f32(a: f32, b: f32) -> f32 {
 }
 
 pub(crate) use inner::*;
-
-#[derive(Debug, Clone)]
-pub(crate) struct SimdBuffer<const N: usize> {
-    data: Vec<f32>,
-    original_len: usize,
-}
-
-impl<const N: usize> SimdBuffer<N> {
-    pub(crate) fn new(mut data: Vec<f32>) -> Self {
-        let original_len = data.len();
-        let padded_len = Self::padded_len(original_len);
-        if padded_len > original_len {
-            data.resize(padded_len, 0.0);
-        }
-        Self { data, original_len }
-    }
-
-    pub(crate) fn zeros(original_len: usize) -> Self {
-        let padded_len = Self::padded_len(original_len);
-        let data = vec![0.0; padded_len];
-        Self { data, original_len }
-    }
-
-    pub(crate) fn truncated(&self) -> &[f32] {
-        &self.data[..self.original_len]
-    }
-
-    fn padded_len(original_len: usize) -> usize {
-        let remainder = original_len % N;
-        let padding = N - remainder;
-        original_len + padding
-    }
-}
-
-impl<const N: usize> core::ops::Deref for SimdBuffer<N> {
-    type Target = [f32];
-
-    #[inline]
-    fn deref(&self) -> &Self::Target {
-        &self.data
-    }
-}
-
-impl<const N: usize> core::ops::DerefMut for SimdBuffer<N> {
-    #[inline]
-    fn deref_mut(&mut self) -> &mut Self::Target {
-        &mut self.data
-    }
-}
 
 #[cfg(test)]
 mod tests {
@@ -1042,16 +1056,6 @@ mod tests {
         for i in 0..len {
             let expected = min_f32(max_f32(a[i], c[i]), b[i]);
             assert_eq!(out[i], expected);
-        }
-
-        let mut acc = va;
-        acc += vb;
-        acc -= vc;
-        acc *= 2.0;
-        acc /= 4.0;
-        acc.store(&mut out);
-        for i in 0..len {
-            assert_eq!(out[i], ((a[i] + b[i] - c[i]) * 2.0) / 4.0);
         }
 
         let mut interleaved = vec![0.0; 2 * len];
@@ -1118,8 +1122,61 @@ mod tests {
         }
     }
 
+    fn verify_reconstruct<S: Simd>(simd: S) {
+        let magnitudes = [0, 1, 2, 3, 7, 100, 255, 1 << 20, (1 << 24) + 1, i32::MAX];
+        let len = S::LANES;
+
+        for irreversible in [false, true] {
+            for step in [1.0_f32, 0.0078125, 3.7] {
+                for start in 0..magnitudes.len() * 2 * 32 {
+                    let coefficients: Vec<i32> = (0..len)
+                        .map(|i| {
+                            let n = start + i * 7;
+                            let magnitude = magnitudes[n % magnitudes.len()];
+                            let sign = if (n / magnitudes.len()) % 2 == 1 {
+                                i32::MIN
+                            } else {
+                                0
+                            };
+                            magnitude | sign
+                        })
+                        .collect();
+                    let bit_positions: Vec<i32> =
+                        (0..len).map(|i| ((start + i * 3) % 32) as i32).collect();
+
+                    let mut out = vec![f32::NAN; len];
+                    reconstruct_coefficients(
+                        simd,
+                        &coefficients,
+                        &bit_positions,
+                        irreversible,
+                        step,
+                        &mut out,
+                    );
+
+                    for i in 0..len {
+                        let expected = reconstruct_coefficient(
+                            coefficients[i],
+                            bit_positions[i],
+                            irreversible,
+                            step,
+                        );
+                        assert_eq!(
+                            out[i].to_bits(),
+                            expected.to_bits(),
+                            "coefficient {:#x}, bit position {}, irreversible {irreversible}, step {step}",
+                            coefficients[i],
+                            bit_positions[i],
+                        );
+                    }
+                }
+            }
+        }
+    }
+
     fn verify_all<S: Simd>(simd: S) {
         verify_f32_ops(simd);
+        verify_reconstruct(simd);
         verify_interleave::<S, 1>(simd);
         verify_interleave::<S, 2>(simd);
         verify_interleave::<S, 3>(simd);
