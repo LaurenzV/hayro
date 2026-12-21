@@ -447,12 +447,14 @@ fn resolve_pages<'a>(
     reader_ctx: &ReaderContext<'a>,
 ) -> Option<()> {
     let mut visited = FxHashSet::default();
-    let mut visited_kids = FxHashSet::<ObjectIdentifier>::default();
+    let mut visited_kids = FxHashSet::<(ObjectIdentifier, bool)>::default();
 
     if let Some(id) = pages_dict.obj_id() {
         visited.insert(id);
     }
-    visited_kids.extend(pages_dict.get_ref(KIDS).map(ObjectIdentifier::from));
+    if let Some(kids) = pages_dict.get_ref(KIDS) {
+        visited_kids.extend([(kids.into(), false), (kids.into(), true)]);
+    }
 
     let mut stack = vec![PageTreeFrame::new(pages_dict, ctx)?];
 
@@ -483,11 +485,13 @@ fn resolve_pages<'a>(
         match dict.get::<Name<'_>>(TYPE).as_deref() {
             Some(PAGES) => {
                 // Different nodes can share the same kids.
-                if dict
-                    .get_ref(KIDS)
-                    .is_none_or(|kids| visited_kids.insert(kids.into()))
+                let kids = dict.get_ref(KIDS).map(ObjectIdentifier::from);
+                let is_repaired = reader_ctx.xref().is_repaired();
+                if kids.is_none_or(|kids| visited_kids.insert((kids, is_repaired)))
                     && let Some(child) = PageTreeFrame::new(&dict, frame.ctx.clone())
                 {
+                    // Only kids that couldn't be read are tried again after a repair.
+                    visited_kids.extend(kids.map(|kids| (kids, true)));
                     stack.push(child);
                 }
             }
@@ -570,6 +574,53 @@ trailer <</Root 1 0 R>>"
         );
 
         assert_eq!(count, 1);
+    }
+
+    #[test]
+    fn page_replaced_by_a_repair() {
+        let objects = "%PDF-1.7
+1 0 obj <</Type/Catalog/Pages 2 0 R>> endobj
+2 0 obj <</Type/Pages/Kids[3 0 R 4 0 R]>> endobj
+3 0 obj <</Type/Page>> endobj
+4 0 obj <</Type/Page>> endobj
+3 0 obj 42 endobj
+";
+        let mut data = format!("{objects}xref\n1 4\n");
+        for id in 1..4 {
+            let offset = objects.find(&format!("{id} 0 obj")).unwrap();
+            data += &format!("{offset:010} 00000 n \n");
+        }
+        // Object 4 has a wrong entry.
+        data += &format!(
+            "0000000000 00000 n \ntrailer <</Root 1 0 R>>\nstartxref\n{}\n%%EOF",
+            objects.len()
+        );
+
+        assert_eq!(Pdf::new(data.into_bytes()).unwrap().pages().len(), 2);
+    }
+
+    #[test]
+    fn shared_kids_found_by_a_repair() {
+        let objects = "%PDF-1.7
+1 0 obj <</Type/Catalog/Pages 2 0 R>> endobj
+2 0 obj <</Type/Pages/Kids[3 0 R 5 0 R 4 0 R]>> endobj
+3 0 obj <</Type/Pages/Kids 6 0 R>> endobj
+4 0 obj <</Type/Pages/Kids 6 0 R>> endobj
+5 0 obj <</Type/Page>> endobj
+6 0 obj [<</Type/Page>>] endobj
+";
+        let mut data = format!("{objects}xref\n1 5\n");
+        for id in 1..5 {
+            let offset = objects.find(&format!("{id} 0 obj")).unwrap();
+            data += &format!("{offset:010} 00000 n \n");
+        }
+        // Object 5 has a wrong entry and object 6 has none.
+        data += &format!(
+            "0000000000 00000 n \ntrailer <</Root 1 0 R>>\nstartxref\n{}\n%%EOF",
+            objects.len()
+        );
+
+        assert_eq!(Pdf::new(data.into_bytes()).unwrap().pages().len(), 2);
     }
 
     #[test]
