@@ -3,11 +3,13 @@ mod type2;
 mod type3;
 mod type4;
 
+use crate::CacheKey;
 use crate::color::AlphaColor;
 use crate::function::type0::Type0;
 use crate::function::type2::Type2;
 use crate::function::type3::Type3;
 use crate::function::type4::Type4;
+use crate::util::hash128;
 use hayro_syntax::object::Dict;
 use hayro_syntax::object::dict::keys::{DOMAIN, FUNCTION_TYPE, RANGE};
 use hayro_syntax::object::{Object, dict_or_stream};
@@ -207,6 +209,18 @@ impl ActiveTransferFunction {
                 }
             }
         }
+    }
+}
+
+impl CacheKey for ActiveTransferFunction {
+    fn cache_key(&self) -> u128 {
+        // TODO: Reconsider how to hash this, instead of hashing all samples on each call.
+        let channels = match self {
+            Self::Single(f) => [f.samples(); 3],
+            Self::Four([r, g, b, _]) => [r.samples(), g.samples(), b.samples()],
+        };
+
+        hash128(&channels)
     }
 }
 
