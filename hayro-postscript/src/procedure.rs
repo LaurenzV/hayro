@@ -1,4 +1,3 @@
-use crate::error::{Error, Result};
 use crate::reader::Reader;
 use crate::string;
 use crate::token;
@@ -10,31 +9,31 @@ pub struct Procedure<'a> {
 }
 
 impl<'a> Procedure<'a> {
-    pub(crate) fn new(data: &'a [u8]) -> Self {
-        Self { data }
-    }
-
     /// Return a [`Scanner`](crate::Scanner) over the tokens of this procedure.
     pub fn tokens(&self) -> crate::Scanner<'a> {
         crate::Scanner::new(self.data)
     }
+
+    pub(crate) fn new(data: &'a [u8]) -> Self {
+        Self { data }
+    }
 }
 
-pub(crate) fn parse<'a>(r: &mut Reader<'a>) -> Result<&'a [u8]> {
-    r.forward_tag(b"{").ok_or(Error::SyntaxError)?;
+pub(crate) fn parse<'a>(r: &mut Reader<'a>) -> Option<Procedure<'a>> {
+    r.forward_tag(b"{")?;
 
     let start = r.offset();
     skip(r)?;
     let end = r.offset() - 1;
 
-    r.range(start..end).ok_or(Error::SyntaxError)
+    r.range(start..end).map(Procedure::new)
 }
 
-fn skip(r: &mut Reader<'_>) -> Result<()> {
+fn skip(r: &mut Reader<'_>) -> Option<()> {
     let mut depth = 1_u32;
 
     while depth > 0 {
-        match r.peek_byte().ok_or(Error::SyntaxError)? {
+        match r.peek_byte()? {
             b'{' => {
                 r.forward();
                 depth += 1;
@@ -43,18 +42,12 @@ fn skip(r: &mut Reader<'_>) -> Result<()> {
                 r.forward();
                 depth -= 1;
             }
-            b'(' => {
-                let _ = string::parse_literal(r).ok_or(Error::SyntaxError)?;
+            b'<' if r.peek_bytes(2) == Some(b"<<") => {
+                r.forward();
+                r.forward();
             }
-            b'<' => {
-                if r.peek_bytes(2) == Some(b"<~") {
-                    let _ = string::parse_ascii85(r).ok_or(Error::SyntaxError)?;
-                } else if r.peek_bytes(2) == Some(b"<<") {
-                    r.forward();
-                    r.forward();
-                } else {
-                    let _ = string::parse_hex(r).ok_or(Error::SyntaxError)?;
-                }
+            b'(' | b'<' => {
+                string::parse(r)?;
             }
             b'%' => token::skip_whitespace_and_comments(r),
             _ => {
@@ -63,16 +56,17 @@ fn skip(r: &mut Reader<'_>) -> Result<()> {
         }
     }
 
-    Ok(())
+    Some(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::error::{Error, Result};
 
     fn parse_procedure(input: &[u8]) -> Result<&[u8]> {
         let mut r = Reader::new(input);
-        parse(&mut r)
+        parse(&mut r).map(|p| p.data).ok_or(Error::SyntaxError)
     }
 
     #[test]

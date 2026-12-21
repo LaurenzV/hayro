@@ -13,37 +13,16 @@ pub(crate) fn decode_into(data: &[u8], out: &mut Vec<u8>) -> Option<()> {
                 let next = r.read_byte()?;
 
                 if is_octal_digit(next) {
-                    let second = r.read_byte();
-                    let third = r.read_byte();
+                    let mut code = next - b'0';
 
-                    let bytes = match (second, third) {
-                        (Some(n1), Some(n2)) => match (is_octal_digit(n1), is_octal_digit(n2)) {
-                            (true, true) => [next, n1, n2],
-                            (true, _) => {
-                                r.jump(r.offset() - 1);
-                                [b'0', next, n1]
-                            }
-                            _ => {
-                                r.jump(r.offset() - 2);
-                                [b'0', b'0', next]
-                            }
-                        },
-                        (Some(n1), None) => {
-                            if is_octal_digit(n1) {
-                                [b'0', next, n1]
-                            } else {
-                                r.jump(r.offset() - 1);
-                                [b'0', b'0', next]
-                            }
-                        }
-                        _ => [b'0', b'0', next],
-                    };
-
-                    let str = core::str::from_utf8(&bytes).unwrap();
-
-                    if let Ok(num) = u8::from_str_radix(str, 8) {
-                        out.push(num);
+                    for _ in 0..2 {
+                        let Some(digit) = r.eat(is_octal_digit) else {
+                            break;
+                        };
+                        code = code.wrapping_mul(8).wrapping_add(digit - b'0');
                     }
+
+                    out.push(code);
                 } else {
                     match next {
                         b'n' => out.push(0xA),
@@ -54,17 +33,19 @@ pub(crate) fn decode_into(data: &[u8], out: &mut Vec<u8>) -> Option<()> {
                         b'(' => out.push(b'('),
                         b')' => out.push(b')'),
                         b'\\' => out.push(b'\\'),
-                        b'\n' | b'\r' => {
-                            r.skip_eol();
+                        b'\n' => {}
+                        b'\r' => {
+                            r.eat(|b| b == b'\n');
                         }
                         _ => out.push(next),
                     }
                 }
             }
             b'(' | b')' => out.push(byte),
-            b'\n' | b'\r' => {
+            b'\n' => out.push(b'\n'),
+            b'\r' => {
                 out.push(b'\n');
-                r.skip_eol();
+                r.eat(|b| b == b'\n');
             }
             other => out.push(other),
         }

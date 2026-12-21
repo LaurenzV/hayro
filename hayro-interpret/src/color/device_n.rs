@@ -1,8 +1,10 @@
-use super::{ColorSpace, ToRgb, U8Lookup, u8_to_f32};
+use super::{ColorSpace, ToRgb, U8Lookup, convert_with_lookup, u8_to_f32};
 use crate::cache::Cache;
 use crate::function::{Function, MAX_COMPONENTS};
+use hayro_syntax::object::array::FlexArrayIter;
 use hayro_syntax::object::{Array, Name, Object};
 use rustc_hash::FxHashMap;
+use std::ops::Deref;
 
 const MAX_CACHED_COLORS: usize = 1 << 18;
 
@@ -16,15 +18,13 @@ pub(crate) struct DeviceN {
 }
 
 impl DeviceN {
-    pub(super) fn new(array: &Array<'_>, cache: &Cache, depth: u8) -> Option<Self> {
-        let mut iter = array.flex_iter();
-        let _ = iter.next::<Name<'_>>()?;
+    pub(super) fn new(mut iter: FlexArrayIter<'_>, cache: &Cache, depth: u8) -> Option<Self> {
         let names = iter
             .next::<Array<'_>>()?
             .iter::<Name<'_>>()
             .collect::<Vec<_>>();
         let num_components = u8::try_from(names.len()).ok()?;
-        let all_none = names.iter().all(|n| n.as_str() == "None");
+        let all_none = names.iter().all(|n| n.deref() == b"None");
         let alternate_space = ColorSpace::new_nested(iter.next::<Object<'_>>()?, cache, depth)?;
         let tint_transform = Function::new(&iter.next::<Object<'_>>()?)?;
 
@@ -39,6 +39,10 @@ impl DeviceN {
             is_none: all_none,
             lookup: U8Lookup::default(),
         })
+    }
+
+    pub(super) fn is_none(&self) -> bool {
+        self.is_none
     }
 
     fn evaluate(&self, input: &[u8]) -> Vec<u8> {
@@ -120,10 +124,7 @@ impl DeviceN {
 impl ToRgb for DeviceN {
     fn convert(&self, input: &[u8], output: &mut [u8]) -> Option<()> {
         if self.num_components == 1 {
-            let lookup = self.u8_lookup()?;
-            for (input, output) in input.iter().zip(output.as_chunks_mut::<3>().0) {
-                output.copy_from_slice(&lookup[*input as usize]);
-            }
+            convert_with_lookup(self.u8_lookup()?, input, output);
 
             Some(())
         } else {
@@ -138,9 +139,5 @@ impl ToRgb for DeviceN {
 
         let evaluated = self.evaluate(input);
         self.alternate_space.convert(&evaluated, input)
-    }
-
-    fn is_none(&self) -> bool {
-        self.is_none
     }
 }

@@ -1,34 +1,27 @@
 use crate::bit_reader::BitReader;
-use crate::context::{Color, DecoderContext, decode_2d_line};
-use crate::{DecodeError, Decoder, Result};
+use crate::context::{DecoderContext, decode_2d_line};
+use crate::{DecodeError, Result, RowSink};
 
 pub(crate) fn decode(
     ctx: &mut DecoderContext<'_>,
     reader: &mut BitReader<'_>,
-    decoder: &mut impl Decoder,
+    sink: &mut impl RowSink,
 ) -> Result<()> {
     loop {
-        if ctx
-            .settings
-            .cancel
-            .as_ref()
-            .is_some_and(|cancel| cancel.is_cancelled())
-        {
-            return Err(DecodeError::Cancelled);
-        }
+        ctx.check_cancelled()?;
 
         // PDF allows EOLs; read at most an EOFB's two, as data after it can look like an EOL.
         let eol_count = if ctx.settings.end_of_block {
-            reader.read_eols(2)
+            reader.skip_eols_max(2)
         } else {
-            reader.read_eol_if_available()
+            reader.skip_eols()
         };
 
         if ctx.settings.end_of_block && eol_count >= 2 {
             break;
         }
 
-        if (ctx.settings.rows != 0 && ctx.decoded_rows == ctx.settings.rows) || reader.at_end() {
+        if ctx.all_rows_decoded() || reader.at_end() {
             break;
         }
 
@@ -38,9 +31,8 @@ pub(crate) fn decode(
             }
 
             if ctx.pixels_decoded > 0 {
-                ctx.color = Color::White;
-                ctx.push_pixels(ctx.line_width - ctx.pixels_decoded)?;
-                ctx.next_line(decoder);
+                ctx.fill_line_white();
+                ctx.next_line(sink);
             }
 
             if e == DecodeError::UnexpectedEof {
@@ -50,7 +42,7 @@ pub(crate) fn decode(
             return Err(e);
         }
 
-        ctx.next_line(decoder);
+        ctx.next_line(sink);
 
         if ctx.settings.rows_are_byte_aligned {
             reader.align();

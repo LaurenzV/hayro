@@ -6,337 +6,17 @@ pub mod ops;
 use crate::content::ops::TypedInstruction;
 use crate::object;
 use crate::object::dict::InlineImageDict;
-use crate::object::name::{Name, skip_name_like};
+use crate::object::name::Name;
 use crate::object::skip_stray_token;
 use crate::object::{Array, Number, Object, Stream};
 use crate::reader::Reader;
-use crate::reader::{Readable, ReaderContext, ReaderExt, Skippable};
+use crate::reader::{Readable, ReaderContext, ReaderExt};
 use crate::trivia::{is_regular_character, is_white_space_character};
 use crate::util::find_needle;
 use alloc::vec::Vec;
 use core::fmt::{Debug, Display, Formatter};
 use core::ops::Deref;
 use smallvec::SmallVec;
-
-// `scn` with 32 DeviceN components and a pattern name.
-const OPERANDS_THRESHOLD: usize = 33;
-const INLINE_COLOR_COMPONENTS: usize = 4;
-
-impl Debug for Operator<'_> {
-    fn fmt(&self, f: &mut Formatter<'_>) -> core::fmt::Result {
-        write!(f, "{}", self.0.as_str())
-    }
-}
-
-impl Display for Operator<'_> {
-    fn fmt(&self, f: &mut Formatter<'_>) -> core::fmt::Result {
-        write!(f, "{}", self.0.as_str())
-    }
-}
-
-/// A content stream operator.
-#[derive(Clone, PartialEq)]
-pub struct Operator<'a>(Name<'a>);
-
-impl Deref for Operator<'_> {
-    type Target = [u8];
-
-    fn deref(&self) -> &Self::Target {
-        self.0.as_ref()
-    }
-}
-
-impl Skippable for Operator<'_> {
-    fn skip(r: &mut Reader<'_>, _: bool) -> Option<()> {
-        skip_name_like(r, false).map(|_| ())
-    }
-}
-
-impl<'a> Readable<'a> for Operator<'a> {
-    fn read(r: &mut Reader<'a>, _: &ReaderContext<'a>) -> Option<Self> {
-        let start = r.offset();
-        let mut escaped = false;
-        while let Some(b) = r.peek_byte().filter(|b| is_regular_character(*b)) {
-            escaped |= b == b'#';
-            r.forward();
-        }
-
-        let data = r.range(start..r.offset())?;
-        if data.is_empty() {
-            return None;
-        }
-
-        let name = if escaped {
-            Name::new_escaped(data)?
-        } else {
-            Name::new_unescaped(data)
-        };
-
-        Some(Self(name))
-    }
-}
-
-/// An untyped iterator over the instructions of a content stream.
-#[derive(Debug, Clone)]
-pub struct UntypedIter<'a> {
-    reader: Reader<'a>,
-    stack: Stack<'a>,
-    operator: Option<Operator<'a>>,
-}
-
-impl<'a> UntypedIter<'a> {
-    /// Create a new untyped iterator.
-    pub fn new(data: &'a [u8]) -> Self {
-        Self {
-            reader: Reader::new(data),
-            stack: Stack::new(),
-            operator: None,
-        }
-    }
-
-    /// Create a new empty untyped iterator.
-    pub fn empty() -> Self {
-        Self {
-            reader: Reader::new(&[]),
-            stack: Stack::new(),
-            operator: None,
-        }
-    }
-
-    /// Return the next instruction.
-    #[allow(clippy::should_implement_trait)]
-    pub fn next(&mut self) -> Option<Instruction<'_, 'a>> {
-        self.stack.clear();
-
-        let operator = read_instruction(&mut self.reader, &mut self.stack)?;
-        self.operator = Some(operator);
-        Some(Instruction {
-            operands: &self.stack,
-            operator: self.operator.as_ref().unwrap(),
-        })
-    }
-}
-
-fn read_instruction<'a>(r: &mut Reader<'a>, stack: &mut Stack<'a>) -> Option<Operator<'a>> {
-    // Keeps the read position in a register; must be written back before calling out.
-    let mut cur = r.clone();
-
-    loop {
-        cur.skip_white_spaces_and_comments();
-
-        let Some(first) = cur.peek_byte() else {
-            *r = cur;
-            return None;
-        };
-
-        if matches!(first, b'.' | b'+' | b'-' | b'0'..=b'9') {
-            let start = cur.offset();
-            match Number::read_simple(&mut cur) {
-                Some(number) => {
-                    if stack.push(Object::Number(number)).is_none() {
-                        *r = cur;
-                        return None;
-                    }
-                    continue;
-                }
-                None => cur.jump(start),
-            }
-        }
-
-        match first {
-            b'.' | b'+' | b'-' | b'0'..=b'9' | b'/' | b'[' | b'<' | b'(' => {
-                *r = cur;
-                read_operand(r, stack)?;
-                cur = r.clone();
-            }
-            _ => {
-                *r = cur;
-                let Some(operator) = r.read_without_context::<Operator<'a>>() else {
-                    if skip_stray_token(r).is_some() {
-                        cur = r.clone();
-                        continue;
-                    }
-
-                    r.jump_to_end();
-                    return None;
-                };
-
-                if operator.as_ref() == b"BI" {
-                    read_inline_image(r, stack)?;
-                }
-
-                return Some(operator);
-            }
-        }
-    }
-}
-
-fn read_operand<'a>(r: &mut Reader<'a>, stack: &mut Stack<'a>) -> Option<()> {
-    // A number glued to regular characters acts as an unknown operator; skip it (issue 994).
-    if let Some(object) = r.read_without_context::<Object<'a>>() {
-        stack.push(object)
-    } else if r.read_without_context::<Operator<'a>>().is_some() {
-        stack.clear();
-        Some(())
-    } else {
-        None
-    }
-}
-
-fn read_inline_image<'a>(r: &mut Reader<'a>, stack: &mut Stack<'a>) -> Option<()> {
-    let inline_dict = r.read_without_context::<InlineImageDict<'_>>()?;
-    let dict = inline_dict.get_dict().clone();
-
-    r.read_white_space()?;
-
-    let stream_data = r.tail()?;
-    let start_offset = r.offset();
-
-    'outer: while let Some(pos) = find_needle(r.tail()?, b"EI") {
-        r.read_bytes(pos)?;
-
-        if r.peek_bytes(2) == Some(b"EI") {
-            if r.peek_bytes(3)
-                .is_some_and(|b| !is_white_space_character(b[2]))
-            {
-                r.read_bytes(3)?;
-
-                continue;
-            }
-
-            let end_offset = r.offset() - start_offset;
-            let image_data = &stream_data[..end_offset];
-
-            let stream = Stream::new(image_data, dict.clone());
-
-            // `EI` can appear inside the image data, so check that content follows.
-            let tail = &r.tail()?[2..];
-            let mut find_reader = Reader::new(tail);
-            let mut binary = BinaryTracker::default();
-            let mut is_content = None;
-            let mut next_bi = find_needle(tail, b"BI");
-
-            while !find_reader.at_end() {
-                let offset = find_reader.offset();
-
-                if next_bi.is_some_and(|bi| bi < offset) {
-                    next_bi = find_needle(&tail[offset..], b"BI").map(|bi| offset + bi);
-                }
-
-                let next_ei = find_needle(&tail[offset..], b"EI").map(|ei| offset + ei);
-
-                let (next_pos, is_ei) = match (next_ei, next_bi) {
-                    (Some(ei), Some(bi)) if ei <= bi => (ei, true),
-                    (Some(_), Some(bi)) => (bi, false),
-                    (Some(ei), None) => (ei, true),
-                    (None, Some(bi)) => (bi, false),
-                    (None, None) => break,
-                };
-
-                find_reader.read_bytes(next_pos - offset)?;
-
-                if is_ei {
-                    if binary.found_before(tail, next_pos) {
-                        r.read_bytes(2)?;
-                        continue 'outer;
-                    }
-
-                    if !*is_content.get_or_insert_with(|| starts_with_content(tail)) {
-                        r.read_bytes(2)?;
-                        continue 'outer;
-                    }
-                } else {
-                    let mut cloned = find_reader.clone();
-                    cloned.read_bytes(2)?;
-                    if cloned
-                        .read_without_context::<InlineImageDict<'_>>()
-                        .is_some()
-                    {
-                        break;
-                    }
-                }
-
-                find_reader.read_byte()?;
-            }
-
-            stack.push(Object::Stream(stream))?;
-
-            r.read_bytes(2)?;
-            r.skip_white_spaces();
-
-            return Some(());
-        }
-    }
-
-    r.jump_to_end();
-    None
-}
-
-fn starts_with_content(data: &[u8]) -> bool {
-    let mut iter = TypedIter::new(data);
-    let mut counter = 0;
-
-    while let Some(op) = iter.next() {
-        // 20 valid operators in a row are very unlikely in image data.
-        if counter >= 20 {
-            return true;
-        }
-
-        if matches!(
-            op,
-            TypedInstruction::NextLineAndShowText(_)
-                | TypedInstruction::ShowText(_)
-                | TypedInstruction::ShowTexts(_)
-                | TypedInstruction::ShowTextWithParameters(_)
-        ) {
-            return true;
-        }
-
-        counter += 1;
-    }
-
-    false
-}
-
-// Non-ASCII bytes outside strings mean we're still in image data.
-#[derive(Default)]
-struct BinaryTracker {
-    pos: usize,
-    string_depth: usize,
-    escaped: bool,
-    found: bool,
-}
-
-impl BinaryTracker {
-    fn found_before(&mut self, data: &[u8], end: usize) -> bool {
-        if self.found || end <= self.pos {
-            return self.found;
-        }
-
-        for (i, &b) in data[self.pos..end].iter().enumerate() {
-            if self.string_depth > 0 {
-                if self.escaped {
-                    self.escaped = false;
-                } else if b == b'\\' {
-                    self.escaped = true;
-                } else if b == b'(' {
-                    self.string_depth += 1;
-                } else if b == b')' {
-                    self.string_depth -= 1;
-                }
-            } else if !b.is_ascii() {
-                self.found = true;
-                self.pos += i;
-                return true;
-            } else if b == b'(' {
-                self.string_depth = 1;
-            }
-        }
-
-        self.pos = end;
-        false
-    }
-}
 
 /// A typed iterator over the instructions of a content stream.
 #[derive(Clone)]
@@ -350,10 +30,6 @@ impl<'a> TypedIter<'a> {
         Self {
             untyped: UntypedIter::new(data),
         }
-    }
-
-    pub(crate) fn from_untyped(untyped: UntypedIter<'a>) -> Self {
-        Self { untyped }
     }
 
     /// Return the next typed instruction.
@@ -383,6 +59,55 @@ impl<'a> TypedIter<'a> {
             }
         }
     }
+
+    pub(crate) fn from_untyped(untyped: UntypedIter<'a>) -> Self {
+        Self { untyped }
+    }
+}
+
+/// An untyped iterator over the instructions of a content stream.
+#[derive(Debug, Clone)]
+pub struct UntypedIter<'a> {
+    reader: Reader<'a>,
+    stack: Stack<'a>,
+    operator: Option<Operator<'a>>,
+    inline_images: InlineImageState,
+}
+
+impl<'a> UntypedIter<'a> {
+    /// Create a new untyped iterator.
+    pub fn new(data: &'a [u8]) -> Self {
+        Self {
+            reader: Reader::new(data),
+            stack: Stack::new(),
+            operator: None,
+            inline_images: InlineImageState::default(),
+        }
+    }
+
+    /// Create a new empty untyped iterator.
+    pub fn empty() -> Self {
+        Self {
+            reader: Reader::new(&[]),
+            stack: Stack::new(),
+            operator: None,
+            inline_images: InlineImageState::default(),
+        }
+    }
+
+    /// Return the next instruction.
+    #[allow(clippy::should_implement_trait)]
+    pub fn next(&mut self) -> Option<Instruction<'_, 'a>> {
+        self.stack.clear();
+
+        let operator =
+            read_instruction(&mut self.reader, &mut self.stack, &mut self.inline_images)?;
+        self.operator = Some(operator);
+        Some(Instruction {
+            operands: &self.stack,
+            operator: self.operator.as_ref().unwrap(),
+        })
+    }
 }
 
 /// An operator and its operands.
@@ -401,18 +126,64 @@ impl<'b, 'a> Instruction<'b, 'a> {
     }
 }
 
+/// A content stream operator.
+#[derive(Clone, PartialEq)]
+pub struct Operator<'a>(Name<'a>);
+
+impl Debug for Operator<'_> {
+    fn fmt(&self, f: &mut Formatter<'_>) -> core::fmt::Result {
+        write!(f, "{}", self.0.as_str())
+    }
+}
+
+impl Display for Operator<'_> {
+    fn fmt(&self, f: &mut Formatter<'_>) -> core::fmt::Result {
+        write!(f, "{}", self.0.as_str())
+    }
+}
+
+impl Deref for Operator<'_> {
+    type Target = [u8];
+
+    fn deref(&self) -> &Self::Target {
+        self.0.as_ref()
+    }
+}
+
+impl<'a> Readable<'a> for Operator<'a> {
+    fn read(r: &mut Reader<'a>, _: &ReaderContext<'a>) -> Option<Self> {
+        let start = r.offset();
+        let mut escaped = false;
+        while let Some(b) = r.peek_byte().filter(|b| is_regular_character(*b)) {
+            escaped |= b == b'#';
+            r.forward();
+        }
+
+        let data = r.range(start..r.offset())?;
+        if data.is_empty() {
+            return None;
+        }
+
+        let name = if escaped {
+            Name::new_escaped(data)?
+        } else {
+            Name::new_unescaped(data)
+        };
+
+        Some(Self(name))
+    }
+}
+
+// `scn` with 32 DeviceN components and a pattern name.
+const OPERANDS_THRESHOLD: usize = 33;
+const INLINE_COLOR_COMPONENTS: usize = 4;
+
 /// A stack holding the arguments of an operator.
 #[derive(Clone, PartialEq)]
 pub struct Stack<'a> {
     // TODO: Explore using an object pool to avoid repeatedly
     // allocating/deallocating objects.
     data: Vec<Object<'a>>,
-}
-
-impl<'a> Default for Stack<'a> {
-    fn default() -> Self {
-        Self::new()
-    }
 }
 
 impl<'a> Stack<'a> {
@@ -464,10 +235,285 @@ impl<'a> Stack<'a> {
     }
 }
 
+impl<'a> Default for Stack<'a> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl Debug for Stack<'_> {
     fn fmt(&self, f: &mut Formatter<'_>) -> core::fmt::Result {
         f.debug_list().entries(self.as_slice()).finish()
     }
+}
+
+/// An iterator over the operands of an operator.
+pub struct OperandIterator<'b, 'a> {
+    stack: &'b Stack<'a>,
+    cur_index: usize,
+}
+
+impl<'b, 'a> OperandIterator<'b, 'a> {
+    fn new(stack: &'b Stack<'a>) -> Self {
+        Self {
+            stack,
+            cur_index: 0,
+        }
+    }
+}
+
+impl<'b, 'a> Iterator for OperandIterator<'b, 'a> {
+    type Item = &'b Object<'a>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        if let Some(item) = self.stack.as_slice().get(self.cur_index) {
+            self.cur_index += 1;
+
+            Some(item)
+        } else {
+            None
+        }
+    }
+}
+
+trait OperatorTrait<'b, 'a>: Sized {
+    fn from_stack(stack: &'b Stack<'a>) -> Option<Self>;
+}
+
+fn read_instruction<'a>(
+    r: &mut Reader<'a>,
+    stack: &mut Stack<'a>,
+    inline_images: &mut InlineImageState,
+) -> Option<Operator<'a>> {
+    // Keeps the read position in a register; must be written back before calling out.
+    let mut cur = r.clone();
+
+    loop {
+        cur.skip_white_spaces_and_comments();
+
+        let Some(first) = cur.peek_byte() else {
+            *r = cur;
+            return None;
+        };
+
+        if matches!(first, b'.' | b'+' | b'-' | b'0'..=b'9') {
+            let start = cur.offset();
+            match Number::read_simple(&mut cur) {
+                Some(number) => {
+                    if stack.push(Object::Number(number)).is_none() {
+                        *r = cur;
+                        return None;
+                    }
+                    continue;
+                }
+                None => cur.jump(start),
+            }
+        }
+
+        match first {
+            b'.' | b'+' | b'-' | b'0'..=b'9' | b'/' | b'[' | b'<' | b'(' => {
+                *r = cur;
+                read_operand(r, stack)?;
+                cur = r.clone();
+            }
+            _ => {
+                *r = cur;
+                let Some(operator) = r.read_without_context::<Operator<'a>>() else {
+                    if skip_stray_token(r).is_some() {
+                        cur = r.clone();
+                        continue;
+                    }
+
+                    r.jump_to_end();
+                    return None;
+                };
+
+                if operator.as_ref() == b"BI" {
+                    read_inline_image(r, stack, inline_images)?;
+                }
+
+                return Some(operator);
+            }
+        }
+    }
+}
+
+fn read_operand<'a>(r: &mut Reader<'a>, stack: &mut Stack<'a>) -> Option<()> {
+    // A number glued to regular characters acts as an unknown operator; skip it (issue 994).
+    if let Some(object) = r.read_without_context::<Object<'a>>() {
+        stack.push(object)
+    } else if r.read_without_context::<Operator<'a>>().is_some() {
+        stack.clear();
+        Some(())
+    } else {
+        None
+    }
+}
+
+fn read_inline_image<'a>(
+    r: &mut Reader<'a>,
+    stack: &mut Stack<'a>,
+    state: &mut InlineImageState,
+) -> Option<()> {
+    let dict = r
+        .read_without_context::<InlineImageDict<'_>>()?
+        .get_dict()
+        .clone();
+
+    // One whitespace after "ID", which ASCIIHexDecode and ASCII85Decode don't need.
+    let _ = r.read_white_space();
+
+    let data = r.tail()?;
+    let Some(end) = image_end(data, state) else {
+        r.jump_to_end();
+        return None;
+    };
+
+    stack.push(Object::Stream(Stream::new(&data[..end], dict)))?;
+    r.read_bytes(end + 2)?;
+    r.skip_white_spaces();
+
+    Some(())
+}
+
+#[derive(Debug, Clone, Default)]
+struct InlineImageState {
+    // No later `EI` is followed by content.
+    no_end_ahead: bool,
+}
+
+fn image_end(data: &[u8], state: &mut InlineImageState) -> Option<usize> {
+    let mut first = None;
+    let mut first_after_white_space = None;
+    let mut pos = 0;
+
+    while let Some(found) = find_needle(&data[pos..], b"EI") {
+        let ei = pos + found;
+        pos = ei + 2;
+
+        if !is_image_end(data, ei) {
+            continue;
+        }
+
+        first.get_or_insert(ei);
+
+        if ei > 0 && is_white_space_character(data[ei - 1]) {
+            first_after_white_space.get_or_insert(ei);
+        }
+
+        if state.no_end_ahead {
+            break;
+        }
+
+        if follows_content(&data[ei + 2..]) {
+            return Some(ei);
+        }
+    }
+
+    state.no_end_ahead = true;
+
+    first_after_white_space.or(first)
+}
+
+fn is_image_end(data: &[u8], pos: usize) -> bool {
+    data.get(pos..pos + 2) == Some(b"EI")
+        && data
+            .get(pos + 2)
+            .is_none_or(|b| is_white_space_character(*b))
+}
+
+fn follows_content(data: &[u8]) -> bool {
+    const WINDOW: usize = 256;
+
+    let truncated = data.len() > WINDOW;
+    let data = &data[..data.len().min(WINDOW)];
+    let mut i = 0;
+
+    while i < data.len() {
+        let b = data[i];
+
+        match b {
+            _ if is_white_space_character(b) => i += 1,
+            b'%' => {
+                while i < data.len() && !matches!(data[i], b'\n' | b'\r') {
+                    i += 1;
+                }
+            }
+            b'(' => {
+                let mut depth = 0_usize;
+
+                while i < data.len() {
+                    match data[i] {
+                        b'\\' => i += 1,
+                        b'(' => depth += 1,
+                        b')' => depth -= 1,
+                        _ => {}
+                    }
+
+                    i += 1;
+
+                    if depth == 0 {
+                        break;
+                    }
+                }
+            }
+            b'<' if data.get(i + 1) == Some(&b'<') => i += 2,
+            b'>' if data.get(i + 1) == Some(&b'>') => i += 2,
+            b'<' => {
+                i += 1;
+
+                while i < data.len() && data[i] != b'>' {
+                    if !data[i].is_ascii_hexdigit() && !is_white_space_character(data[i]) {
+                        return false;
+                    }
+
+                    i += 1;
+                }
+
+                i += 1;
+            }
+            b'[' | b']' => i += 1,
+            b'/' => {
+                i += 1;
+
+                while i < data.len() && is_regular_character(data[i]) {
+                    i += 1;
+                }
+            }
+            b')' | b'>' | b'{' | b'}' => return false,
+            _ if !b.is_ascii() => return false,
+            _ => {
+                let start = i;
+
+                while i < data.len() && is_regular_character(data[i]) {
+                    i += 1;
+                }
+
+                let token = &data[start..i];
+                let is_number = token
+                    .iter()
+                    .all(|c| matches!(c, b'0'..=b'9' | b'.' | b'+' | b'-'));
+                let is_operator = token.len() <= 3
+                    && token
+                        .iter()
+                        .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'*' | b'\'' | b'"'));
+
+                if truncated && i == data.len() && (is_number || is_operator || token.len() < 5) {
+                    break;
+                }
+
+                match token {
+                    b"BI" => return true,
+                    b"ID" | b"EI" => return false,
+                    b"true" | b"false" | b"null" => {}
+                    _ if is_number || is_operator => {}
+                    _ => return false,
+                }
+            }
+        }
+    }
+
+    true
 }
 
 trait Operand<'b, 'a>: Sized {
@@ -523,39 +569,6 @@ impl<'b, 'a> Operand<'b, 'a> for &'b Object<'a> {
     fn from_object(object: &'b Object<'a>) -> Option<Self> {
         Some(object)
     }
-}
-
-/// An iterator over the operands of an operator.
-pub struct OperandIterator<'b, 'a> {
-    stack: &'b Stack<'a>,
-    cur_index: usize,
-}
-
-impl<'b, 'a> OperandIterator<'b, 'a> {
-    fn new(stack: &'b Stack<'a>) -> Self {
-        Self {
-            stack,
-            cur_index: 0,
-        }
-    }
-}
-
-impl<'b, 'a> Iterator for OperandIterator<'b, 'a> {
-    type Item = &'b Object<'a>;
-
-    fn next(&mut self) -> Option<Self::Item> {
-        if let Some(item) = self.stack.as_slice().get(self.cur_index) {
-            self.cur_index += 1;
-
-            Some(item)
-        } else {
-            None
-        }
-    }
-}
-
-pub(crate) trait OperatorTrait<'b, 'a>: Sized {
-    fn from_stack(stack: &'b Stack<'a>) -> Option<Self>;
 }
 
 mod macros {

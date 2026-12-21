@@ -10,6 +10,32 @@ use crate::error::{MarkerError, Result, TileError, ValidationError, bail, err};
 use crate::j2c::codestream;
 use crate::reader::BitReader;
 
+pub(crate) fn parse<'a>(
+    reader: &mut BitReader<'a>,
+    main_header: &'a Header,
+) -> Result<Vec<Tile<'a>>> {
+    let tile_count = main_header.size_data.num_tiles()?;
+    let mut tiles = (0..tile_count)
+        .map(|idx| Tile::new(idx, main_header))
+        .collect::<Vec<_>>();
+
+    let mut tile_part_idx = 0;
+
+    parse_tile_part(reader, main_header, &mut tiles, tile_part_idx)?;
+    tile_part_idx += 1;
+
+    while reader.peek_marker() == Some(markers::SOT) {
+        parse_tile_part(reader, main_header, &mut tiles, tile_part_idx)?;
+        tile_part_idx += 1;
+    }
+
+    if main_header.strict && reader.read_marker()? != markers::EOC {
+        bail!(MarkerError::Expected("EOC"));
+    }
+
+    Ok(tiles)
+}
+
 #[derive(Clone, Debug)]
 pub(crate) struct Tile<'a> {
     pub(crate) tile_parts: Vec<TilePart<'a>>,
@@ -21,49 +47,13 @@ pub(crate) struct Tile<'a> {
     pub(crate) mct: bool,
 }
 
-#[derive(Clone, Debug)]
-pub(crate) struct MergedTilePart<'a> {
-    pub(crate) data: BitReader<'a>,
-}
-
-#[derive(Clone, Debug)]
-pub(crate) struct SeparatedTilePart<'a> {
-    pub(crate) headers: Vec<BitReader<'a>>,
-    pub(crate) active_header_reader: usize,
-    pub(crate) body: BitReader<'a>,
-}
-
-#[derive(Clone, Debug)]
-pub(crate) enum TilePart<'a> {
-    Merged(MergedTilePart<'a>),
-    Separated(SeparatedTilePart<'a>),
-}
-
-impl<'a> TilePart<'a> {
-    pub(crate) fn header(&mut self) -> &mut BitReader<'a> {
-        match self {
-            TilePart::Merged(m) => &mut m.data,
-            TilePart::Separated(s) => {
-                if s.headers[s.active_header_reader].at_end()
-                    && s.headers.len() - 1 > s.active_header_reader
-                {
-                    s.active_header_reader += 1;
-                }
-
-                &mut s.headers[s.active_header_reader]
-            }
-        }
-    }
-
-    pub(crate) fn body(&mut self) -> &mut BitReader<'a> {
-        match self {
-            TilePart::Merged(m) => &mut m.data,
-            TilePart::Separated(s) => &mut s.body,
-        }
-    }
-}
-
 impl<'a> Tile<'a> {
+    pub(crate) fn component_tiles(&self) -> impl Iterator<Item = ComponentTile<'_>> {
+        self.component_infos
+            .iter()
+            .map(|i| ComponentTile::new(self, i))
+    }
+
     fn new(idx: u32, header: &Header) -> Self {
         let rect = {
             let size_data = &header.size_data;
@@ -104,38 +94,292 @@ impl<'a> Tile<'a> {
             num_layers: header.global_coding_style.num_layers,
         }
     }
+}
 
-    pub(crate) fn component_tiles(&self) -> impl Iterator<Item = ComponentTile<'_>> {
-        self.component_infos
-            .iter()
-            .map(|i| ComponentTile::new(self, i))
+#[derive(Clone, Debug)]
+pub(crate) enum TilePart<'a> {
+    Merged(MergedTilePart<'a>),
+    Separated(SeparatedTilePart<'a>),
+}
+
+impl<'a> TilePart<'a> {
+    pub(crate) fn header(&mut self) -> &mut BitReader<'a> {
+        match self {
+            TilePart::Merged(m) => &mut m.data,
+            TilePart::Separated(s) => {
+                if s.headers[s.active_header_reader].at_end()
+                    && s.headers.len() - 1 > s.active_header_reader
+                {
+                    s.active_header_reader += 1;
+                }
+
+                &mut s.headers[s.active_header_reader]
+            }
+        }
+    }
+
+    pub(crate) fn body(&mut self) -> &mut BitReader<'a> {
+        match self {
+            TilePart::Merged(m) => &mut m.data,
+            TilePart::Separated(s) => &mut s.body,
+        }
     }
 }
 
-pub(crate) fn parse<'a>(
-    reader: &mut BitReader<'a>,
-    main_header: &'a Header,
-) -> Result<Vec<Tile<'a>>> {
-    let tile_count = main_header.size_data.num_tiles()?;
-    let mut tiles = (0..tile_count)
-        .map(|idx| Tile::new(idx, main_header))
-        .collect::<Vec<_>>();
+#[derive(Clone, Debug)]
+pub(crate) struct MergedTilePart<'a> {
+    pub(crate) data: BitReader<'a>,
+}
 
-    let mut tile_part_idx = 0;
+#[derive(Clone, Debug)]
+pub(crate) struct SeparatedTilePart<'a> {
+    pub(crate) headers: Vec<BitReader<'a>>,
+    pub(crate) active_header_reader: usize,
+    pub(crate) body: BitReader<'a>,
+}
 
-    parse_tile_part(reader, main_header, &mut tiles, tile_part_idx)?;
-    tile_part_idx += 1;
+#[derive(Debug, Copy, Clone)]
+pub(crate) struct ComponentTile<'a> {
+    pub(crate) tile: &'a Tile<'a>,
+    pub(crate) component_info: &'a ComponentInfo,
+    pub(crate) rect: IntRect,
+}
 
-    while reader.peek_marker() == Some(markers::SOT) {
-        parse_tile_part(reader, main_header, &mut tiles, tile_part_idx)?;
-        tile_part_idx += 1;
+impl<'a> ComponentTile<'a> {
+    pub(crate) fn new(tile: &'a Tile<'a>, component_info: &'a ComponentInfo) -> Self {
+        let tile_rect = tile.rect;
+
+        let rect = if component_info.size_info.horizontal_resolution == 1
+            && component_info.size_info.vertical_resolution == 1
+        {
+            tile_rect
+        } else {
+            let t_x0 = tile_rect
+                .x0
+                .div_ceil(component_info.size_info.horizontal_resolution as u32);
+            let t_y0 = tile_rect
+                .y0
+                .div_ceil(component_info.size_info.vertical_resolution as u32);
+            let t_x1 = tile_rect
+                .x1
+                .div_ceil(component_info.size_info.horizontal_resolution as u32);
+            let t_y1 = tile_rect
+                .y1
+                .div_ceil(component_info.size_info.vertical_resolution as u32);
+
+            IntRect::from_ltrb(t_x0, t_y0, t_x1, t_y1)
+        };
+
+        ComponentTile {
+            tile,
+            component_info,
+            rect,
+        }
     }
 
-    if main_header.strict && reader.read_marker()? != markers::EOC {
-        bail!(MarkerError::Expected("EOC"));
+    pub(crate) fn resolution_tiles(&self) -> impl Iterator<Item = ResolutionTile<'_>> {
+        (0..self
+            .component_info
+            .coding_style
+            .parameters
+            .num_resolution_levels)
+            .map(|r| ResolutionTile::new(*self, r))
+    }
+}
+
+pub(crate) struct ResolutionTile<'a> {
+    pub(crate) resolution: u8,
+    pub(crate) decomposition_level: u8,
+    pub(crate) component_tile: ComponentTile<'a>,
+    pub(crate) rect: IntRect,
+}
+
+impl<'a> ResolutionTile<'a> {
+    pub(crate) fn new(component_tile: ComponentTile<'a>, resolution: u8) -> Self {
+        let component = component_tile.component_info;
+        assert!(component.num_resolution_levels() > resolution);
+        let shift = component.num_decomposition_levels() - resolution;
+        let divisor = 1_u64 << shift;
+        let scaled = |v| u64::from(v).div_ceil(divisor) as u32;
+        let rect = IntRect::from_ltrb(
+            scaled(component_tile.rect.x0),
+            scaled(component_tile.rect.y0),
+            scaled(component_tile.rect.x1),
+            scaled(component_tile.rect.y1),
+        );
+        let decomposition_level = shift + u8::from(resolution > 0);
+
+        ResolutionTile {
+            resolution,
+            decomposition_level,
+            component_tile,
+            rect,
+        }
     }
 
-    Ok(tiles)
+    pub(crate) fn sub_band_rect(&self, sub_band_type: SubBandType) -> IntRect {
+        if self.resolution == 0 {
+            assert_eq!(sub_band_type, SubBandType::LowLow);
+        }
+
+        let xo_b = if matches!(sub_band_type, SubBandType::HighLow | SubBandType::HighHigh) {
+            1
+        } else {
+            0
+        };
+        let yo_b = if matches!(sub_band_type, SubBandType::LowHigh | SubBandType::HighHigh) {
+            1
+        } else {
+            0
+        };
+
+        let mut numerator_x = 0;
+        let mut numerator_y = 0;
+
+        if self.decomposition_level > 0 {
+            numerator_x = 2_u64.pow(self.decomposition_level as u32 - 1) * xo_b as u64;
+            numerator_y = 2_u64.pow(self.decomposition_level as u32 - 1) * yo_b as u64;
+        }
+
+        let denominator = 2_u64.pow(self.decomposition_level as u32);
+
+        let tbx_0 = (self.component_tile.rect.x0 as u64)
+            .saturating_sub(numerator_x)
+            .div_ceil(denominator) as u32;
+        let tbx_1 = (self.component_tile.rect.x1 as u64)
+            .saturating_sub(numerator_x)
+            .div_ceil(denominator) as u32;
+        let tby_0 = (self.component_tile.rect.y0 as u64)
+            .saturating_sub(numerator_y)
+            .div_ceil(denominator) as u32;
+        let tby_1 = (self.component_tile.rect.y1 as u64)
+            .saturating_sub(numerator_y)
+            .div_ceil(denominator) as u32;
+
+        IntRect::from_ltrb(tbx_0, tby_0, tbx_1, tby_1)
+    }
+
+    pub(crate) fn num_precincts(&self) -> u64 {
+        self.num_precincts_x() as u64 * self.num_precincts_y() as u64
+    }
+
+    pub(crate) fn precincts(&self) -> Option<impl Iterator<Item = PrecinctData>> {
+        let num_precincts_y = self.num_precincts_y();
+        let num_precincts_x = self.num_precincts_x();
+
+        let mut ppx = self.precinct_exponent_x();
+        let mut ppy = self.precinct_exponent_y();
+
+        let mut y_start = (self.rect.y0 / (1 << ppy)) * (1 << ppy);
+        let mut x_start = (self.rect.x0 / (1 << ppx)) * (1 << ppx);
+
+        // The spec only reduces PPx/PPy for code-blocks, but precincts need it too.
+        if self.resolution > 0 {
+            ppx = ppx.checked_sub(1)?;
+            ppy = ppy.checked_sub(1)?;
+
+            x_start /= 2;
+            y_start /= 2;
+        }
+
+        let ppx_pow2 = 1_u32 << ppx;
+        let ppy_pow2 = 1_u32 << ppy;
+
+        let tile = self.component_tile.tile;
+        let size = &self.component_tile.component_info.size_info;
+        let scale_x = u64::from(size.horizontal_resolution) << self.decomposition_level;
+        let scale_y = u64::from(size.vertical_resolution) << self.decomposition_level;
+
+        let iter = (0..num_precincts_y).flat_map(move |y| {
+            let y0 = y * ppy_pow2 + y_start;
+            (0..num_precincts_x).map(move |x| {
+                let x0 = x * ppx_pow2 + x_start;
+
+                PrecinctData {
+                    r_x: u64::from(tile.rect.x0).max(u64::from(x0) * scale_x) as u32,
+                    r_y: u64::from(tile.rect.y0).max(u64::from(y0) * scale_y) as u32,
+                    rect: IntRect::from_xywh(x0, y0, ppx_pow2, ppy_pow2),
+                    idx: num_precincts_x as u64 * y as u64 + x as u64,
+                }
+            })
+        });
+
+        Some(iter)
+    }
+
+    pub(crate) fn code_block_width(&self) -> u32 {
+        let xcb = self
+            .component_tile
+            .component_info
+            .coding_style
+            .parameters
+            .code_block_width;
+
+        let xcb = if self.resolution > 0 {
+            u8::min(xcb, self.precinct_exponent_x() - 1)
+        } else {
+            u8::min(xcb, self.precinct_exponent_x())
+        };
+
+        2_u32.pow(xcb as u32)
+    }
+
+    pub(crate) fn code_block_height(&self) -> u32 {
+        let ycb = self
+            .component_tile
+            .component_info
+            .coding_style
+            .parameters
+            .code_block_height;
+
+        let ycb = if self.resolution > 0 {
+            u8::min(ycb, self.precinct_exponent_y() - 1)
+        } else {
+            u8::min(ycb, self.precinct_exponent_y())
+        };
+
+        2_u32.pow(ycb as u32)
+    }
+
+    fn precinct_exponent_x(&self) -> u8 {
+        self.component_tile
+            .component_info
+            .coding_style
+            .parameters
+            .precinct_exponents[self.resolution as usize]
+            .0
+    }
+
+    fn precinct_exponent_y(&self) -> u8 {
+        self.component_tile
+            .component_info
+            .coding_style
+            .parameters
+            .precinct_exponents[self.resolution as usize]
+            .1
+    }
+
+    fn num_precincts_x(&self) -> u32 {
+        let IntRect { x0, x1, .. } = self.rect;
+
+        if x0 == x1 {
+            0
+        } else {
+            x1.div_ceil(2_u32.pow(self.precinct_exponent_x() as u32))
+                - x0 / 2_u32.pow(self.precinct_exponent_x() as u32)
+        }
+    }
+
+    fn num_precincts_y(&self) -> u32 {
+        let IntRect { y0, y1, .. } = self.rect;
+
+        if y0 == y1 {
+            0
+        } else {
+            y1.div_ceil(2_u32.pow(self.precinct_exponent_y() as u32))
+                - y0 / 2_u32.pow(self.precinct_exponent_y() as u32)
+        }
+    }
 }
 
 fn parse_tile_part<'a>(
@@ -326,327 +570,6 @@ fn parse_tile_part<'a>(
     Ok(())
 }
 
-#[derive(Debug, Copy, Clone)]
-pub(crate) struct ComponentTile<'a> {
-    pub(crate) tile: &'a Tile<'a>,
-    pub(crate) component_info: &'a ComponentInfo,
-    pub(crate) rect: IntRect,
-}
-
-impl<'a> ComponentTile<'a> {
-    pub(crate) fn new(tile: &'a Tile<'a>, component_info: &'a ComponentInfo) -> Self {
-        let tile_rect = tile.rect;
-
-        let rect = if component_info.size_info.horizontal_resolution == 1
-            && component_info.size_info.vertical_resolution == 1
-        {
-            tile_rect
-        } else {
-            let t_x0 = tile_rect
-                .x0
-                .div_ceil(component_info.size_info.horizontal_resolution as u32);
-            let t_y0 = tile_rect
-                .y0
-                .div_ceil(component_info.size_info.vertical_resolution as u32);
-            let t_x1 = tile_rect
-                .x1
-                .div_ceil(component_info.size_info.horizontal_resolution as u32);
-            let t_y1 = tile_rect
-                .y1
-                .div_ceil(component_info.size_info.vertical_resolution as u32);
-
-            IntRect::from_ltrb(t_x0, t_y0, t_x1, t_y1)
-        };
-
-        ComponentTile {
-            tile,
-            component_info,
-            rect,
-        }
-    }
-
-    pub(crate) fn resolution_tiles(&self) -> impl Iterator<Item = ResolutionTile<'_>> {
-        (0..self
-            .component_info
-            .coding_style
-            .parameters
-            .num_resolution_levels)
-            .map(|r| ResolutionTile::new(*self, r))
-    }
-}
-
-pub(crate) struct ResolutionTile<'a> {
-    pub(crate) resolution: u8,
-    pub(crate) decomposition_level: u8,
-    pub(crate) component_tile: ComponentTile<'a>,
-    pub(crate) rect: IntRect,
-}
-
-impl<'a> ResolutionTile<'a> {
-    pub(crate) fn new(component_tile: ComponentTile<'a>, resolution: u8) -> Self {
-        assert!(
-            component_tile
-                .component_info
-                .coding_style
-                .parameters
-                .num_resolution_levels
-                > resolution
-        );
-
-        let rect = {
-            let n_l = component_tile
-                .component_info
-                .coding_style
-                .parameters
-                .num_decomposition_levels;
-
-            let tx0 = (component_tile.rect.x0 as u64)
-                .div_ceil(2_u64.pow(n_l as u32 - resolution as u32)) as u32;
-            let ty0 = (component_tile.rect.y0 as u64)
-                .div_ceil(2_u64.pow(n_l as u32 - resolution as u32)) as u32;
-            let tx1 = (component_tile.rect.x1 as u64)
-                .div_ceil(2_u64.pow(n_l as u32 - resolution as u32)) as u32;
-            let ty1 = (component_tile.rect.y1 as u64)
-                .div_ceil(2_u64.pow(n_l as u32 - resolution as u32)) as u32;
-
-            IntRect::from_ltrb(tx0, ty0, tx1, ty1)
-        };
-
-        let decomposition_level = {
-            if resolution == 0 {
-                component_tile
-                    .component_info
-                    .coding_style
-                    .parameters
-                    .num_decomposition_levels
-            } else {
-                component_tile
-                    .component_info
-                    .coding_style
-                    .parameters
-                    .num_decomposition_levels
-                    - (resolution - 1)
-            }
-        };
-
-        ResolutionTile {
-            resolution,
-            decomposition_level,
-            component_tile,
-            rect,
-        }
-    }
-
-    pub(crate) fn sub_band_rect(&self, sub_band_type: SubBandType) -> IntRect {
-        if self.resolution == 0 {
-            assert_eq!(sub_band_type, SubBandType::LowLow);
-        }
-
-        let xo_b = if matches!(sub_band_type, SubBandType::HighLow | SubBandType::HighHigh) {
-            1
-        } else {
-            0
-        };
-        let yo_b = if matches!(sub_band_type, SubBandType::LowHigh | SubBandType::HighHigh) {
-            1
-        } else {
-            0
-        };
-
-        let mut numerator_x = 0;
-        let mut numerator_y = 0;
-
-        if self.decomposition_level > 0 {
-            numerator_x = 2_u64.pow(self.decomposition_level as u32 - 1) * xo_b as u64;
-            numerator_y = 2_u64.pow(self.decomposition_level as u32 - 1) * yo_b as u64;
-        }
-
-        let denominator = 2_u64.pow(self.decomposition_level as u32);
-
-        let tbx_0 = (self.component_tile.rect.x0 as u64)
-            .saturating_sub(numerator_x)
-            .div_ceil(denominator) as u32;
-        let tbx_1 = (self.component_tile.rect.x1 as u64)
-            .saturating_sub(numerator_x)
-            .div_ceil(denominator) as u32;
-        let tby_0 = (self.component_tile.rect.y0 as u64)
-            .saturating_sub(numerator_y)
-            .div_ceil(denominator) as u32;
-        let tby_1 = (self.component_tile.rect.y1 as u64)
-            .saturating_sub(numerator_y)
-            .div_ceil(denominator) as u32;
-
-        IntRect::from_ltrb(tbx_0, tby_0, tbx_1, tby_1)
-    }
-
-    fn precinct_exponent_x(&self) -> u8 {
-        self.component_tile
-            .component_info
-            .coding_style
-            .parameters
-            .precinct_exponents[self.resolution as usize]
-            .0
-    }
-
-    fn precinct_exponent_y(&self) -> u8 {
-        self.component_tile
-            .component_info
-            .coding_style
-            .parameters
-            .precinct_exponents[self.resolution as usize]
-            .1
-    }
-
-    fn num_precincts_x(&self) -> u32 {
-        let IntRect { x0, x1, .. } = self.rect;
-
-        if x0 == x1 {
-            0
-        } else {
-            x1.div_ceil(2_u32.pow(self.precinct_exponent_x() as u32))
-                - x0 / 2_u32.pow(self.precinct_exponent_x() as u32)
-        }
-    }
-
-    fn num_precincts_y(&self) -> u32 {
-        let IntRect { y0, y1, .. } = self.rect;
-
-        if y0 == y1 {
-            0
-        } else {
-            y1.div_ceil(2_u32.pow(self.precinct_exponent_y() as u32))
-                - y0 / 2_u32.pow(self.precinct_exponent_y() as u32)
-        }
-    }
-
-    pub(crate) fn num_precincts(&self) -> u64 {
-        self.num_precincts_x() as u64 * self.num_precincts_y() as u64
-    }
-
-    pub(crate) fn precincts(&self) -> Option<impl Iterator<Item = PrecinctData>> {
-        let num_precincts_y = self.num_precincts_y();
-        let num_precincts_x = self.num_precincts_x();
-
-        let mut ppx = self.precinct_exponent_x();
-        let mut ppy = self.precinct_exponent_y();
-
-        let mut y_start = (self.rect.y0 / (1 << ppy)) * (1 << ppy);
-        let mut x_start = (self.rect.x0 / (1 << ppx)) * (1 << ppx);
-
-        // The spec only reduces PPx/PPy for code-blocks, but precincts need it too.
-        if self.resolution > 0 {
-            ppx = ppx.checked_sub(1)?;
-            ppy = ppy.checked_sub(1)?;
-
-            x_start /= 2;
-            y_start /= 2;
-        }
-
-        let ppx_pow2 = 1_u32 << ppx;
-        let ppy_pow2 = 1_u32 << ppy;
-
-        let nl_minus_r = self
-            .component_tile
-            .component_info
-            .num_decomposition_levels()
-            - self.resolution;
-
-        let x_stride =
-            1_u32.checked_shl(self.precinct_exponent_x().checked_add(nl_minus_r)? as u32)?;
-        let y_stride =
-            1_u32.checked_shl(self.precinct_exponent_y().checked_add(nl_minus_r)? as u32)?;
-
-        let precinct_x_step = (self
-            .component_tile
-            .component_info
-            .size_info
-            .horizontal_resolution as u32)
-            .checked_mul(x_stride)?;
-
-        let precinct_y_step = (self
-            .component_tile
-            .component_info
-            .size_info
-            .vertical_resolution as u32)
-            .checked_mul(y_stride)?;
-
-        let mut r_x = self.component_tile.tile.rect.x0;
-        let mut r_y = self.component_tile.tile.rect.y0;
-
-        if !r_x.is_multiple_of(precinct_x_step)
-            && (self.rect.x0 * (1 << nl_minus_r)).is_multiple_of(x_stride)
-        {
-            r_x = r_x.checked_next_multiple_of(precinct_x_step)?;
-        }
-
-        if !r_y.is_multiple_of(precinct_y_step)
-            && (self.rect.y0 * (1 << nl_minus_r)).is_multiple_of(y_stride)
-        {
-            r_y = r_y.checked_next_multiple_of(precinct_y_step)?;
-        }
-
-        let iter = (0..num_precincts_y).flat_map(move |y| {
-            let y0 = y * ppy_pow2 + y_start;
-            let mut r_x = r_x;
-
-            let res = (0..num_precincts_x).map(move |x| {
-                let x0 = x * ppx_pow2 + x_start;
-
-                let data = PrecinctData {
-                    r_x,
-                    r_y,
-                    rect: IntRect::from_xywh(x0, y0, ppx_pow2, ppy_pow2),
-                    idx: num_precincts_x as u64 * y as u64 + x as u64,
-                };
-
-                r_x = (r_x + 1).next_multiple_of(precinct_x_step);
-
-                data
-            });
-
-            r_y = (r_y + 1).next_multiple_of(precinct_y_step);
-
-            res
-        });
-
-        Some(iter)
-    }
-
-    pub(crate) fn code_block_width(&self) -> u32 {
-        let xcb = self
-            .component_tile
-            .component_info
-            .coding_style
-            .parameters
-            .code_block_width;
-
-        let xcb = if self.resolution > 0 {
-            u8::min(xcb, self.precinct_exponent_x() - 1)
-        } else {
-            u8::min(xcb, self.precinct_exponent_x())
-        };
-
-        2_u32.pow(xcb as u32)
-    }
-
-    pub(crate) fn code_block_height(&self) -> u32 {
-        let ycb = self
-            .component_tile
-            .component_info
-            .coding_style
-            .parameters
-            .code_block_height;
-
-        let ycb = if self.resolution > 0 {
-            u8::min(ycb, self.precinct_exponent_y() - 1)
-        } else {
-            u8::min(ycb, self.precinct_exponent_y())
-        };
-
-        2_u32.pow(ycb as u32)
-    }
-}
-
 struct TilePartHeader {
     tile_index: u16,
     tile_part_length: u32,
@@ -695,6 +618,7 @@ mod tests {
     fn test_jpeg2000_standard_example_b4() {
         let component_size_info_0 = ComponentSizeInfo {
             precision: 8,
+            is_signed: false,
             horizontal_resolution: 1,
             vertical_resolution: 1,
         };
@@ -727,6 +651,7 @@ mod tests {
 
         let component_size_info_1 = ComponentSizeInfo {
             precision: 8,
+            is_signed: false,
             horizontal_resolution: 2,
             vertical_resolution: 2,
         };

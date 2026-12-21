@@ -1,10 +1,13 @@
 //! SVG-like gradient approximations of encoded shadings.
 
-use crate::color::{color_error, lerp_color};
-use crate::encode::{EncodedRadialAxialShading, EncodedShadingPattern, RadialAxialParams};
 use crate::shading::ShadingFunction;
+use crate::shading::encode::{
+    EncodedRadialAxialShading, EncodedShadingPattern, EncodedShadingType, RadialAxialParams,
+};
+use crate::shading::{color_error, lerp_color};
 use kurbo::{Affine, Point};
 
+const NATIVE_GRADIENT_TOLERANCE: f32 = 0.01;
 const MAX_GRADIENT_SUBDIVISION_DEPTH: u8 = 10;
 const RADIAL_EPSILON: f64 = 1.0e-6;
 const PADDING: f64 = 0.01;
@@ -12,44 +15,15 @@ const LUT_TOLERANCE: f32 = 0.01;
 const MIN_LUT_SIZE: usize = 256;
 const MAX_LUT_SIZE: usize = 4096;
 
-/// An SVG-like gradient.
-pub struct SvgGradient {
-    /// The kind of the gradient.
-    pub kind: SvgGradientKind,
-    /// The transform from encoded shading coordinates into the renderer's coordinate space.
-    pub transform: Affine,
-    /// The stops of the gradient in the sRGB color space.
-    pub stops: Vec<SvgGradientStop>,
-}
+impl EncodedShadingPattern {
+    /// Approximate an axial or radial shading with an SVG-like gradient.
+    pub fn native_gradient(&self) -> Option<SvgGradient> {
+        let EncodedShadingType::RadialAxial(shading) = &self.shading_type else {
+            return None;
+        };
 
-/// The kind of the SVG gradient.
-pub enum SvgGradientKind {
-    /// Linear gradient.
-    Linear {
-        /// The normalized start point of the gradient line.
-        start: Point,
-        /// The normalized end point of the gradient line.
-        end: Point,
-    },
-    /// Radial gradient.
-    Radial {
-        /// The center point of the start circle.
-        start_center: Point,
-        /// The radius of the start circle.
-        start_radius: f32,
-        /// The center point of the end circle.
-        end_center: Point,
-        /// The radius of the end circle.
-        end_radius: f32,
-    },
-}
-
-/// A color stop for an SVG-like gradient.
-pub struct SvgGradientStop {
-    /// Normalized offset.
-    pub offset: f32,
-    /// RGBA color components in sRGB.
-    pub color: [f32; 4],
+        shading.as_svg_gradient(self, NATIVE_GRADIENT_TOLERANCE)
+    }
 }
 
 impl EncodedRadialAxialShading {
@@ -115,6 +89,46 @@ impl EncodedRadialAxialShading {
     }
 }
 
+/// An SVG-like gradient.
+pub struct SvgGradient {
+    /// The kind of the gradient.
+    pub kind: SvgGradientKind,
+    /// The transform from encoded shading coordinates into the renderer's coordinate space.
+    pub transform: Affine,
+    /// The stops of the gradient in the sRGB color space.
+    pub stops: Vec<SvgGradientStop>,
+}
+
+/// The kind of the SVG gradient.
+pub enum SvgGradientKind {
+    /// Linear gradient.
+    Linear {
+        /// The normalized start point of the gradient line.
+        start: Point,
+        /// The normalized end point of the gradient line.
+        end: Point,
+    },
+    /// Radial gradient.
+    Radial {
+        /// The center point of the start circle.
+        start_center: Point,
+        /// The radius of the start circle.
+        start_radius: f32,
+        /// The center point of the end circle.
+        end_center: Point,
+        /// The radius of the end circle.
+        end_radius: f32,
+    },
+}
+
+/// A color stop for an SVG-like gradient.
+pub struct SvgGradientStop {
+    /// Normalized offset.
+    pub offset: f32,
+    /// RGBA color components in sRGB.
+    pub color: [f32; 4],
+}
+
 pub(crate) fn function_lut(
     function: &ShadingFunction,
     range: [f32; 2],
@@ -127,40 +141,17 @@ pub(crate) fn function_lut(
     ))
 }
 
-fn sample_function(
-    function: &ShadingFunction,
-    [t0, t1]: [f32; 2],
-    pattern: &EncodedShadingPattern,
-    t: f32,
-) -> [f32; 4] {
-    pattern.eval(function, &[t0 + (t1 - t0) * t])
-}
-
-fn normalized_stitching_bounds(function: &ShadingFunction, [t0, t1]: [f32; 2]) -> Vec<f32> {
-    let dt = t1 - t0;
-    if dt.abs() <= f32::EPSILON {
-        return vec![];
-    }
-
-    let mut bounds = function
-        .stitching_bounds()
-        .into_iter()
-        .map(|bound| (bound - t0) / dt)
-        .filter(|bound| *bound > 0.0 && *bound < 1.0)
-        .collect::<Vec<_>>();
-
-    if dt < 0.0 {
-        bounds.reverse();
-    }
-
-    bounds
-}
-
 pub(crate) struct ColorLut {
     colors: Vec<[f32; 4]>,
 }
 
 impl ColorLut {
+    #[inline]
+    pub(crate) fn get(&self, t: f32) -> [f32; 4] {
+        let last = self.colors.len() - 1;
+        self.colors[((t * last as f32 + 0.5) as usize).min(last)]
+    }
+
     fn new(stops: &[SvgGradientStop]) -> Self {
         let min_gap = stops
             .windows(2)
@@ -194,12 +185,35 @@ impl ColorLut {
 
         Self { colors }
     }
+}
 
-    #[inline]
-    pub(crate) fn get(&self, t: f32) -> [f32; 4] {
-        let last = self.colors.len() - 1;
-        self.colors[((t * last as f32 + 0.5) as usize).min(last)]
+fn sample_function(
+    function: &ShadingFunction,
+    [t0, t1]: [f32; 2],
+    pattern: &EncodedShadingPattern,
+    t: f32,
+) -> [f32; 4] {
+    pattern.eval(function, &[t0 + (t1 - t0) * t])
+}
+
+fn normalized_stitching_bounds(function: &ShadingFunction, [t0, t1]: [f32; 2]) -> Vec<f32> {
+    let dt = t1 - t0;
+    if dt.abs() <= f32::EPSILON {
+        return vec![];
     }
+
+    let mut bounds = function
+        .stitching_bounds()
+        .into_iter()
+        .map(|bound| (bound - t0) / dt)
+        .filter(|bound| *bound > 0.0 && *bound < 1.0)
+        .collect::<Vec<_>>();
+
+    if dt < 0.0 {
+        bounds.reverse();
+    }
+
+    bounds
 }
 
 fn pad_stops(

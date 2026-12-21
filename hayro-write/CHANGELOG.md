@@ -2,6 +2,14 @@
 
 ## [Unreleased]
 
+## [0.11.0] - 2026-12-14
+
+This release has an [MSRV] of 1.92.
+
+### Changed
+
+- Breaking change: updated the re-exported `pdf-writer` to 0.16.
+
 ## [0.10.0] - 2026-12-07
 
 This release has an [MSRV] of 1.92.
@@ -34,6 +42,7 @@ This release has an [MSRV] of 1.92.
 
 [MSRV]: ../README.md#minimum-supported-rust-version-msrv
 
-[Unreleased]: https://github.com/LaurenzV/hayro/compare/hayro-write-v0.10.0...HEAD
+[Unreleased]: https://github.com/LaurenzV/hayro/compare/hayro-write-v0.11.0...HEAD
+[0.11.0]: https://github.com/LaurenzV/hayro/compare/hayro-write-v0.10.0...hayro-write-v0.11.0
 [0.10.0]: https://github.com/LaurenzV/hayro/compare/hayro-write-v0.9.0...hayro-write-v0.10.0
 [0.9.0]: https://github.com/LaurenzV/hayro/compare/hayro-write-v0.8.0...hayro-write-v0.9.0
