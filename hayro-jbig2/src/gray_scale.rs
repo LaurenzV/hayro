@@ -5,7 +5,7 @@ use crate::arithmetic_decoder::{ArithmeticDecoder, ArithmeticDecoderContext};
 use crate::bitmap::{Bitmap, MAX_DIMENSION};
 use crate::cancel::{Cancel, row_mask};
 use crate::decode::Template;
-use crate::decode::generic::{ContextGatherer, decode_bitmap_mmr};
+use crate::decode::generic::{ContextGatherer, decode_bitmap_arithmetic_coding, decode_bitmap_mmr};
 use crate::error::{OverflowError, ParseError, Result, bail};
 use crate::memory::MemoryBudget;
 use crate::simd::{self, Level, Simd, u32x8};
@@ -99,12 +99,34 @@ fn decode_arithmetic(
 
     let mut decoder = ArithmeticDecoder::new(data);
     let cancel = ctx.cancel;
-    let check_mask = row_mask(width);
     ctx.contexts.clear();
     ctx.contexts.resize(
         1 << template.context_bits(),
         ArithmeticDecoderContext::default(),
     );
+
+    if skip_mask.is_none() {
+        return decode_bitplanes(
+            width,
+            height,
+            bits_per_pixel,
+            ctx.budget,
+            cancel,
+            |_, bitplane| {
+                decode_bitmap_arithmetic_coding(
+                    bitplane,
+                    &mut decoder,
+                    ctx.contexts,
+                    template,
+                    false,
+                    &at_pixels,
+                    cancel,
+                )
+            },
+        );
+    }
+
+    let check_mask = row_mask(width);
 
     macro_rules! gs_decode_loop {
         ($gather:expr) => {
