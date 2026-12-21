@@ -21,6 +21,16 @@ fn and_xnor_refine() {
 }
 
 #[test]
+fn regions_outside_page() {
+    check("composite_regions_outside_page", "truchet");
+}
+
+#[test]
+fn refinement_region_outside_page() {
+    check("composite_refinement_region_outside_page", "truchet");
+}
+
+#[test]
 fn page_replace() {
     check("composite_page_replace", "truchet");
 }

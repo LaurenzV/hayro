@@ -18,8 +18,8 @@ pub(crate) struct Bitmap {
     pub(crate) height: u32,
     pub(crate) stride: u32,
     pub(crate) data: Vec<Word>,
-    pub(crate) x_location: u32,
-    pub(crate) y_location: u32,
+    pub(crate) x_location: i32,
+    pub(crate) y_location: i32,
 }
 
 impl Bitmap {
@@ -30,8 +30,8 @@ impl Bitmap {
     pub(crate) fn new_with(
         width: u32,
         height: u32,
-        x_location: u32,
-        y_location: u32,
+        x_location: i32,
+        y_location: i32,
         default_pixel: bool,
         budget: &mut MemoryBudget,
     ) -> Result<Self> {

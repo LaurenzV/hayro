@@ -1002,8 +1002,8 @@ fn decode_region(
 
     page_bitmap.combine(
         &region,
-        region.x_location as i32,
-        region.y_location as i32,
+        region.x_location,
+        region.y_location,
         region_info.combination_operator,
         state.cancel,
     )?;
@@ -1087,8 +1087,8 @@ fn page_bitmap_area(
     )?;
     area.combine(
         page,
-        -i32::try_from(region_info.x_location).unwrap_or(i32::MAX),
-        -i32::try_from(region_info.y_location).unwrap_or(i32::MAX),
+        -region_info.x_location,
+        -region_info.y_location,
         CombinationOperator::Replace,
         cancel,
     )?;
