@@ -528,10 +528,7 @@ impl XRef {
             EntryType::Normal(offset) => {
                 ctx.set_in_object_stream(false);
                 r.jump(offset);
-                // Some producers write the offset of the end-of-line byte before
-                // the object header rather than of the header itself. Skipping
-                // whitespace here keeps such a file readable instead of sending it
-                // down the repair path, whose scan can lose objects.
+                // Some producers point the offset at the EOL before the object.
                 r.skip_white_spaces_and_comments();
 
                 if let Some(object) = r.read_with_context::<IndirectObject<T>>(&ctx) {
@@ -1210,46 +1207,22 @@ mod tests {
         assert!(read_xref_table_trailer(&mut reader, &ReaderContext::dummy()).is_none());
     }
 
-    fn pdf_with_offsets_one_byte_early() -> Vec<u8> {
-        let mut body = String::from("%PDF-1.4\n");
-        let mut offsets = Vec::new();
-        let objects = [
-            (1u32, "<< /Type /Catalog /Pages 2 0 R >>"),
-            (2, "<< /Type /Pages /Kids [3 0 R] /Count 1 >>"),
-            (3, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 10 10] >>"),
-        ];
-        for (num, obj) in objects {
-            offsets.push(body.len() - 1);
-            body.push_str(&format!("{num} 0 obj\n{obj}\nendobj\n"));
-        }
-        let xref_pos = body.len();
-        body.push_str("xref\n0 4\n0000000000 65535 f \n");
-        for off in &offsets {
-            body.push_str(&format!("{off:010} 00000 n \n"));
-        }
-        body.push_str(&format!(
-            "trailer\n<< /Size 4 /Root 1 0 R >>\nstartxref\n{xref_pos}\n%%EOF\n"
-        ));
-        body.into_bytes()
-    }
-
     #[test]
-    fn an_offset_one_byte_before_the_header_still_reads_the_object() {
-        let data = pdf_with_offsets_one_byte_early();
-        let xref = root_xref(data.into(), b"").unwrap();
-        let catalog = xref.get::<Dict<'_>>(ObjectIdentifier::new(1, 0));
-        assert!(
-            catalog.is_some(),
-            "the catalog should read through an offset that points at the byte before the header"
+    fn xref_offset_before_object_header() {
+        let mut pdf = b"%PDF-1.4\n1 0 obj\n<< /Pages 2 0 R >>\nendobj\n".to_vec();
+        let offset = pdf.len() - 1;
+        pdf.extend_from_slice(b"2 0 obj\n1\nendobj\n2 0 obj\n2\nendobj\n");
+        let xref_pos = pdf.len();
+        pdf.extend_from_slice(
+            format!(
+                "xref\n0 3\n0000000000 65535 f \n0000000008 00000 n \n{offset:010} 00000 n \n\
+                 trailer\n<< /Size 3 /Root 1 0 R >>\nstartxref\n{xref_pos}\n%%EOF"
+            )
+            .as_bytes(),
         );
-        let repaired = match &xref.0 {
-            Inner::Some(r) => r.map.get().repaired,
-            Inner::Dummy => false,
-        };
-        assert!(
-            !repaired,
-            "a document whose objects all read should not be sent down the repair path"
-        );
+
+        let xref = root_xref(pdf.into(), b"").unwrap();
+        assert_eq!(xref.get::<i32>(ObjectIdentifier::new(2, 0)), Some(1));
     }
 
     #[test]
