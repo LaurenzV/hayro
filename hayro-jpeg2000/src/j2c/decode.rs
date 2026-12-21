@@ -81,16 +81,10 @@ pub(crate) fn decode<'a>(
             &mut ctx.storage,
             cancel,
         )?;
-    }
 
-    // Assumes either all tiles or none use MCT.
-    if tiles[0].mct {
-        mct::apply_inverse(
-            &mut ctx.channel_data,
-            &tiles[0].component_infos,
-            header,
-            cancel,
-        )?;
+        if tile.mct {
+            mct::apply_inverse(&mut ctx.channel_data, tile, header, cancel)?;
+        }
     }
 
     apply_level_shift(&mut ctx.channel_data, cancel)?;
@@ -207,7 +201,7 @@ fn decode_tile<'a, 'b>(
     build::build(tile, storage, header.skipped_resolution_levels, cancel)?;
     segment::parse(tile, progression_iterator, header, storage, cancel)?;
 
-    for (idx, component_info) in header.component_infos.iter().enumerate() {
+    for (idx, component_info) in tile.component_infos.iter().enumerate() {
         cancel.check()?;
 
         if idx > 0 {
@@ -223,7 +217,7 @@ fn decode_tile<'a, 'b>(
             component_info.wavelet_transform(),
             cancel,
         )?;
-        // MCT is deferred until all tiles are stored so IDWT buffers can be reused per component.
+        // MCT is deferred until all components are stored so IDWT buffers can be reused.
         store(
             tile,
             header,
