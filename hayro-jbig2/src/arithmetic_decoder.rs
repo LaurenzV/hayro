@@ -76,7 +76,7 @@ static QE_TABLE: [u32; 256] = {
 };
 
 #[derive(Clone, Copy)]
-struct ArithmeticRegisters {
+pub(crate) struct ArithmeticRegisters {
     c: u64,
     slack: i32,
     limit: u32,
@@ -84,7 +84,7 @@ struct ArithmeticRegisters {
 }
 
 #[derive(Clone)]
-struct ArithmeticStream<'a> {
+pub(crate) struct ArithmeticStream<'a> {
     data: &'a [u8],
     pos: u32,
     markers_seen: u32,
@@ -120,6 +120,16 @@ impl<'a> ArithmeticDecoder<'a> {
     }
 
     #[inline(always)]
+    pub(crate) fn split(&mut self) -> (ArithmeticRegisters, &mut ArithmeticStream<'a>) {
+        (self.regs, &mut self.stream)
+    }
+
+    #[inline(always)]
+    pub(crate) fn merge(&mut self, regs: ArithmeticRegisters) {
+        self.regs = regs;
+    }
+
+    #[inline(always)]
     pub(crate) fn is_exhausted(&self) -> bool {
         self.stream.is_exhausted()
     }
@@ -127,11 +137,6 @@ impl<'a> ArithmeticDecoder<'a> {
     #[inline(always)]
     pub(crate) fn read_bit(&mut self, context: &mut ArithmeticDecoderContext) -> u32 {
         self.regs.read_bit(&mut self.stream, context)
-    }
-
-    #[inline(always)]
-    pub(crate) fn decode_mps_run(&mut self, context: ArithmeticDecoderContext, count: u32) -> bool {
-        self.regs.decode_mps_run(context, count)
     }
 
     fn initialize(&mut self) {
@@ -151,7 +156,7 @@ impl<'a> ArithmeticDecoder<'a> {
 impl ArithmeticRegisters {
     // Decodes `count` MPS at once if none would renormalize; otherwise decodes nothing and returns false.
     #[inline(always)]
-    fn decode_mps_run(&mut self, context: ArithmeticDecoderContext, count: u32) -> bool {
+    pub(crate) fn decode_mps_run(&mut self, context: ArithmeticDecoderContext, count: u32) -> bool {
         let total_qe = (context.qe() * count) as i32;
 
         if self.slack >= total_qe {
@@ -163,7 +168,50 @@ impl ArithmeticRegisters {
     }
 
     #[inline(always)]
-    fn read_bit(
+    pub(crate) fn read_bit_pair(
+        &mut self,
+        stream: &mut ArithmeticStream<'_>,
+        contexts: &mut [ArithmeticDecoderContext],
+        ctx0: usize,
+        ctx1: [usize; 2],
+    ) -> u32 {
+        let s0 = contexts[ctx0];
+        let s1_0 = contexts[ctx1[0]];
+        let s1_1 = contexts[ctx1[1]];
+        let p0 = s0.mps();
+
+        // Checking against the smaller Qe first lets both candidate contexts load in parallel.
+        if self.slack >= (s0.qe() + s1_0.qe().min(s1_1.qe())) as i32 {
+            let s1 = core::hint::select_unpredictable(p0 == 0, s1_0, s1_1);
+            let next = self.slack - (s0.qe() + s1.qe()) as i32;
+
+            if next >= 0 {
+                self.slack = next;
+                return (p0 << 1) | s1.mps();
+            }
+        }
+
+        self.read_bit_pair_slow(stream, contexts, ctx0, ctx1)
+    }
+
+    #[cold]
+    #[inline(always)]
+    fn read_bit_pair_slow(
+        &mut self,
+        stream: &mut ArithmeticStream<'_>,
+        contexts: &mut [ArithmeticDecoderContext],
+        ctx0: usize,
+        ctx1: [usize; 2],
+    ) -> u32 {
+        let a = self.a();
+        let (a, p0) = self.decode(stream, a, &mut contexts[ctx0]);
+        let (a, p1) = self.decode(stream, a, &mut contexts[ctx1[p0 as usize]]);
+        self.update_limit_and_slack(a);
+        (p0 << 1) | p1
+    }
+
+    #[inline(always)]
+    pub(crate) fn read_bit(
         &mut self,
         stream: &mut ArithmeticStream<'_>,
         context: &mut ArithmeticDecoderContext,
@@ -185,6 +233,7 @@ impl ArithmeticRegisters {
         (self.slack + self.limit as i32) as u32
     }
 
+    // Leaves `slack` and `limit` stale, so consecutive calls only update them once.
     #[inline(always)]
     fn decode(
         &mut self,
@@ -207,7 +256,9 @@ impl ArithmeticRegisters {
         let s = a_new.leading_zeros() - 16;
 
         let next_state = if is_lps_out { entry >> 24 } else { entry >> 16 } as u8;
-        context.0 = QE_TABLE[next_state as usize];
+        let next_entry = QE_TABLE[next_state as usize];
+        // A select rather than an early return, which mispredicts in `read_bit_pair_slow`.
+        context.0 = if s != 0 { next_entry } else { entry };
 
         if s <= self.shift_count {
             self.c <<= s;
@@ -236,7 +287,7 @@ impl ArithmeticRegisters {
 
 impl ArithmeticStream<'_> {
     #[inline(always)]
-    fn is_exhausted(&self) -> bool {
+    pub(crate) fn is_exhausted(&self) -> bool {
         self.markers_seen > MAX_MARKERS
     }
 
