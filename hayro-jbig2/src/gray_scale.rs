@@ -4,11 +4,24 @@ use crate::DecodeState;
 use crate::arithmetic_decoder::{ArithmeticDecoder, ArithmeticDecoderContext};
 use crate::bitmap::{Bitmap, MAX_DIMENSION};
 use crate::cancel::{Cancel, row_mask};
+use crate::decode::Template;
 use crate::decode::generic::{ContextGatherer, decode_bitmap_mmr};
-use crate::decode::{AdaptiveTemplatePixel, Template};
 use crate::error::{OverflowError, ParseError, Result, bail};
 use crate::memory::MemoryBudget;
 use crate::simd::{self, Level, Simd, u32x8};
+
+#[inline(always)]
+pub(crate) fn decode_gray_scale_image(
+    data: &[u8],
+    params: &GrayScaleParams<'_>,
+    ctx: &mut DecodeState<'_>,
+) -> Result<GrayScaleImage> {
+    if params.use_mmr {
+        decode_mmr(data, params, ctx.budget, ctx.cancel)
+    } else {
+        decode_arithmetic(data, params, ctx)
+    }
+}
 
 #[derive(Debug, Clone)]
 pub(crate) struct GrayScaleParams<'a> {
@@ -21,16 +34,22 @@ pub(crate) struct GrayScaleParams<'a> {
     pub(crate) strict: bool,
 }
 
-#[inline(always)]
-pub(crate) fn decode_gray_scale_image(
-    data: &[u8],
-    params: &GrayScaleParams<'_>,
-    ctx: &mut DecodeState<'_>,
-) -> Result<GrayScaleImage> {
-    if params.use_mmr {
-        decode_mmr(data, params, &mut ctx.budget, ctx.cancel)
-    } else {
-        decode_arithmetic(data, params, ctx)
+pub(crate) struct GrayScaleImage {
+    width: u32,
+    planes: Vec<Bitmap>,
+}
+
+impl GrayScaleImage {
+    pub(crate) fn row_values(&self, y: u32, row: &mut [u32]) {
+        row.fill(0);
+
+        simd::dispatch!(Level::new(), simd => {
+            for (j, plane) in self.planes.iter().enumerate() {
+                let start = (y * plane.stride) as usize;
+                let data = &plane.data[start..start + plane.stride as usize];
+                extract_bits(simd, data, row, self.width, 1, plane.stride, j as u32);
+            }
+        });
     }
 }
 
@@ -76,26 +95,7 @@ fn decode_arithmetic(
     let skip_stride = width.div_ceil(32);
     let template = params.template;
 
-    let at_pixels: [AdaptiveTemplatePixel; 4] = match template {
-        Template::Template0 => [
-            AdaptiveTemplatePixel { x: 3, y: -1 },
-            AdaptiveTemplatePixel { x: -3, y: -1 },
-            AdaptiveTemplatePixel { x: 2, y: -2 },
-            AdaptiveTemplatePixel { x: -2, y: -2 },
-        ],
-        Template::Template1 => [
-            AdaptiveTemplatePixel { x: 3, y: -1 },
-            AdaptiveTemplatePixel::default(),
-            AdaptiveTemplatePixel::default(),
-            AdaptiveTemplatePixel::default(),
-        ],
-        Template::Template2 | Template::Template3 => [
-            AdaptiveTemplatePixel { x: 2, y: -1 },
-            AdaptiveTemplatePixel::default(),
-            AdaptiveTemplatePixel::default(),
-            AdaptiveTemplatePixel::default(),
-        ],
-    };
+    let at_pixels = template.nominal_at_pixels();
 
     let mut decoder = ArithmeticDecoder::new(data);
     let cancel = ctx.cancel;
@@ -163,25 +163,6 @@ fn decode_arithmetic(
         Template::Template1 => gs_decode_loop!(ContextGatherer::gather_template1_default),
         Template::Template2 => gs_decode_loop!(ContextGatherer::gather_template2_default),
         Template::Template3 => gs_decode_loop!(ContextGatherer::gather_template3_default),
-    }
-}
-
-pub(crate) struct GrayScaleImage {
-    width: u32,
-    planes: Vec<Bitmap>,
-}
-
-impl GrayScaleImage {
-    pub(crate) fn row_values(&self, y: u32, row: &mut [u32]) {
-        row.fill(0);
-
-        simd::dispatch!(Level::new(), simd => {
-            for (j, plane) in self.planes.iter().enumerate() {
-                let start = (y * plane.stride) as usize;
-                let data = &plane.data[start..start + plane.stride as usize];
-                extract_bits(simd, data, row, self.width, 1, plane.stride, j as u32);
-            }
-        });
     }
 }
 

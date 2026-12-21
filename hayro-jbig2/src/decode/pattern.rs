@@ -22,7 +22,7 @@ pub(crate) fn decode(
         .checked_mul(pattern_width)
         .ok_or(OverflowError::BitmapDimension)?;
 
-    let mut collective_bitmap = Bitmap::new(collective_width, pattern_height, &mut scratch.budget)?;
+    let mut collective_bitmap = Bitmap::new(collective_width, pattern_height, scratch.budget)?;
 
     if header.mmr {
         let _ = generic::decode_bitmap_mmr(
@@ -32,25 +32,10 @@ pub(crate) fn decode(
             scratch.cancel,
         )?;
     } else {
-        let at_pixels = match header.template {
-            Template::Template0 => [
-                AdaptiveTemplatePixel {
-                    x: -(pattern_width as i16),
-                    y: 0,
-                },
-                AdaptiveTemplatePixel { x: -3, y: -1 },
-                AdaptiveTemplatePixel { x: 2, y: -2 },
-                AdaptiveTemplatePixel { x: -2, y: -2 },
-            ],
-            Template::Template1 | Template::Template2 | Template::Template3 => [
-                AdaptiveTemplatePixel {
-                    x: -(pattern_width as i16),
-                    y: 0,
-                },
-                AdaptiveTemplatePixel::default(),
-                AdaptiveTemplatePixel::default(),
-                AdaptiveTemplatePixel::default(),
-            ],
+        let mut at_pixels = header.template.nominal_at_pixels();
+        at_pixels[0] = AdaptiveTemplatePixel {
+            x: -(pattern_width as i16),
+            y: 0,
         };
 
         let mut decoder = ArithmeticDecoder::new(header.data);
@@ -63,7 +48,7 @@ pub(crate) fn decode(
         generic::decode_bitmap_arithmetic_coding(
             &mut collective_bitmap,
             &mut decoder,
-            &mut scratch.contexts,
+            scratch.contexts,
             header.template,
             false,
             &at_pixels,
@@ -84,7 +69,7 @@ pub(crate) fn decode(
         work.add(pattern_work, scratch.cancel)?;
 
         let start_x = gray * pattern_width;
-        let mut pattern = Bitmap::new(pattern_width, pattern_height, &mut scratch.budget)?;
+        let mut pattern = Bitmap::new(pattern_width, pattern_height, scratch.budget)?;
 
         let src_word_idx = start_x / WORD_BITS;
         let src_bit_offset = start_x % WORD_BITS;

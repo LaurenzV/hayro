@@ -2,7 +2,7 @@ use super::ComponentData;
 use super::codestream::{Header, WaveletTransform};
 use crate::cancel::{CHUNK, Cancel};
 use crate::error::{ColorError, Result, bail, err};
-use crate::math::{Level, Simd, dispatch, f32x8};
+use crate::math::{F32Vec, Level, Simd, dispatch};
 
 pub(crate) fn apply_inverse(
     components: &mut [ComponentData],
@@ -59,25 +59,24 @@ fn apply_inner_impl<S: Simd>(
     s1: &mut [f32],
     s2: &mut [f32],
 ) {
+    let lanes = S::LANES;
     match transform {
         WaveletTransform::Irreversible97 => {
             for ((y0, y1), y2) in s0
-                .as_chunks_mut::<8>()
-                .0
-                .iter_mut()
-                .zip(s1.as_chunks_mut::<8>().0)
-                .zip(s2.as_chunks_mut::<8>().0)
+                .chunks_exact_mut(lanes)
+                .zip(s1.chunks_exact_mut(lanes))
+                .zip(s2.chunks_exact_mut(lanes))
             {
-                let y_0 = f32x8::from_slice(simd, y0);
-                let y_1 = f32x8::from_slice(simd, y1);
-                let y_2 = f32x8::from_slice(simd, y2);
+                let y_0 = F32Vec::from_slice(simd, y0);
+                let y_1 = F32Vec::from_slice(simd, y1);
+                let y_2 = F32Vec::from_slice(simd, y2);
 
-                let i0 = y_2.mul_add(f32x8::splat(simd, 1.402), y_0);
+                let i0 = y_2.mul_add(F32Vec::splat(simd, 1.402), y_0);
                 let i1 = y_2.mul_add(
-                    f32x8::splat(simd, -0.71414),
-                    y_1.mul_add(f32x8::splat(simd, -0.34413), y_0),
+                    F32Vec::splat(simd, -0.71414),
+                    y_1.mul_add(F32Vec::splat(simd, -0.34413), y_0),
                 );
-                let i2 = y_1.mul_add(f32x8::splat(simd, 1.772), y_0);
+                let i2 = y_1.mul_add(F32Vec::splat(simd, 1.772), y_0);
 
                 i0.store(y0);
                 i1.store(y1);
@@ -86,15 +85,13 @@ fn apply_inner_impl<S: Simd>(
         }
         WaveletTransform::Reversible53 => {
             for ((y0, y1), y2) in s0
-                .as_chunks_mut::<8>()
-                .0
-                .iter_mut()
-                .zip(s1.as_chunks_mut::<8>().0)
-                .zip(s2.as_chunks_mut::<8>().0)
+                .chunks_exact_mut(lanes)
+                .zip(s1.chunks_exact_mut(lanes))
+                .zip(s2.chunks_exact_mut(lanes))
             {
-                let y_0 = f32x8::from_slice(simd, y0);
-                let y_1 = f32x8::from_slice(simd, y1);
-                let y_2 = f32x8::from_slice(simd, y2);
+                let y_0 = F32Vec::from_slice(simd, y0);
+                let y_1 = F32Vec::from_slice(simd, y1);
+                let y_2 = F32Vec::from_slice(simd, y2);
 
                 let i1 = y_0 - ((y_2 + y_1) * 0.25).floor();
                 let i0 = y_2 + i1;

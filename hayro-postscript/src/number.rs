@@ -19,13 +19,60 @@ impl Number {
     }
 }
 
-pub(crate) fn parse(token: &[u8]) -> Result<Number> {
+pub(crate) fn parse(token: &[u8]) -> Result<Option<Number>> {
+    let Ok(s) = core::str::from_utf8(token) else {
+        return Ok(None);
+    };
+
+    if let Some((base, digits)) = s.split_once('#')
+        && !base.is_empty()
+        && base.bytes().all(|b| b.is_ascii_digit())
+    {
+        return radix(base, digits);
+    }
+
+    if !is_decimal(token) {
+        return Ok(None);
+    }
+
+    if s.contains(['.', 'e', 'E']) {
+        return real(s);
+    }
+
+    match s.parse::<i64>() {
+        Ok(value) => Ok(Some(Number::Integer(value))),
+        Err(e)
+            if matches!(
+                e.kind(),
+                IntErrorKind::PosOverflow | IntErrorKind::NegOverflow
+            ) =>
+        {
+            real(s)
+        }
+        Err(_) => Ok(None),
+    }
+}
+
+fn radix(base: &str, digits: &str) -> Result<Option<Number>> {
+    let Ok(base) = base.parse::<u32>() else {
+        return Ok(None);
+    };
+
+    if !(2..=36).contains(&base) || digits.is_empty() || !digits.chars().all(|c| c.is_digit(base)) {
+        return Ok(None);
+    }
+
+    match u64::from_str_radix(digits, base) {
+        Ok(value) => Ok(Some(Number::Integer(value as i64))),
+        Err(e) if *e.kind() == IntErrorKind::PosOverflow => Err(Error::LimitCheck),
+        Err(_) => Ok(None),
+    }
+}
+
+fn is_decimal(token: &[u8]) -> bool {
     let r = &mut Reader::new(token);
 
-    let first = r.peek_byte().ok_or(Error::SyntaxError)?;
-    let has_sign = first == b'+' || first == b'-';
-
-    if has_sign {
+    if matches!(r.peek_byte(), Some(b'+' | b'-')) {
         r.forward();
     }
 
@@ -33,51 +80,17 @@ pub(crate) fn parse(token: &[u8]) -> Result<Number> {
     r.forward_while(|b| b.is_ascii_digit());
     let has_digits = r.offset() > digit_start;
 
-    if !has_sign && has_digits && r.peek_byte() == Some(b'#') {
-        let base_bytes = r.range(digit_start..r.offset()).ok_or(Error::SyntaxError)?;
-        let base_str = core::str::from_utf8(base_bytes).map_err(|_| Error::SyntaxError)?;
-        let base = base_str.parse::<u32>().map_err(|_| Error::SyntaxError)?;
-
-        if !(2..=36).contains(&base) {
-            return Err(Error::SyntaxError);
-        }
-
-        r.forward();
-
-        let num_start = r.offset();
-        r.forward_while(|b| b.is_ascii_alphanumeric());
-
-        if r.offset() == num_start || r.peek_byte().is_some() {
-            return Err(Error::SyntaxError);
-        }
-
-        let num_bytes = r.range(num_start..r.offset()).ok_or(Error::SyntaxError)?;
-        let num_str = core::str::from_utf8(num_bytes).map_err(|_| Error::SyntaxError)?;
-
-        if !num_str.chars().all(|c| c.is_digit(base)) {
-            return Err(Error::SyntaxError);
-        }
-        let value = u64::from_str_radix(num_str, base).map_err(|e| match e.kind() {
-            IntErrorKind::PosOverflow => Error::LimitCheck,
-            _ => Error::SyntaxError,
-        })?;
-
-        return Ok(Number::Integer(value as i64));
-    }
-
-    let has_dot = r.peek_byte() == Some(b'.');
+    let has_dot = r.forward_tag(b".").is_some();
 
     if has_dot {
-        r.forward();
         r.forward_while(|b| b.is_ascii_digit());
     }
 
     if !has_digits && !has_dot {
-        return Err(Error::SyntaxError);
+        return false;
     }
 
-    let has_exponent = matches!(r.peek_byte(), Some(b'e' | b'E'));
-    if has_exponent {
+    if matches!(r.peek_byte(), Some(b'e' | b'E')) {
         r.forward();
 
         if matches!(r.peek_byte(), Some(b'+' | b'-')) {
@@ -87,35 +100,16 @@ pub(crate) fn parse(token: &[u8]) -> Result<Number> {
         r.forward_while(|b| b.is_ascii_digit());
     }
 
-    if r.peek_byte().is_some() {
-        return Err(Error::SyntaxError);
-    }
-
-    let str = core::str::from_utf8(token).map_err(|_| Error::SyntaxError)?;
-
-    if has_dot || has_exponent {
-        real(str)
-    } else {
-        match str.parse::<i64>() {
-            Ok(value) => Ok(Number::Integer(value)),
-            Err(e)
-                if matches!(
-                    e.kind(),
-                    IntErrorKind::PosOverflow | IntErrorKind::NegOverflow
-                ) =>
-            {
-                real(str)
-            }
-            Err(_) => Err(Error::SyntaxError),
-        }
-    }
+    r.peek_byte().is_none()
 }
 
-fn real(str: &str) -> Result<Number> {
-    let value = str.parse::<f64>().map_err(|_| Error::SyntaxError)?;
+fn real(s: &str) -> Result<Option<Number>> {
+    let Ok(value) = s.parse::<f64>() else {
+        return Ok(None);
+    };
 
     if value.is_finite() {
-        Ok(Number::Real(value))
+        Ok(Some(Number::Real(value)))
     } else {
         Err(Error::LimitCheck)
     }
@@ -125,69 +119,69 @@ fn real(str: &str) -> Result<Number> {
 mod tests {
     use super::*;
 
-    fn read_num(input: &[u8]) -> Result<Number> {
+    fn read_num(input: &[u8]) -> Result<Option<Number>> {
         parse(input.trim_ascii_end())
     }
 
     #[test]
     fn signed_integers() {
-        assert_eq!(read_num(b"123 ").unwrap(), Number::Integer(123));
-        assert_eq!(read_num(b"-98 ").unwrap(), Number::Integer(-98));
-        assert_eq!(read_num(b"43445 ").unwrap(), Number::Integer(43445));
-        assert_eq!(read_num(b"0 ").unwrap(), Number::Integer(0));
-        assert_eq!(read_num(b"+17 ").unwrap(), Number::Integer(17));
+        assert_eq!(read_num(b"123 "), Ok(Some(Number::Integer(123))));
+        assert_eq!(read_num(b"-98 "), Ok(Some(Number::Integer(-98))));
+        assert_eq!(read_num(b"43445 "), Ok(Some(Number::Integer(43445))));
+        assert_eq!(read_num(b"0 "), Ok(Some(Number::Integer(0))));
+        assert_eq!(read_num(b"+17 "), Ok(Some(Number::Integer(17))));
     }
 
     #[test]
     fn real_numbers() {
-        assert_eq!(read_num(b"-.002 ").unwrap(), Number::Real(-0.002));
-        assert_eq!(read_num(b"34.5 ").unwrap(), Number::Real(34.5));
-        assert_eq!(read_num(b"-3.62 ").unwrap(), Number::Real(-3.62));
-        assert_eq!(read_num(b"123.6e10 ").unwrap(), Number::Real(123.6e10));
-        assert_eq!(read_num(b"1.0E-5 ").unwrap(), Number::Real(1.0E-5));
-        assert_eq!(read_num(b"1E6 ").unwrap(), Number::Real(1E6));
-        assert_eq!(read_num(b"-1. ").unwrap(), Number::Real(-1.0));
-        assert_eq!(read_num(b"0.0 ").unwrap(), Number::Real(0.0));
-        assert_eq!(read_num(b"1.e5 ").unwrap(), Number::Real(1e5));
+        assert_eq!(read_num(b"-.002 "), Ok(Some(Number::Real(-0.002))));
+        assert_eq!(read_num(b"34.5 "), Ok(Some(Number::Real(34.5))));
+        assert_eq!(read_num(b"-3.62 "), Ok(Some(Number::Real(-3.62))));
+        assert_eq!(read_num(b"123.6e10 "), Ok(Some(Number::Real(123.6e10))));
+        assert_eq!(read_num(b"1.0E-5 "), Ok(Some(Number::Real(1.0E-5))));
+        assert_eq!(read_num(b"1E6 "), Ok(Some(Number::Real(1E6))));
+        assert_eq!(read_num(b"-1. "), Ok(Some(Number::Real(-1.0))));
+        assert_eq!(read_num(b"0.0 "), Ok(Some(Number::Real(0.0))));
+        assert_eq!(read_num(b"1.e5 "), Ok(Some(Number::Real(1e5))));
     }
 
     #[test]
     fn radix_numbers() {
-        assert_eq!(read_num(b"8#1777 ").unwrap(), Number::Integer(0o1777));
-        assert_eq!(read_num(b"16#FFFE ").unwrap(), Number::Integer(0xFFFE));
-        assert_eq!(read_num(b"2#1000 ").unwrap(), Number::Integer(0b1000));
-        assert_eq!(read_num(b"36#ZZ ").unwrap(), Number::Integer(1295));
+        assert_eq!(read_num(b"8#1777 "), Ok(Some(Number::Integer(0o1777))));
+        assert_eq!(read_num(b"16#FFFE "), Ok(Some(Number::Integer(0xFFFE))));
+        assert_eq!(read_num(b"2#1000 "), Ok(Some(Number::Integer(0b1000))));
+        assert_eq!(read_num(b"36#ZZ "), Ok(Some(Number::Integer(1295))));
     }
 
     #[test]
     fn large_integers() {
         assert_eq!(
-            read_num(b"4000000001 ").unwrap(),
-            Number::Integer(4000000001)
+            read_num(b"4000000001 "),
+            Ok(Some(Number::Integer(4000000001)))
         );
         assert_eq!(
-            read_num(b"9223372036854775807 ").unwrap(),
-            Number::Integer(i64::MAX)
+            read_num(b"9223372036854775807 "),
+            Ok(Some(Number::Integer(i64::MAX)))
         );
         assert_eq!(
-            read_num(b"-9223372036854775808 ").unwrap(),
-            Number::Integer(i64::MIN)
+            read_num(b"-9223372036854775808 "),
+            Ok(Some(Number::Integer(i64::MIN)))
         );
     }
 
     #[test]
     fn integer_overflow_becomes_real() {
         assert_eq!(
-            read_num(b"9223372036854775808 ").unwrap(),
-            Number::Real(9223372036854775808.0)
+            read_num(b"9223372036854775808 "),
+            Ok(Some(Number::Real(9223372036854775808.0)))
         );
         assert_eq!(
-            read_num(b"-9223372036854775809 ").unwrap(),
-            Number::Real(-9223372036854775809.0)
+            read_num(b"-9223372036854775809 "),
+            Ok(Some(Number::Real(-9223372036854775809.0)))
         );
         assert_eq!(
-            read_num(b"99999999999999999999999 ").unwrap(),
-            Number::Real(1e23)
+            read_num(b"99999999999999999999999 "),
+            Ok(Some(Number::Real(1e23)))
         );
     }
 
@@ -204,37 +198,34 @@ mod tests {
     #[test]
     fn radix_twos_complement() {
         assert_eq!(
-            read_num(b"16#FFFFFFFF ").unwrap(),
-            Number::Integer(0xFFFFFFFF)
+            read_num(b"16#FFFFFFFF "),
+            Ok(Some(Number::Integer(0xFFFFFFFF)))
         );
         assert_eq!(
-            read_num(b"16#FFFFFFFFFFFFFFFF ").unwrap(),
-            Number::Integer(-1)
+            read_num(b"16#FFFFFFFFFFFFFFFF "),
+            Ok(Some(Number::Integer(-1)))
         );
         assert_eq!(
-            read_num(b"16#8000000000000000 ").unwrap(),
-            Number::Integer(i64::MIN)
+            read_num(b"16#8000000000000000 "),
+            Ok(Some(Number::Integer(i64::MIN)))
         );
     }
 
     #[test]
     fn radix_overflow() {
         assert_eq!(read_num(b"16#10000000000000000 "), Err(Error::LimitCheck));
-        assert_eq!(read_num(b"8#9 "), Err(Error::SyntaxError));
-        assert_eq!(
-            read_num(b"16#FFFFFFFFFFFFFFFFFFZ "),
-            Err(Error::SyntaxError)
-        );
+        assert_eq!(read_num(b"8#9 "), Ok(None));
+        assert_eq!(read_num(b"16#FFFFFFFFFFFFFFFFFFZ "), Ok(None));
     }
 
     #[test]
     fn invalid() {
-        assert!(read_num(b"abc").is_err());
-        assert!(read_num(b"+abc").is_err());
-        assert!(read_num(b"1a").is_err());
-        assert!(read_num(b"- ").is_err());
-        assert!(read_num(b". ").is_err());
-        assert!(read_num(b"1e ").is_err());
-        assert!(read_num(b"-16#FF ").is_err());
+        assert_eq!(read_num(b"abc"), Ok(None));
+        assert_eq!(read_num(b"+abc"), Ok(None));
+        assert_eq!(read_num(b"1a"), Ok(None));
+        assert_eq!(read_num(b"- "), Ok(None));
+        assert_eq!(read_num(b". "), Ok(None));
+        assert_eq!(read_num(b"1e "), Ok(None));
+        assert_eq!(read_num(b"-16#FF "), Ok(None));
     }
 }

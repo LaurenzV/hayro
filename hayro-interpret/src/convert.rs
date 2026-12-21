@@ -39,12 +39,5 @@ pub(crate) fn convert_dash_array(array: &Array<'_>) -> SmallVec<[f32; 4]> {
         dashes.clear();
     }
 
-    // TODO: kurbo drops zero-length dashes; remove once linebender/kurbo#597 is released.
-    for n in &mut dashes {
-        if *n == 0.0 {
-            *n = 0.01;
-        }
-    }
-
     dashes
 }

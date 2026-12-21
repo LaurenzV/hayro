@@ -36,10 +36,50 @@ impl ImageDecoder for Page<'_> {
     }
 }
 
-fn decode_into_buf(page: &Page<'_>, buf: &mut [u8]) -> ImageResult<()> {
-    page.decode()?.store_u8_into(buf)?;
+impl From<crate::DecodeError> for DecodingError {
+    fn from(value: crate::DecodeError) -> Self {
+        let format = ImageFormatHint::Name("JBIG2".to_owned());
+        Self::new(format, value)
+    }
+}
 
-    Ok(())
+impl From<crate::DecodeError> for ImageError {
+    fn from(value: crate::DecodeError) -> Self {
+        Self::Decoding(value.into())
+    }
+}
+
+impl From<crate::Cancelled> for ImageError {
+    fn from(value: crate::Cancelled) -> Self {
+        crate::DecodeError::from(value).into()
+    }
+}
+
+const JBIG2_MAGIC: &[u8] = &[0x97, 0x4A, 0x42, 0x32, 0x0D, 0x0A, 0x1A, 0x0A];
+
+/// Register the JBIG2 decoding hook with `image`; returns `false` if it is already registered.
+pub fn register_decoding_hook() -> bool {
+    static REGISTERED: Once = Once::new();
+
+    let mut registered = false;
+    REGISTERED.call_once(|| {
+        if decoding_hook_registered(OsStr::new("jbig2")) {
+            return;
+        }
+
+        for extension in ["jbig2", "jb2"] {
+            let inserted = image::hooks::register_decoding_hook(
+                extension.into(),
+                Box::new(|r| Ok(Box::new(Jbig2Decoder::new(r)?))),
+            );
+            if extension == "jbig2" && !inserted {
+                return;
+            }
+            register_format_detection_hook(extension.into(), JBIG2_MAGIC, None);
+        }
+        registered = true;
+    });
+    registered
 }
 
 /// JBIG2 decoder compatible with `image` decoding hook APIs that pass an `impl BufRead + Seek`.
@@ -95,52 +135,12 @@ impl ImageDecoder for Jbig2Decoder {
     }
 }
 
+fn decode_into_buf(page: &Page<'_>, buf: &mut [u8]) -> ImageResult<()> {
+    page.decode()?.store_u8_into(buf)?;
+
+    Ok(())
+}
+
 fn first_page<'a>(file: &'a File<'_>) -> Result<Page<'a>, crate::DecodeError> {
     file.page(0).ok_or(FormatError::MissingPageInfo.into())
-}
-
-impl From<crate::DecodeError> for DecodingError {
-    fn from(value: crate::DecodeError) -> Self {
-        let format = ImageFormatHint::Name("JBIG2".to_owned());
-        Self::new(format, value)
-    }
-}
-
-impl From<crate::DecodeError> for ImageError {
-    fn from(value: crate::DecodeError) -> Self {
-        Self::Decoding(value.into())
-    }
-}
-
-impl From<crate::Cancelled> for ImageError {
-    fn from(value: crate::Cancelled) -> Self {
-        crate::DecodeError::from(value).into()
-    }
-}
-
-const JBIG2_MAGIC: &[u8] = &[0x97, 0x4A, 0x42, 0x32, 0x0D, 0x0A, 0x1A, 0x0A];
-
-/// Register the JBIG2 decoding hook with `image`; returns `false` if it is already registered.
-pub fn register_decoding_hook() -> bool {
-    static REGISTERED: Once = Once::new();
-
-    let mut registered = false;
-    REGISTERED.call_once(|| {
-        if decoding_hook_registered(OsStr::new("jbig2")) {
-            return;
-        }
-
-        for extension in ["jbig2", "jb2"] {
-            let inserted = image::hooks::register_decoding_hook(
-                extension.into(),
-                Box::new(|r| Ok(Box::new(Jbig2Decoder::new(r)?))),
-            );
-            if extension == "jbig2" && !inserted {
-                return;
-            }
-            register_format_detection_hook(extension.into(), JBIG2_MAGIC, None);
-        }
-        registered = true;
-    });
-    registered
 }

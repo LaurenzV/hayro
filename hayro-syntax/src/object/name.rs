@@ -10,15 +10,55 @@ use core::hash::{Hash, Hasher};
 use core::ops::Deref;
 use smallvec::SmallVec;
 
-#[derive(Clone)]
-enum NameInner<'a> {
-    Borrowed(&'a [u8]),
-    Owned(SmallVec<[u8; 23]>),
-}
-
 /// A PDF name object.
 #[derive(Clone)]
 pub struct Name<'a>(NameInner<'a>);
+
+impl<'a> Name<'a> {
+    /// Create a new name from a sequence of bytes.
+    #[inline]
+    pub fn new(data: &'a [u8]) -> Option<Self> {
+        if !data.contains(&b'#') {
+            Some(Self::new_unescaped(data))
+        } else {
+            Self::new_escaped(data)
+        }
+    }
+
+    /// Create a new name from an unescaped byte sequence.
+    #[inline]
+    pub fn new_unescaped(data: &'a [u8]) -> Self {
+        Self(NameInner::Borrowed(data))
+    }
+
+    /// Create a new name from bytes that may contain escape sequences.
+    #[inline]
+    pub fn new_escaped(data: &'a [u8]) -> Option<Self> {
+        let mut result = SmallVec::new();
+        let mut r = Reader::new(data);
+
+        while let Some(b) = r.read_byte() {
+            // Before PDF 1.2, `#` was a regular character in names.
+            if b == b'#'
+                && let Some(hex) = r.peek_bytes(2)
+                && let (Some(high), Some(low)) =
+                    (decode_hex_digit(hex[0]), decode_hex_digit(hex[1]))
+            {
+                r.skip_bytes(2)?;
+                result.push(high << 4 | low);
+            } else {
+                result.push(b);
+            }
+        }
+
+        Some(Self(NameInner::Owned(result)))
+    }
+
+    /// Return the name as a string, or a placeholder if it isn't UTF-8.
+    pub fn as_str(&self) -> &str {
+        core::str::from_utf8(self.as_ref()).unwrap_or("{non-ascii key}")
+    }
+}
 
 impl<'a> Deref for Name<'a> {
     type Target = [u8];
@@ -69,52 +109,6 @@ impl Ord for Name<'_> {
     }
 }
 
-impl<'a> Name<'a> {
-    /// Create a new name from a sequence of bytes.
-    #[inline]
-    pub fn new(data: &'a [u8]) -> Option<Self> {
-        if !data.contains(&b'#') {
-            Some(Self::new_unescaped(data))
-        } else {
-            Self::new_escaped(data)
-        }
-    }
-
-    /// Create a new name from an unescaped byte sequence.
-    #[inline]
-    pub fn new_unescaped(data: &'a [u8]) -> Self {
-        Self(NameInner::Borrowed(data))
-    }
-
-    /// Create a new name from bytes that may contain escape sequences.
-    #[inline]
-    pub fn new_escaped(data: &'a [u8]) -> Option<Self> {
-        let mut result = SmallVec::new();
-        let mut r = Reader::new(data);
-
-        while let Some(b) = r.read_byte() {
-            // Before PDF 1.2, `#` was a regular character in names.
-            if b == b'#'
-                && let Some(hex) = r.peek_bytes(2)
-                && let (Some(high), Some(low)) =
-                    (decode_hex_digit(hex[0]), decode_hex_digit(hex[1]))
-            {
-                r.skip_bytes(2)?;
-                result.push(high << 4 | low);
-            } else {
-                result.push(b);
-            }
-        }
-
-        Some(Self(NameInner::Owned(result)))
-    }
-
-    /// Return the name as a string, or a placeholder if it isn't UTF-8.
-    pub fn as_str(&self) -> &str {
-        core::str::from_utf8(self.as_ref()).unwrap_or("{non-ascii key}")
-    }
-}
-
 impl Debug for Name<'_> {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
         match core::str::from_utf8(self.as_ref()) {
@@ -159,6 +153,12 @@ pub(crate) fn skip_name_like(r: &mut Reader<'_>, solidus: bool) -> Option<()> {
     }
 
     Some(())
+}
+
+#[derive(Clone)]
+enum NameInner<'a> {
+    Borrowed(&'a [u8]),
+    Owned(SmallVec<[u8; 23]>),
 }
 
 #[cfg(test)]

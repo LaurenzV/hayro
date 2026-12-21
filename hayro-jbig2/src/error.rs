@@ -27,128 +27,6 @@ pub enum DecodeError {
     Cancelled,
 }
 
-/// The error returned when decoding was cancelled.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Cancelled;
-
-/// Errors related to reading/parsing data.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ParseError {
-    /// Unexpected end of input.
-    UnexpectedEof,
-}
-
-/// Errors related to file structure.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum FormatError {
-    /// Invalid file header signature.
-    InvalidHeader,
-    /// Reserved bits are not zero.
-    ReservedBits,
-    /// Missing required page information segment.
-    MissingPageInfo,
-    /// Page height unknown with no stripe segments.
-    UnknownPageHeight,
-    /// Page has zero width or height.
-    EmptyPage,
-    /// The file header's page count doesn't match the pages in the file.
-    PageCountMismatch,
-    /// A page doesn't have exactly one end of page segment.
-    InvalidEndOfPage,
-}
-
-/// Errors related to segment processing.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SegmentError {
-    /// Unknown or reserved segment type.
-    UnknownType,
-    /// Invalid referred-to segment count.
-    InvalidReferredCount,
-    /// Segment refers to a segment it must not refer to.
-    InvalidReference,
-    /// A segment other than an immediate generic region has an unknown length.
-    InvalidUnknownLength,
-    /// Missing end marker for unknown-length region.
-    MissingEndMarker,
-    /// Missing required pattern dictionary.
-    MissingPatternDictionary,
-    /// A page segment has no page association.
-    MissingPageAssociation,
-}
-
-/// Errors related to Huffman decoding.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum HuffmanError {
-    /// Invalid Huffman code sequence.
-    InvalidCode,
-    /// Invalid Huffman table selection.
-    InvalidSelection,
-    /// Not enough referred Huffman tables.
-    MissingTables,
-    /// Unexpected out-of-band value.
-    UnexpectedOob,
-    /// Huffman table has conflicting codes.
-    ConflictingCodes,
-}
-
-/// Errors related to region parameters.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum RegionError {
-    /// Invalid combination operator value.
-    InvalidCombinationOperator,
-    /// Region with invalid dimension.
-    InvalidDimension,
-    /// MMR decoding failed.
-    InvalidMmrData,
-    /// Gray-scale value exceeds pattern count.
-    GrayScaleOutOfRange,
-}
-
-/// Errors related to template configuration.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum TemplateError {
-    /// An invalid template value was used.
-    Invalid,
-    /// Invalid adaptive template pixel location.
-    InvalidAtPixel,
-}
-
-/// Errors related to symbol handling.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SymbolError {
-    /// No symbols available for text region.
-    NoSymbols,
-    /// The symbol dictionary contains more symbols than expected.
-    TooManySymbols,
-    /// Symbol ID out of valid range.
-    OutOfRange,
-    /// Unexpected out-of-band value.
-    UnexpectedOob,
-    /// An invalid symbol was encountered.
-    Invalid,
-    /// Strip delta multiplication overflowed.
-    InvalidStripDelta,
-    /// Too many symbol instances in a text region.
-    TooManyInstances,
-}
-
-/// Arithmetic overflow errors.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum OverflowError {
-    /// Bitmap dimension computation overflowed.
-    BitmapDimension,
-    /// Halftone grid dimension computation overflowed.
-    GridDimension,
-    /// Placement coordinate computation overflowed.
-    PlacementCoordinate,
-    /// Reference offset computation overflowed.
-    ReferenceOffset,
-    /// Index computation overflowed.
-    Index,
-    /// A symbol dictionary or region has too many symbols.
-    SymbolCount,
-}
-
 impl fmt::Display for DecodeError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -167,117 +45,7 @@ impl fmt::Display for DecodeError {
     }
 }
 
-impl fmt::Display for Cancelled {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "decoding was cancelled")
-    }
-}
-
-impl fmt::Display for OverflowError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::BitmapDimension => write!(f, "overflow in bitmap dimension computation"),
-            Self::PlacementCoordinate => write!(f, "overflow in placement coordinate computation"),
-            Self::ReferenceOffset => write!(f, "overflow in reference offset computation"),
-            Self::Index => write!(f, "overflow in index computation"),
-            Self::GridDimension => write!(f, "overflow in grid dimension computation"),
-            Self::SymbolCount => write!(f, "too many symbols"),
-        }
-    }
-}
-
-impl fmt::Display for ParseError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::UnexpectedEof => write!(f, "unexpected end of input"),
-        }
-    }
-}
-
-impl fmt::Display for FormatError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::InvalidHeader => write!(f, "invalid JBIG2 file header"),
-            Self::ReservedBits => write!(f, "reserved bits must be zero"),
-            Self::MissingPageInfo => write!(f, "missing page information segment"),
-            Self::UnknownPageHeight => write!(f, "page height unknown with no stripe segments"),
-            Self::EmptyPage => write!(f, "page has zero width or height"),
-            Self::PageCountMismatch => write!(f, "page count in file header doesn't match"),
-            Self::InvalidEndOfPage => write!(f, "page without exactly one end of page segment"),
-        }
-    }
-}
-
-impl fmt::Display for SegmentError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::UnknownType => write!(f, "unknown or reserved segment type"),
-            Self::InvalidReferredCount => write!(f, "invalid referred-to segment count"),
-            Self::InvalidReference => write!(f, "segment refers to an invalid segment"),
-            Self::InvalidUnknownLength => write!(f, "unknown segment length for this type"),
-            Self::MissingEndMarker => write!(f, "missing end marker for unknown-length region"),
-            Self::MissingPatternDictionary => write!(f, "missing required pattern dictionary"),
-            Self::MissingPageAssociation => write!(f, "segment not associated with a page"),
-        }
-    }
-}
-
-impl fmt::Display for HuffmanError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::InvalidCode => write!(f, "invalid Huffman code"),
-            Self::InvalidSelection => write!(f, "invalid Huffman table selection"),
-            Self::MissingTables => write!(f, "not enough referred Huffman tables"),
-            Self::UnexpectedOob => write!(f, "unexpected out-of-band value"),
-            Self::ConflictingCodes => write!(f, "conflicting Huffman codes"),
-        }
-    }
-}
-
-impl fmt::Display for RegionError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::InvalidCombinationOperator => write!(f, "invalid combination operator"),
-            Self::InvalidDimension => write!(f, "invalid dimension value"),
-            Self::InvalidMmrData => write!(f, "invalid MMR-encoded data"),
-            Self::GrayScaleOutOfRange => write!(f, "gray-scale value exceeds pattern count"),
-        }
-    }
-}
-
-impl fmt::Display for TemplateError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Invalid => write!(f, "invalid template value"),
-            Self::InvalidAtPixel => write!(f, "invalid adaptive template pixel location"),
-        }
-    }
-}
-
-impl fmt::Display for SymbolError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::NoSymbols => write!(f, "no symbols available"),
-            Self::OutOfRange => write!(f, "symbol ID out of range"),
-            Self::UnexpectedOob => write!(f, "unexpected out-of-band value"),
-            Self::TooManySymbols => write!(f, "symbol dictionary contains too many symbols"),
-            Self::Invalid => write!(f, "invalid symbol encountered"),
-            Self::InvalidStripDelta => write!(f, "strip delta overflow"),
-            Self::TooManyInstances => write!(f, "too many symbol instances"),
-        }
-    }
-}
-
 impl core::error::Error for DecodeError {}
-impl core::error::Error for Cancelled {}
-impl core::error::Error for ParseError {}
-impl core::error::Error for FormatError {}
-impl core::error::Error for SegmentError {}
-impl core::error::Error for HuffmanError {}
-impl core::error::Error for RegionError {}
-impl core::error::Error for TemplateError {}
-impl core::error::Error for SymbolError {}
-impl core::error::Error for OverflowError {}
 
 impl From<Cancelled> for DecodeError {
     fn from(_: Cancelled) -> Self {
@@ -332,6 +100,244 @@ impl From<OverflowError> for DecodeError {
         Self::Overflow(e)
     }
 }
+
+/// The error returned when decoding was cancelled.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Cancelled;
+
+impl fmt::Display for Cancelled {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "decoding was cancelled")
+    }
+}
+
+impl core::error::Error for Cancelled {}
+
+/// Errors related to reading/parsing data.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ParseError {
+    /// Unexpected end of input.
+    UnexpectedEof,
+}
+
+impl fmt::Display for ParseError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::UnexpectedEof => write!(f, "unexpected end of input"),
+        }
+    }
+}
+
+impl core::error::Error for ParseError {}
+
+/// Errors related to file structure.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FormatError {
+    /// Invalid file header signature.
+    InvalidHeader,
+    /// Reserved bits are not zero.
+    ReservedBits,
+    /// Missing required page information segment.
+    MissingPageInfo,
+    /// Page height unknown with no stripe segments.
+    UnknownPageHeight,
+    /// Page has zero width or height.
+    EmptyPage,
+    /// The file header's page count doesn't match the pages in the file.
+    PageCountMismatch,
+    /// A page doesn't have exactly one end of page segment.
+    InvalidEndOfPage,
+}
+
+impl fmt::Display for FormatError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::InvalidHeader => write!(f, "invalid JBIG2 file header"),
+            Self::ReservedBits => write!(f, "reserved bits must be zero"),
+            Self::MissingPageInfo => write!(f, "missing page information segment"),
+            Self::UnknownPageHeight => write!(f, "page height unknown with no stripe segments"),
+            Self::EmptyPage => write!(f, "page has zero width or height"),
+            Self::PageCountMismatch => write!(f, "page count in file header doesn't match"),
+            Self::InvalidEndOfPage => write!(f, "page without exactly one end of page segment"),
+        }
+    }
+}
+
+impl core::error::Error for FormatError {}
+
+/// Errors related to segment processing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SegmentError {
+    /// Unknown or reserved segment type.
+    UnknownType,
+    /// Invalid referred-to segment count.
+    InvalidReferredCount,
+    /// Segment refers to a segment it must not refer to.
+    InvalidReference,
+    /// A segment other than an immediate generic region has an unknown length.
+    InvalidUnknownLength,
+    /// Missing end marker for unknown-length region.
+    MissingEndMarker,
+    /// Missing required pattern dictionary.
+    MissingPatternDictionary,
+    /// A page segment has no page association.
+    MissingPageAssociation,
+}
+
+impl fmt::Display for SegmentError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::UnknownType => write!(f, "unknown or reserved segment type"),
+            Self::InvalidReferredCount => write!(f, "invalid referred-to segment count"),
+            Self::InvalidReference => write!(f, "segment refers to an invalid segment"),
+            Self::InvalidUnknownLength => write!(f, "unknown segment length for this type"),
+            Self::MissingEndMarker => write!(f, "missing end marker for unknown-length region"),
+            Self::MissingPatternDictionary => write!(f, "missing required pattern dictionary"),
+            Self::MissingPageAssociation => write!(f, "segment not associated with a page"),
+        }
+    }
+}
+
+impl core::error::Error for SegmentError {}
+
+/// Errors related to Huffman decoding.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HuffmanError {
+    /// Invalid Huffman code sequence.
+    InvalidCode,
+    /// Invalid Huffman table selection.
+    InvalidSelection,
+    /// Not enough referred Huffman tables.
+    MissingTables,
+    /// Unexpected out-of-band value.
+    UnexpectedOob,
+    /// Huffman table has conflicting codes.
+    ConflictingCodes,
+}
+
+impl fmt::Display for HuffmanError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::InvalidCode => write!(f, "invalid Huffman code"),
+            Self::InvalidSelection => write!(f, "invalid Huffman table selection"),
+            Self::MissingTables => write!(f, "not enough referred Huffman tables"),
+            Self::UnexpectedOob => write!(f, "unexpected out-of-band value"),
+            Self::ConflictingCodes => write!(f, "conflicting Huffman codes"),
+        }
+    }
+}
+
+impl core::error::Error for HuffmanError {}
+
+/// Errors related to region parameters.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RegionError {
+    /// Invalid combination operator value.
+    InvalidCombinationOperator,
+    /// Region with invalid dimension.
+    InvalidDimension,
+    /// MMR decoding failed.
+    InvalidMmrData,
+    /// Gray-scale value exceeds pattern count.
+    GrayScaleOutOfRange,
+}
+
+impl fmt::Display for RegionError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::InvalidCombinationOperator => write!(f, "invalid combination operator"),
+            Self::InvalidDimension => write!(f, "invalid dimension value"),
+            Self::InvalidMmrData => write!(f, "invalid MMR-encoded data"),
+            Self::GrayScaleOutOfRange => write!(f, "gray-scale value exceeds pattern count"),
+        }
+    }
+}
+
+impl core::error::Error for RegionError {}
+
+/// Errors related to template configuration.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TemplateError {
+    /// Invalid adaptive template pixel location.
+    InvalidAtPixel,
+}
+
+impl fmt::Display for TemplateError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::InvalidAtPixel => write!(f, "invalid adaptive template pixel location"),
+        }
+    }
+}
+
+impl core::error::Error for TemplateError {}
+
+/// Errors related to symbol handling.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SymbolError {
+    /// No symbols available for text region.
+    NoSymbols,
+    /// The symbol dictionary contains more symbols than expected.
+    TooManySymbols,
+    /// Symbol ID out of valid range.
+    OutOfRange,
+    /// Unexpected out-of-band value.
+    UnexpectedOob,
+    /// An invalid symbol was encountered.
+    Invalid,
+    /// Strip delta multiplication overflowed.
+    InvalidStripDelta,
+    /// Too many symbol instances in a text region.
+    TooManyInstances,
+}
+
+impl fmt::Display for SymbolError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NoSymbols => write!(f, "no symbols available"),
+            Self::OutOfRange => write!(f, "symbol ID out of range"),
+            Self::UnexpectedOob => write!(f, "unexpected out-of-band value"),
+            Self::TooManySymbols => write!(f, "symbol dictionary contains too many symbols"),
+            Self::Invalid => write!(f, "invalid symbol encountered"),
+            Self::InvalidStripDelta => write!(f, "strip delta overflow"),
+            Self::TooManyInstances => write!(f, "too many symbol instances"),
+        }
+    }
+}
+
+impl core::error::Error for SymbolError {}
+
+/// Arithmetic overflow errors.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OverflowError {
+    /// Bitmap dimension computation overflowed.
+    BitmapDimension,
+    /// Halftone grid dimension computation overflowed.
+    GridDimension,
+    /// Placement coordinate computation overflowed.
+    PlacementCoordinate,
+    /// Reference offset computation overflowed.
+    ReferenceOffset,
+    /// Index computation overflowed.
+    Index,
+    /// A symbol dictionary or region has too many symbols.
+    SymbolCount,
+}
+
+impl fmt::Display for OverflowError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::BitmapDimension => write!(f, "overflow in bitmap dimension computation"),
+            Self::PlacementCoordinate => write!(f, "overflow in placement coordinate computation"),
+            Self::ReferenceOffset => write!(f, "overflow in reference offset computation"),
+            Self::Index => write!(f, "overflow in index computation"),
+            Self::GridDimension => write!(f, "overflow in grid dimension computation"),
+            Self::SymbolCount => write!(f, "too many symbols"),
+        }
+    }
+}
+
+impl core::error::Error for OverflowError {}
 
 /// Result type for JBIG2 decoding operations.
 pub type Result<T> = core::result::Result<T, DecodeError>;

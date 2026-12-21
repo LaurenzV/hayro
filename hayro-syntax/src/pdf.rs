@@ -17,33 +17,6 @@ pub struct Pdf {
     data: PdfData,
 }
 
-/// An error that occurred while loading a PDF file.
-#[derive(Debug, Copy, Clone, PartialEq, Eq)]
-pub enum LoadPdfError {
-    /// An error occurred while processing an encrypted document.
-    Decryption(DecryptionError),
-    /// The PDF was invalid or could not be parsed due to some other unknown reason.
-    Invalid,
-}
-
-impl core::fmt::Display for LoadPdfError {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        match self {
-            Self::Decryption(_) => write!(f, "failed to decrypt PDF"),
-            Self::Invalid => write!(f, "invalid PDF"),
-        }
-    }
-}
-
-impl core::error::Error for LoadPdfError {
-    fn source(&self) -> Option<&(dyn core::error::Error + 'static)> {
-        match self {
-            Self::Decryption(e) => Some(e),
-            Self::Invalid => None,
-        }
-    }
-}
-
 #[allow(clippy::len_without_is_empty)]
 impl Pdf {
     /// Try to read the given PDF file.
@@ -119,15 +92,31 @@ impl Pdf {
     }
 }
 
-fn find_version(data: &[u8]) -> Option<PdfVersion> {
-    let data = &data[..data.len().min(2000)];
-    let mut r = Reader::new(data);
+/// An error that occurred while loading a PDF file.
+#[derive(Debug, Copy, Clone, PartialEq, Eq)]
+pub enum LoadPdfError {
+    /// An error occurred while processing an encrypted document.
+    Decryption(DecryptionError),
+    /// The PDF was invalid or could not be parsed due to some other unknown reason.
+    Invalid,
+}
 
-    while r.forward_tag(b"%PDF-").is_none() {
-        r.read_byte()?;
+impl core::fmt::Display for LoadPdfError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::Decryption(_) => write!(f, "failed to decrypt PDF"),
+            Self::Invalid => write!(f, "invalid PDF"),
+        }
     }
+}
 
-    PdfVersion::from_bytes(r.tail()?)
+impl core::error::Error for LoadPdfError {
+    fn source(&self) -> Option<&(dyn core::error::Error + 'static)> {
+        match self {
+            Self::Decryption(e) => Some(e),
+            Self::Invalid => None,
+        }
+    }
 }
 
 /// The version of a PDF document.
@@ -168,6 +157,17 @@ impl PdfVersion {
             _ => None,
         }
     }
+}
+
+fn find_version(data: &[u8]) -> Option<PdfVersion> {
+    let data = &data[..data.len().min(2000)];
+    let mut r = Reader::new(data);
+
+    while r.forward_tag(b"%PDF-").is_none() {
+        r.read_byte()?;
+    }
+
+    PdfVersion::from_bytes(r.tail()?)
 }
 
 #[cfg(test)]

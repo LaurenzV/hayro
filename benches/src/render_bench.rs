@@ -12,57 +12,43 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 use walkdir::WalkDir;
 
-trait RenderBackend {
-    fn name(&self) -> &'static str;
-    fn render_document(
-        &self,
-        pdf_bytes: Arc<Vec<u8>>,
-        iterations: usize,
-        collect_bitmaps: bool,
-    ) -> Result<DocumentRun, String>;
+#[derive(Clone, Copy, PartialEq)]
+enum BackendKind {
+    Pdfium,
+    Hayro,
 }
 
-struct PdfiumRenderBackend {
-    pdfium: Pdfium,
+enum Backend {
+    Pdfium(Pdfium),
+    Hayro,
 }
-
-struct HayroRenderBackend;
 
 struct Cli {
     input_dir: PathBuf,
-    backends: Vec<String>,
+    backends: Vec<BackendKind>,
     save_bitmaps: bool,
     iterations: usize,
 }
 
-struct DocumentRun {
-    page_count: usize,
-    total_bytes: usize,
-    duration: Duration,
-    bitmaps: Vec<PageBitmap>,
+struct Column {
+    backend: Backend,
+    save_root: Option<PathBuf>,
+    summary: BackendSummary,
 }
 
 struct PageBitmap {
-    page_index: usize,
     width: u32,
     height: u32,
     rgba: Vec<u8>,
 }
 
+#[derive(Default)]
 struct BackendSummary {
-    name: &'static str,
     success_count: usize,
     failure_count: usize,
     total_pages: usize,
     total_bytes: usize,
     total_duration: Duration,
-}
-
-struct TableLayout {
-    backend_names: Vec<&'static str>,
-    name_width: usize,
-    backend_widths: Vec<usize>,
-    delta_width: Option<usize>,
 }
 
 enum BackendCell {
@@ -73,230 +59,105 @@ enum BackendCell {
 const ANSI_GREEN: &str = "\x1b[32m";
 const ANSI_RED: &str = "\x1b[31m";
 const ANSI_RESET: &str = "\x1b[0m";
-const SUPPORTED_BACKENDS: [&str; 2] = ["pdfium", "hayro"];
+const ALL_BACKENDS: [BackendKind; 2] = [BackendKind::Pdfium, BackendKind::Hayro];
 const FAILURE_TEXT: &str = "failed to open PDF";
 const TIME_EXAMPLE: &str = "12345.678 ms";
 const DELTA_HEADER: &str = "hayro vs pdfium";
 const DELTA_EXAMPLE: &str = "+123.45% slower";
 
-impl PdfiumRenderBackend {
-    fn new() -> Result<Self, String> {
-        let bindings = Pdfium::bind_to_system_library()
-            .map_err(|err| format!("failed to bind to Pdfium: {err}"))?;
+impl BackendKind {
+    fn parse(name: &str) -> Result<Self, String> {
+        match name {
+            "pdfium" => Ok(Self::Pdfium),
+            "hayro" => Ok(Self::Hayro),
+            other => Err(format!("unsupported backend: {other}")),
+        }
+    }
 
-        Ok(Self {
-            pdfium: Pdfium::new(bindings),
+    fn create(self) -> Result<Backend, String> {
+        Ok(match self {
+            Self::Pdfium => {
+                let bindings = Pdfium::bind_to_system_library()
+                    .map_err(|err| format!("failed to bind to Pdfium: {err}"))?;
+                Backend::Pdfium(Pdfium::new(bindings))
+            }
+            Self::Hayro => Backend::Hayro,
         })
     }
 }
 
-impl HayroRenderBackend {
-    fn new() -> Self {
-        Self
-    }
-}
-
-impl RenderBackend for PdfiumRenderBackend {
+impl Backend {
     fn name(&self) -> &'static str {
-        "pdfium"
+        match self {
+            Self::Pdfium(_) => "pdfium",
+            Self::Hayro => "hayro",
+        }
     }
 
-    fn render_document(
-        &self,
-        pdf_bytes: Arc<Vec<u8>>,
-        iterations: usize,
-        collect_bitmaps: bool,
-    ) -> Result<DocumentRun, String> {
-        let render_config = PdfRenderConfig::new();
-        let mut total_bytes = 0usize;
-        let mut page_count = 0usize;
+    fn render(&self, data: &Arc<Vec<u8>>, keep_pixels: bool) -> Result<Vec<PageBitmap>, String> {
+        match self {
+            Self::Pdfium(pdfium) => {
+                let render_config = PdfRenderConfig::new();
+                let document = pdfium
+                    .load_pdf_from_byte_slice(data.as_slice(), None)
+                    .map_err(|err| format!("load failed: {err}"))?;
 
-        let start = Instant::now();
+                document
+                    .pages()
+                    .iter()
+                    .enumerate()
+                    .map(|(page_index, page)| {
+                        let bitmap = page.render_with_config(&render_config).map_err(|err| {
+                            format!("render failed on page {}: {err}", page_index + 1)
+                        })?;
 
-        for iteration in 0..iterations {
-            let document = self
-                .pdfium
-                .load_pdf_from_byte_slice(pdf_bytes.as_slice(), None)
-                .map_err(|err| format!("load failed: {err}"))?;
-
-            for (page_index, page) in document.pages().iter().enumerate() {
-                let bitmap = page
-                    .render_with_config(&render_config)
-                    .map_err(|err| format!("render failed on page {}: {err}", page_index + 1))?;
-
-                if iteration == 0 {
-                    total_bytes += bitmap.width() as usize * bitmap.height() as usize * 4;
-                    page_count += 1;
-                }
+                        Ok(PageBitmap {
+                            width: bitmap.width() as u32,
+                            height: bitmap.height() as u32,
+                            rgba: if keep_pixels {
+                                bitmap.as_rgba_bytes()
+                            } else {
+                                Vec::new()
+                            },
+                        })
+                    })
+                    .collect()
             }
-        }
-        let duration = start.elapsed() / iterations as u32;
-        let bitmaps = if collect_bitmaps {
-            let document = self
-                .pdfium
-                .load_pdf_from_byte_slice(pdf_bytes.as_slice(), None)
-                .map_err(|err| format!("load failed: {err}"))?;
-            let mut bitmaps = Vec::new();
-            for (page_index, page) in document.pages().iter().enumerate() {
-                let bitmap = page
-                    .render_with_config(&render_config)
-                    .map_err(|err| format!("render failed on page {}: {err}", page_index + 1))?;
-                bitmaps.push(PageBitmap {
-                    page_index,
-                    width: bitmap.width() as u32,
-                    height: bitmap.height() as u32,
-                    rgba: bitmap.as_rgba_bytes(),
-                });
+            Self::Hayro => {
+                let interpreter_settings = InterpreterSettings::default();
+                let render_settings = hayro::RenderSettings::default();
+                let pixmap_settings = hayro::PixmapSettings {
+                    bg_color: WHITE,
+                    ..Default::default()
+                };
+                let document = hayro::hayro_syntax::Pdf::new(Arc::clone(data))
+                    .map_err(|err| format!("load failed: {err:?}"))?;
+                let cache = hayro::RenderCache::new();
+
+                Ok(document
+                    .pages()
+                    .iter()
+                    .map(|page| {
+                        let pixmap = hayro::render(
+                            page,
+                            &cache,
+                            &interpreter_settings,
+                            &render_settings,
+                            &pixmap_settings,
+                        );
+
+                        PageBitmap {
+                            width: pixmap.width() as u32,
+                            height: pixmap.height() as u32,
+                            rgba: if keep_pixels {
+                                pixmap.take_rgba8(ImageAlphaType::Alpha)
+                            } else {
+                                Vec::new()
+                            },
+                        }
+                    })
+                    .collect())
             }
-            bitmaps
-        } else {
-            Vec::new()
-        };
-
-        Ok(DocumentRun {
-            page_count,
-            total_bytes,
-            duration,
-            bitmaps,
-        })
-    }
-}
-
-impl RenderBackend for HayroRenderBackend {
-    fn name(&self) -> &'static str {
-        "hayro"
-    }
-
-    fn render_document(
-        &self,
-        pdf_bytes: Arc<Vec<u8>>,
-        iterations: usize,
-        collect_bitmaps: bool,
-    ) -> Result<DocumentRun, String> {
-        let interpreter_settings = InterpreterSettings::default();
-        let render_settings = hayro::RenderSettings::default();
-        let pixmap_settings = hayro::PixmapSettings {
-            bg_color: WHITE,
-            ..Default::default()
-        };
-        let mut total_bytes = 0usize;
-        let mut page_count = 0usize;
-
-        let start = Instant::now();
-
-        for iteration in 0..iterations {
-            let document = hayro::hayro_syntax::Pdf::new(Arc::clone(&pdf_bytes))
-                .map_err(|err| format!("load failed: {err:?}"))?;
-            let cache = hayro::RenderCache::new();
-
-            for page in document.pages().iter() {
-                let pixmap = hayro::render(
-                    page,
-                    &cache,
-                    &interpreter_settings,
-                    &render_settings,
-                    &pixmap_settings,
-                );
-
-                if iteration == 0 {
-                    total_bytes += pixmap.width() as usize * pixmap.height() as usize * 4;
-                    page_count += 1;
-                }
-            }
-        }
-        let duration = start.elapsed() / iterations as u32;
-        let bitmaps = if collect_bitmaps {
-            let document = hayro::hayro_syntax::Pdf::new(pdf_bytes)
-                .map_err(|err| format!("load failed: {err:?}"))?;
-            let cache = hayro::RenderCache::new();
-
-            document
-                .pages()
-                .iter()
-                .enumerate()
-                .map(|(page_index, page)| {
-                    let pixmap = hayro::render(
-                        page,
-                        &cache,
-                        &interpreter_settings,
-                        &render_settings,
-                        &pixmap_settings,
-                    );
-                    let width = pixmap.width() as u32;
-                    let height = pixmap.height() as u32;
-                    let rgba = pixmap.take_rgba8(ImageAlphaType::Alpha);
-
-                    PageBitmap {
-                        page_index,
-                        width,
-                        height,
-                        rgba,
-                    }
-                })
-                .collect()
-        } else {
-            Vec::new()
-        };
-
-        Ok(DocumentRun {
-            page_count,
-            total_bytes,
-            duration,
-            bitmaps,
-        })
-    }
-}
-
-impl BackendSummary {
-    fn new(name: &'static str) -> Self {
-        Self {
-            name,
-            success_count: 0,
-            failure_count: 0,
-            total_pages: 0,
-            total_bytes: 0,
-            total_duration: Duration::ZERO,
-        }
-    }
-}
-
-impl TableLayout {
-    fn new(backends: &[Box<dyn RenderBackend>], pdfs: &[PathBuf], input_root: &Path) -> Self {
-        let backend_names = backends
-            .iter()
-            .map(|backend| backend.name())
-            .collect::<Vec<_>>();
-        let mut name_width = "pdf".len();
-
-        for pdf_path in pdfs {
-            name_width = name_width.max(
-                display_path(input_root, pdf_path)
-                    .display()
-                    .to_string()
-                    .len(),
-            );
-        }
-
-        let backend_widths = backend_names
-            .iter()
-            .map(|backend_name| {
-                backend_name
-                    .len()
-                    .max(FAILURE_TEXT.len())
-                    .max(TIME_EXAMPLE.len())
-            })
-            .collect::<Vec<_>>();
-        let delta_width = if backend_names.contains(&"pdfium") && backend_names.contains(&"hayro") {
-            Some(DELTA_HEADER.len().max(DELTA_EXAMPLE.len()))
-        } else {
-            None
-        };
-
-        Self {
-            backend_names,
-            name_width,
-            backend_widths,
-            delta_width,
         }
     }
 }
@@ -324,114 +185,153 @@ fn run() -> Result<(), String> {
         ));
     }
 
-    let backends = create_backends(&cli.backends)?;
-    let pdfs = collect_pdf_files(&input_dir)?;
+    let backends = cli
+        .backends
+        .iter()
+        .map(|kind| kind.create())
+        .collect::<Result<Vec<_>, _>>()?;
+    let pdfs = collect_pdf_files(&input_dir);
     if pdfs.is_empty() {
         return Err(format!("no PDF files found in {}", input_dir.display()));
     }
 
-    let save_roots = if cli.save_bitmaps {
-        let mut roots = Vec::with_capacity(backends.len());
-        for backend in &backends {
+    let mut columns = Vec::with_capacity(backends.len());
+    for backend in backends {
+        let save_root = if cli.save_bitmaps {
             let path = derive_save_root(&input_dir, backend.name());
             fs::create_dir_all(&path)
                 .map_err(|err| format!("failed to create output root {}: {err}", path.display()))?;
-            roots.push((backend.name(), path));
-        }
-        roots
-    } else {
-        Vec::new()
-    };
+            Some(path)
+        } else {
+            None
+        };
+        columns.push(Column {
+            backend,
+            save_root,
+            summary: BackendSummary::default(),
+        });
+    }
 
-    let table_layout = TableLayout::new(&backends, &pdfs, &input_dir);
+    let name_width = pdfs
+        .iter()
+        .map(|pdf_path| {
+            display_path(&input_dir, pdf_path)
+                .display()
+                .to_string()
+                .len()
+        })
+        .fold("pdf".len(), usize::max);
+    let delta_width = (cli.backends.contains(&BackendKind::Pdfium)
+        && cli.backends.contains(&BackendKind::Hayro))
+    .then(|| DELTA_HEADER.len().max(DELTA_EXAMPLE.len()));
+
+    let names = columns
+        .iter()
+        .map(|column| column.backend.name())
+        .collect::<Vec<_>>();
     println!(
         "backends={} pdfs={} input={}",
-        table_layout.backend_names.join(","),
+        names.join(","),
         pdfs.len(),
         input_dir.display()
     );
     println!("iterations={}", cli.iterations);
-    for (backend_name, path) in &save_roots {
-        println!("saving_bitmaps_{}={}", backend_name, path.display());
+    for column in &columns {
+        if let Some(path) = &column.save_root {
+            println!(
+                "saving_bitmaps_{}={}",
+                column.backend.name(),
+                path.display()
+            );
+        }
     }
-    print_table_header(&table_layout);
-
-    let mut summaries = backends
-        .iter()
-        .map(|backend| BackendSummary::new(backend.name()))
-        .collect::<Vec<_>>();
+    print_table_header(&columns, name_width, delta_width);
 
     for (pdf_index, pdf_path) in pdfs.iter().enumerate() {
         let relative = display_path(&input_dir, pdf_path);
         let pdf_bytes = match fs::read(pdf_path) {
-            Ok(bytes) => bytes,
+            Ok(bytes) => Arc::new(bytes),
             Err(err) => {
                 let error = format!("failed to open PDF ({err})");
-                for summary in &mut summaries {
-                    summary.failure_count += 1;
+                for column in &mut columns {
+                    column.summary.failure_count += 1;
                 }
-                print_table_row(
-                    &table_layout,
-                    relative,
-                    table_layout
-                        .backend_names
-                        .iter()
-                        .map(|_| BackendCell::Failure(error.clone()))
-                        .collect(),
-                );
+                let cells = columns
+                    .iter()
+                    .map(|_| BackendCell::Failure(error.clone()))
+                    .collect();
+                print_table_row(&columns, name_width, delta_width, relative, cells);
                 continue;
             }
         };
 
-        let mut cells = table_layout
-            .backend_names
+        let mut cells = columns
             .iter()
             .map(|_| BackendCell::Failure(String::from("-")))
             .collect::<Vec<_>>();
-        let pdf_bytes = Arc::new(pdf_bytes);
-        let execution_order = backend_execution_order(&table_layout.backend_names, pdf_index);
+        let mut order = (0..columns.len()).collect::<Vec<_>>();
+        if pdf_index % 2 == 1 {
+            order.reverse();
+        }
 
-        for backend_name in execution_order {
-            let index = table_layout
-                .backend_names
-                .iter()
-                .position(|name| *name == backend_name)
-                .unwrap();
-            let backend = &backends[index];
-            let save_root = save_roots
-                .iter()
-                .find(|(backend_name, _)| *backend_name == backend.name())
-                .map(|(_, path)| path.as_path());
-
-            match backend.render_document(
-                Arc::clone(&pdf_bytes),
+        for index in order {
+            let column = &mut columns[index];
+            match bench(
+                &column.backend,
+                &pdf_bytes,
                 cli.iterations,
-                save_root.is_some(),
+                column.save_root.is_some(),
             ) {
-                Ok(result) => {
-                    if let Some(save_root) = save_root {
-                        save_png_bitmaps(save_root, &input_dir, pdf_path, &result.bitmaps)?;
+                Ok((duration, pages)) => {
+                    if let Some(save_root) = &column.save_root {
+                        save_png_bitmaps(save_root, &input_dir, pdf_path, &pages)?;
                     }
-                    summaries[index].success_count += 1;
-                    summaries[index].total_pages += result.page_count;
-                    summaries[index].total_bytes += result.total_bytes;
-                    summaries[index].total_duration += result.duration;
-                    cells[index] = BackendCell::Success(result.duration);
+                    let summary = &mut column.summary;
+                    summary.success_count += 1;
+                    summary.total_pages += pages.len();
+                    summary.total_bytes += pages
+                        .iter()
+                        .map(|page| page.width as usize * page.height as usize * 4)
+                        .sum::<usize>();
+                    summary.total_duration += duration;
+                    cells[index] = BackendCell::Success(duration);
                 }
                 Err(err) => {
-                    summaries[index].failure_count += 1;
+                    column.summary.failure_count += 1;
                     cells[index] = BackendCell::Failure(err);
                 }
             }
         }
 
-        print_table_row(&table_layout, relative, cells);
+        print_table_row(&columns, name_width, delta_width, relative, cells);
     }
 
     println!();
-    print_summary_table(&summaries);
+    print_summary_table(&columns);
 
     Ok(())
+}
+
+fn bench(
+    backend: &Backend,
+    data: &Arc<Vec<u8>>,
+    iterations: usize,
+    keep_pixels: bool,
+) -> Result<(Duration, Vec<PageBitmap>), String> {
+    let start = Instant::now();
+    let pages = backend.render(data, false)?;
+    for _ in 1..iterations {
+        backend.render(data, false)?;
+    }
+    let duration = start.elapsed() / iterations as u32;
+
+    let pages = if keep_pixels {
+        backend.render(data, true)?
+    } else {
+        pages
+    };
+
+    Ok((duration, pages))
 }
 
 impl Cli {
@@ -442,10 +342,7 @@ impl Cli {
             .unwrap_or_else(|| OsString::from("render_bench"));
 
         let mut input_dir = None;
-        let mut backends = SUPPORTED_BACKENDS
-            .iter()
-            .map(|backend| (*backend).to_string())
-            .collect::<Vec<_>>();
+        let mut backends = ALL_BACKENDS.to_vec();
         let mut save_bitmaps = false;
         let mut iterations = 1;
 
@@ -507,26 +404,9 @@ fn print_help(program: &OsString) {
     println!("  --save-bitmaps       Save page bitmaps as PNG files into <input-dir>-<backend>");
 }
 
-fn create_backends(backend_names: &[String]) -> Result<Vec<Box<dyn RenderBackend>>, String> {
-    let mut backends: Vec<Box<dyn RenderBackend>> = Vec::with_capacity(backend_names.len());
-
-    for backend_name in backend_names {
-        match backend_name.as_str() {
-            "pdfium" => backends.push(Box::new(PdfiumRenderBackend::new()?)),
-            "hayro" => backends.push(Box::new(HayroRenderBackend::new())),
-            other => return Err(format!("unsupported backend: {other}")),
-        }
-    }
-
-    Ok(backends)
-}
-
-fn parse_backend_list(value: &str) -> Result<Vec<String>, String> {
+fn parse_backend_list(value: &str) -> Result<Vec<BackendKind>, String> {
     if value == "all" {
-        return Ok(SUPPORTED_BACKENDS
-            .iter()
-            .map(|backend| (*backend).to_string())
-            .collect());
+        return Ok(ALL_BACKENDS.to_vec());
     }
 
     let mut backends = Vec::new();
@@ -535,11 +415,9 @@ fn parse_backend_list(value: &str) -> Result<Vec<String>, String> {
         if backend.is_empty() {
             return Err(String::from("backend list contains an empty entry"));
         }
-        if !SUPPORTED_BACKENDS.contains(&backend) {
-            return Err(format!("unsupported backend: {backend}"));
-        }
-        if !backends.iter().any(|existing| existing == backend) {
-            backends.push(backend.to_string());
+        let backend = BackendKind::parse(backend)?;
+        if !backends.contains(&backend) {
+            backends.push(backend);
         }
     }
 
@@ -565,35 +443,48 @@ fn parse_iteration_count(value: &str) -> Result<usize, String> {
     Ok(iterations)
 }
 
-fn print_table_header(layout: &TableLayout) {
-    print!("{:<width$}", "pdf", width = layout.name_width);
-    for (backend_name, width) in layout
-        .backend_names
-        .iter()
-        .zip(layout.backend_widths.iter())
-    {
-        print!("  {:>width$}", backend_name, width = *width);
+fn column_width(column: &Column) -> usize {
+    column
+        .backend
+        .name()
+        .len()
+        .max(FAILURE_TEXT.len())
+        .max(TIME_EXAMPLE.len())
+}
+
+fn print_table_header(columns: &[Column], name_width: usize, delta_width: Option<usize>) {
+    print!("{:<name_width$}", "pdf");
+    for column in columns {
+        print!(
+            "  {:>width$}",
+            column.backend.name(),
+            width = column_width(column)
+        );
     }
-    if let Some(width) = layout.delta_width {
-        print!("  {:>width$}", DELTA_HEADER, width = width);
+    if let Some(width) = delta_width {
+        print!("  {DELTA_HEADER:>width$}");
     }
     println!();
 }
 
-fn print_table_row(layout: &TableLayout, pdf_name: &Path, cells: Vec<BackendCell>) {
+fn print_table_row(
+    columns: &[Column],
+    name_width: usize,
+    delta_width: Option<usize>,
+    pdf_name: &Path,
+    cells: Vec<BackendCell>,
+) {
     let mut all_success = true;
     let mut rendered_columns = Vec::with_capacity(cells.len());
     let mut pdfium_duration = None;
     let mut hayro_duration = None;
 
-    for (backend_name, cell) in layout.backend_names.iter().copied().zip(cells) {
+    for (column, cell) in columns.iter().zip(cells) {
         match cell {
             BackendCell::Success(duration) => {
-                if backend_name == "pdfium" {
-                    pdfium_duration = Some(duration);
-                }
-                if backend_name == "hayro" {
-                    hayro_duration = Some(duration);
+                match column.backend {
+                    Backend::Pdfium(_) => pdfium_duration = Some(duration),
+                    Backend::Hayro => hayro_duration = Some(duration),
                 }
                 rendered_columns.push(format!("{:.3} ms", duration.as_secs_f64() * 1000.0));
             }
@@ -607,16 +498,16 @@ fn print_table_row(layout: &TableLayout, pdf_name: &Path, cells: Vec<BackendCell
     let color = if all_success { ANSI_GREEN } else { ANSI_RED };
     let pdf_name = pdf_name.display().to_string();
 
-    print!("{color}{:<width$}", pdf_name, width = layout.name_width);
-    for (column, width) in rendered_columns.iter().zip(layout.backend_widths.iter()) {
-        print!("  {:>width$}", column, width = *width);
+    print!("{color}{pdf_name:<name_width$}");
+    for (rendered, column) in rendered_columns.iter().zip(columns) {
+        print!("  {:>width$}", rendered, width = column_width(column));
     }
-    if let Some(width) = layout.delta_width {
+    if let Some(width) = delta_width {
         let delta = match (pdfium_duration, hayro_duration) {
             (Some(pdfium), Some(hayro)) => format_hayro_delta(pdfium, hayro),
             _ => String::from("-"),
         };
-        print!("  {:>width$}", delta, width = width);
+        print!("  {delta:>width$}");
     }
     println!("{ANSI_RESET}");
 }
@@ -640,63 +531,46 @@ fn format_hayro_delta(pdfium: Duration, hayro: Duration) -> String {
     }
 }
 
-fn backend_execution_order(backend_names: &[&'static str], pdf_index: usize) -> Vec<&'static str> {
-    let mut names = backend_names.to_vec();
-    if pdf_index % 2 == 1 {
-        names.reverse();
-    }
-    names
-}
-
-fn print_summary_table(summaries: &[BackendSummary]) {
-    let backend_width = summaries
+fn print_summary_table(columns: &[Column]) {
+    let backend_width = columns
         .iter()
-        .map(|summary| summary.name.len())
-        .max()
-        .unwrap_or("backend".len())
-        .max("backend".len());
+        .map(|column| column.backend.name().len())
+        .fold("backend".len(), usize::max);
 
     println!(
         "{:<backend_width$}  {:>4}  {:>4}  {:>5}  {:>10}  {:>10}",
-        "backend",
-        "ok",
-        "err",
-        "pages",
-        "bytes",
-        "total_ms",
-        backend_width = backend_width
+        "backend", "ok", "err", "pages", "bytes", "total_ms",
     );
 
-    for summary in summaries {
+    for column in columns {
+        let summary = &column.summary;
         println!(
             "{:<backend_width$}  {:>4}  {:>4}  {:>5}  {:>10}  {:>10.3}",
-            summary.name,
+            column.backend.name(),
             summary.success_count,
             summary.failure_count,
             summary.total_pages,
             summary.total_bytes,
             summary.total_duration.as_secs_f64() * 1000.0,
-            backend_width = backend_width
         );
     }
 }
 
-fn collect_pdf_files(input_dir: &Path) -> Result<Vec<PathBuf>, String> {
-    let mut files = vec![];
-
-    for entry in WalkDir::new(input_dir).into_iter().filter_map(Result::ok) {
-        let path = entry.path();
-        if entry.file_type().is_file()
-            && path
-                .extension()
-                .is_some_and(|extension| extension.eq_ignore_ascii_case("pdf"))
-        {
-            files.push(path.to_path_buf());
-        }
-    }
-
+fn collect_pdf_files(input_dir: &Path) -> Vec<PathBuf> {
+    let mut files = WalkDir::new(input_dir)
+        .into_iter()
+        .filter_map(Result::ok)
+        .filter(|entry| {
+            entry.file_type().is_file()
+                && entry
+                    .path()
+                    .extension()
+                    .is_some_and(|extension| extension.eq_ignore_ascii_case("pdf"))
+        })
+        .map(|entry| entry.into_path())
+        .collect::<Vec<_>>();
     files.sort();
-    Ok(files)
+    files
 }
 
 fn derive_save_root(input_dir: &Path, backend_name: &str) -> PathBuf {
@@ -720,7 +594,7 @@ fn save_png_bitmaps(
     pdf_path: &Path,
     bitmaps: &[PageBitmap],
 ) -> Result<(), String> {
-    let output_dir = output_directory_for_pdf(save_root, input_root, pdf_path);
+    let output_dir = save_root.join(display_path(input_root, pdf_path).with_extension(""));
     fs::create_dir_all(&output_dir).map_err(|err| {
         format!(
             "failed to create output directory {}: {err}",
@@ -728,10 +602,10 @@ fn save_png_bitmaps(
         )
     })?;
 
-    for bitmap in bitmaps {
+    for (page_index, bitmap) in bitmaps.iter().enumerate() {
         let file_path = output_dir.join(format!(
             "page_{:04}_{}x{}.png",
-            bitmap.page_index + 1,
+            page_index + 1,
             bitmap.width,
             bitmap.height
         ));
@@ -748,14 +622,6 @@ fn save_png_bitmaps(
     }
 
     Ok(())
-}
-
-fn output_directory_for_pdf(save_root: &Path, input_root: &Path, pdf_path: &Path) -> PathBuf {
-    let relative = pdf_path
-        .strip_prefix(input_root)
-        .unwrap_or(pdf_path)
-        .with_extension("");
-    save_root.join(relative)
 }
 
 fn display_path<'a>(input_root: &'a Path, pdf_path: &'a Path) -> &'a Path {
