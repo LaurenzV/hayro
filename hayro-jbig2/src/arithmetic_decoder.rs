@@ -367,16 +367,8 @@ impl ArithmeticStream<'_> {
                     ct += 8;
                     self.markers_seen = self.markers_seen.saturating_add(1);
                 } else if b1 >= 0x80 {
-                    // Values 0x80..=0x8F borrow into bit 48, so defer until `ct == 0`.
-                    if ct == 0 {
-                        self.pos = self.pos.wrapping_add(1);
-                        self.prev_is_ff = false;
-                        let delta = 0xFE00_i64 - (i64::from(b1) << 9);
-                        c = c.wrapping_add((delta << 32) as u64);
-                        ct = 7;
-                    } else {
-                        break;
-                    }
+                    // Values 0x80..=0x8F borrow into bit 48, so `renormalize_slow` has to read them.
+                    break;
                 } else {
                     self.pos = self.pos.wrapping_add(1);
                     self.prev_is_ff = false;
