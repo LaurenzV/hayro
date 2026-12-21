@@ -18,6 +18,7 @@ This crate forbids unsafe code via a crate-level attribute.
 extern crate alloc;
 
 use alloc::collections::BTreeMap;
+use alloc::vec;
 use alloc::vec::Vec;
 use core::ops::ControlFlow;
 
@@ -52,7 +53,7 @@ pub use error::{
 
 use crate::file::parse_segments_sequential;
 use bitmap::Bitmap;
-use cancel::{Cancel, FILL_CHUNK, copy_work, row_mask};
+use cancel::{Cancel, copy_work, row_mask};
 pub use cancel::{CancelCheck, CancelHandle};
 use decode::generic;
 use decode::generic_refinement;
@@ -415,15 +416,10 @@ impl PageBitmap {
     /// Return the pixels as 8-bit samples, with black as 0 and white as 255.
     pub fn data_u8(&self) -> core::result::Result<Vec<u8>, Cancelled> {
         let cancel = Cancel(self.cancel.as_ref());
+        cancel.check()?;
         let len = self.width() as usize * self.height() as usize;
-        let mut buf = Vec::with_capacity(len);
-
-        while buf.len() < len {
-            cancel.check()?;
-            buf.resize(len.min(buf.len() + FILL_CHUNK), 0xFF);
-        }
-
-        self.store_black_u8(&mut buf, cancel)?;
+        let mut buf = vec![0_u8; len];
+        self.store_u8_rows(&mut buf, cancel)?;
 
         Ok(buf)
     }
@@ -437,13 +433,8 @@ impl PageBitmap {
         );
 
         let cancel = Cancel(self.cancel.as_ref());
-
-        for chunk in buf.chunks_mut(FILL_CHUNK) {
-            cancel.check()?;
-            chunk.fill(0xFF);
-        }
-
-        self.store_black_u8(buf, cancel)
+        cancel.check()?;
+        self.store_u8_rows(buf, cancel)
     }
 
     /// Store the pixels as 1-bit samples into `buf`, with rows `pitch` bytes apart, the first pixel
@@ -472,12 +463,15 @@ impl PageBitmap {
             }
 
             let out = &mut out[..row_bytes];
+            let (chunks, tail) = out.as_chunks_mut::<4>();
 
-            for (out, byte) in out
-                .iter_mut()
-                .zip(row.iter().flat_map(|word| word.to_be_bytes()))
-            {
-                *out = !byte;
+            for (&word, dst) in row.iter().zip(chunks.iter_mut()) {
+                *dst = (!word).to_be_bytes();
+            }
+
+            if !tail.is_empty() {
+                let bytes = (!row[chunks.len()]).to_be_bytes();
+                tail.copy_from_slice(&bytes[..tail.len()]);
             }
 
             if let Some(last) = out.last_mut() {
@@ -488,31 +482,36 @@ impl PageBitmap {
         Ok(())
     }
 
-    fn store_black_u8(
+    fn store_u8_rows(
         &self,
         buf: &mut [u8],
         cancel: Cancel<'_>,
     ) -> core::result::Result<(), Cancelled> {
+        let width = self.width() as usize;
         let mask = row_mask(copy_work(self.width())) as usize;
 
-        for (y, (row, out)) in self
-            .rows()
-            .zip(buf.chunks_exact_mut(self.width() as usize))
-            .enumerate()
-        {
+        for (y, (row, out)) in self.rows().zip(buf.chunks_exact_mut(width)).enumerate() {
             if y & mask == mask {
                 cancel.check()?;
             }
 
-            for (word, out) in row.iter().zip(out.chunks_mut(32)) {
-                if *word == 0 {
-                    continue;
-                }
+            let (chunks, tail_out) = out.as_chunks_mut::<32>();
 
-                for (byte, out) in word.to_be_bytes().into_iter().zip(out.chunks_mut(8)) {
-                    if byte != 0 {
-                        out.copy_from_slice(&U8_PIXELS[byte as usize][..out.len()]);
-                    }
+            for (&word, dst) in row.iter().zip(chunks.iter_mut()) {
+                for (byte, dst) in word
+                    .to_be_bytes()
+                    .into_iter()
+                    .zip(dst.as_chunks_mut::<8>().0)
+                {
+                    *dst = U8_PIXELS[byte as usize];
+                }
+            }
+
+            if !tail_out.is_empty() {
+                let word = row[chunks.len()];
+
+                for (byte, dst) in word.to_be_bytes().into_iter().zip(tail_out.chunks_mut(8)) {
+                    dst.copy_from_slice(&U8_PIXELS[byte as usize][..dst.len()]);
                 }
             }
         }
