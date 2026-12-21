@@ -76,6 +76,13 @@ impl XRef {
         }
     }
 
+    pub(crate) fn is_repaired(&self) -> bool {
+        match &self.0 {
+            Inner::Dummy => false,
+            Inner::Some(r) => r.map.get().repaired,
+        }
+    }
+
     pub(crate) fn trailer_data(&self) -> &TrailerData {
         match &self.0 {
             Inner::Dummy => unreachable!(),

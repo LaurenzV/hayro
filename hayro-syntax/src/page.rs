@@ -388,7 +388,93 @@ pub(crate) fn count(xref: &XRef) -> Option<usize> {
 /// Find a page, or else the number of pages. `None` if there is no page tree.
 ///
 /// `Count` and `Type` are often wrong, so this visits every page before it.
-pub(crate) fn find(xref: &XRef, mut index: usize) -> Option<Result<Option<Page<'_>>, usize>> {
+pub(crate) fn find(xref: &XRef, index: usize) -> Option<Result<Option<Page<'_>>, usize>> {
+    let was_repaired = xref.is_repaired();
+    let found = find_once(xref, index);
+
+    // Objects that were missing at first might have been found by the repair.
+    if !matches!(found, Some(Ok(Some(_)))) && xref.is_repaired() != was_repaired {
+        return find_once(xref, index).or(found);
+    }
+
+    found
+}
+
+pub(crate) mod cached {
+    use crate::page::Pages;
+    use crate::reader::ReaderContext;
+    use crate::xref::XRef;
+    use core::ops::Deref;
+
+    // Keep in sync with the `sync` module.
+    #[cfg(feature = "std")]
+    use std::sync::Arc;
+
+    #[cfg(not(feature = "std"))]
+    use alloc::rc::Rc as Arc;
+
+    pub(crate) struct CachedPages {
+        pages: Pages<'static>,
+        // Must come after `pages`, which borrows from it.
+        _xref: Arc<XRef>,
+    }
+
+    impl CachedPages {
+        /// List the pages. If none can be found, the error is an empty list.
+        pub(crate) fn new(xref: Arc<XRef>) -> Result<Self, Self> {
+            // SAFETY:
+            // - The XRef's location is stable in memory:
+            //   - We wrapped it in a `Arc` (or `Rc` in `no_std`), which implements `StableDeref`.
+            //   - The struct owns the `Arc`, ensuring that the inner value is not dropped during the whole
+            //     duration.
+            // - The internal 'static lifetime is not leaked because its rewritten
+            //   to the self-lifetime in `pages()`.
+            let xref_reference: &'static XRef = unsafe { core::mem::transmute(xref.deref()) };
+
+            let ctx = ReaderContext::new(xref_reference, false);
+            let pages = xref_reference
+                .get_with(xref.trailer_data().pages_ref, &ctx)
+                .and_then(|p| Pages::new(&p, &ctx, xref_reference))
+                .or_else(|| Pages::new_brute_force(&ctx, xref_reference));
+
+            match pages {
+                Some(pages) => Ok(Self { pages, _xref: xref }),
+                None => Err(Self {
+                    pages: Pages {
+                        pages: alloc::vec![],
+                        xref: xref_reference,
+                    },
+                    _xref: xref,
+                }),
+            }
+        }
+
+        pub(crate) fn get(&self) -> &Pages<'_> {
+            &self.pages
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+struct PagesContext<'a> {
+    media_box: Option<Rect>,
+    crop_box: Option<Rect>,
+    rotate: Option<i32>,
+    resources: Dict<'a>,
+}
+
+impl PagesContext<'_> {
+    fn new() -> Self {
+        Self {
+            media_box: None,
+            crop_box: None,
+            rotate: None,
+            resources: Dict::empty(),
+        }
+    }
+}
+
+fn find_once(xref: &XRef, mut index: usize) -> Option<Result<Option<Page<'_>>, usize>> {
     let reader_ctx = ReaderContext::new(xref, false);
     let root = xref.get::<Dict<'_>>(xref.trailer_data().pages_ref)?;
     // Different nodes can share the same kids, so those identify a node if they have an identifier.
@@ -500,80 +586,6 @@ pub(crate) fn find(xref: &XRef, mut index: usize) -> Option<Result<Option<Page<'
     None
 }
 
-pub(crate) mod cached {
-    use crate::page::Pages;
-    use crate::reader::ReaderContext;
-    use crate::xref::XRef;
-    use core::ops::Deref;
-
-    // Keep in sync with the `sync` module.
-    #[cfg(feature = "std")]
-    use std::sync::Arc;
-
-    #[cfg(not(feature = "std"))]
-    use alloc::rc::Rc as Arc;
-
-    pub(crate) struct CachedPages {
-        pages: Pages<'static>,
-        // Must come after `pages`, which borrows from it.
-        _xref: Arc<XRef>,
-    }
-
-    impl CachedPages {
-        /// List the pages. If none can be found, the error is an empty list.
-        pub(crate) fn new(xref: Arc<XRef>) -> Result<Self, Self> {
-            // SAFETY:
-            // - The XRef's location is stable in memory:
-            //   - We wrapped it in a `Arc` (or `Rc` in `no_std`), which implements `StableDeref`.
-            //   - The struct owns the `Arc`, ensuring that the inner value is not dropped during the whole
-            //     duration.
-            // - The internal 'static lifetime is not leaked because its rewritten
-            //   to the self-lifetime in `pages()`.
-            let xref_reference: &'static XRef = unsafe { core::mem::transmute(xref.deref()) };
-
-            let ctx = ReaderContext::new(xref_reference, false);
-            let pages = xref_reference
-                .get_with(xref.trailer_data().pages_ref, &ctx)
-                .and_then(|p| Pages::new(&p, &ctx, xref_reference))
-                .or_else(|| Pages::new_brute_force(&ctx, xref_reference));
-
-            match pages {
-                Some(pages) => Ok(Self { pages, _xref: xref }),
-                None => Err(Self {
-                    pages: Pages {
-                        pages: alloc::vec![],
-                        xref: xref_reference,
-                    },
-                    _xref: xref,
-                }),
-            }
-        }
-
-        pub(crate) fn get(&self) -> &Pages<'_> {
-            &self.pages
-        }
-    }
-}
-
-#[derive(Debug, Clone)]
-struct PagesContext<'a> {
-    media_box: Option<Rect>,
-    crop_box: Option<Rect>,
-    rotate: Option<i32>,
-    resources: Dict<'a>,
-}
-
-impl PagesContext<'_> {
-    fn new() -> Self {
-        Self {
-            media_box: None,
-            crop_box: None,
-            rotate: None,
-            resources: Dict::empty(),
-        }
-    }
-}
-
 fn resolve_pages<'a>(
     pages_dict: &Dict<'a>,
     entries: &mut Vec<Page<'a>>,
@@ -581,12 +593,14 @@ fn resolve_pages<'a>(
     reader_ctx: &ReaderContext<'a>,
 ) -> Option<()> {
     let mut visited = FxHashSet::default();
-    let mut visited_kids = FxHashSet::<ObjectIdentifier>::default();
+    let mut visited_kids = FxHashSet::<(ObjectIdentifier, bool)>::default();
 
     if let Some(id) = pages_dict.obj_id() {
         visited.insert(id);
     }
-    visited_kids.extend(pages_dict.get_ref(KIDS).map(ObjectIdentifier::from));
+    if let Some(kids) = pages_dict.get_ref(KIDS) {
+        visited_kids.extend([(kids.into(), false), (kids.into(), true)]);
+    }
 
     let mut stack = vec![PageTreeFrame::new(pages_dict, ctx)?];
 
@@ -617,11 +631,13 @@ fn resolve_pages<'a>(
         match dict.get::<Name<'_>>(TYPE).as_deref() {
             Some(PAGES) => {
                 // Different nodes can share the same kids.
-                if dict
-                    .get_ref(KIDS)
-                    .is_none_or(|kids| visited_kids.insert(kids.into()))
+                let kids = dict.get_ref(KIDS).map(ObjectIdentifier::from);
+                let is_repaired = reader_ctx.xref().is_repaired();
+                if kids.is_none_or(|kids| visited_kids.insert((kids, is_repaired)))
                     && let Some(child) = PageTreeFrame::new(&dict, frame.ctx.clone())
                 {
+                    // Only kids that couldn't be read are tried again after a repair.
+                    visited_kids.extend(kids.map(|kids| (kids, true)));
                     stack.push(child);
                 }
             }

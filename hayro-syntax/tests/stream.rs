@@ -338,6 +338,77 @@ fn null_kids_are_no_kids() {
 }
 
 #[test]
+fn page_replaced_by_a_repair() {
+    let objects = "%PDF-1.7
+1 0 obj <</Type/Catalog/Pages 2 0 R>> endobj
+2 0 obj <</Type/Pages/Kids[3 0 R 4 0 R]>> endobj
+3 0 obj <</Type/Page>> endobj
+4 0 obj <</Type/Page>> endobj
+3 0 obj 42 endobj
+";
+    let mut data = format!("{objects}xref\n1 4\n");
+    for id in 1..4 {
+        let offset = objects.find(&format!("{id} 0 obj")).unwrap();
+        data += &format!("{offset:010} 00000 n \n");
+    }
+    // Object 4 has a wrong entry.
+    data += &format!(
+        "0000000000 00000 n \ntrailer <</Root 1 0 R>>\nstartxref\n{}\n%%EOF",
+        objects.len()
+    );
+
+    assert_eq!(Pdf::new(data.into_bytes()).unwrap().pages().len(), 2);
+}
+
+#[test]
+fn page_tree_replaced_by_a_repair() {
+    let objects = "%PDF-1.7
+1 0 obj <</Type/Catalog/Pages 2 0 R>> endobj
+2 0 obj <</Type/Pages/Kids[3 0 R]>> endobj
+3 0 obj <</Type/Page>> endobj
+2 0 obj 42 endobj
+";
+    let mut data = format!("{objects}xref\n1 3\n");
+    for id in 1..3 {
+        let offset = objects.find(&format!("{id} 0 obj")).unwrap();
+        data += &format!("{offset:010} 00000 n \n");
+    }
+    // Object 3 has a wrong entry.
+    data += &format!(
+        "0000000000 00000 n \ntrailer <</Root 1 0 R>>\nstartxref\n{}\n%%EOF",
+        objects.len()
+    );
+
+    assert!(open(data.as_bytes()).0.is_some());
+}
+
+#[test]
+fn shared_kids_found_by_a_repair() {
+    let objects = "%PDF-1.7
+1 0 obj <</Type/Catalog/Pages 2 0 R>> endobj
+2 0 obj <</Type/Pages/Kids[3 0 R 5 0 R 4 0 R]>> endobj
+3 0 obj <</Type/Pages/Kids 6 0 R>> endobj
+4 0 obj <</Type/Pages/Kids 6 0 R>> endobj
+5 0 obj <</Type/Page>> endobj
+6 0 obj [<</Type/Page>>] endobj
+";
+    let mut data = format!("{objects}xref\n1 5\n");
+    for id in 1..5 {
+        let offset = objects.find(&format!("{id} 0 obj")).unwrap();
+        data += &format!("{offset:010} 00000 n \n");
+    }
+    // Object 5 has a wrong entry and object 6 has none.
+    data += &format!(
+        "0000000000 00000 n \ntrailer <</Root 1 0 R>>\nstartxref\n{}\n%%EOF",
+        objects.len()
+    );
+
+    let pdf = Pdf::new(data.clone().into_bytes()).unwrap();
+    assert_eq!(pdf.pages().len(), 2);
+    assert!(open(data.as_bytes()).0.unwrap().page(1).is_some());
+}
+
+#[test]
 fn a_node_with_the_kids_of_the_root_repeats_no_pages() {
     let objects = [
         "<</Type/Catalog/Pages 2 0 R>>".to_owned(),
@@ -404,6 +475,31 @@ fn a_page_tree_takes_linear_time() {
     let pdf = open(&file(&objects, &[])).0.unwrap();
     assert_eq!(pdf.page(99_999).unwrap().render_dimensions().0, 50.0);
     assert!(start.elapsed().as_secs() < 5);
+}
+
+#[test]
+fn invalid_kids_are_read_once() {
+    let count = 40_000;
+
+    for (node, object) in [
+        ("3 0 R ", "<</Type/Pages/Kids 42/Padding(PAD)>>"),
+        ("<</Type/Page/Kids 3 0 R>>", "PAD 42"),
+    ] {
+        let objects = [
+            "<</Type/Catalog/Pages 2 0 R>>".to_owned(),
+            format!("<</Type/Pages/Kids[{}4 0 R]>>", node.repeat(count)),
+            object.replace("PAD", &" ".repeat(10 * count)),
+            "<</Type/Page>>".to_owned(),
+        ];
+        let data = file(&objects, &[]);
+
+        let (sender, receiver) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = sender.send(open(&data).0.unwrap().page(0).is_some());
+        });
+        let found = receiver.recv_timeout(std::time::Duration::from_secs(5));
+        assert_eq!(found, Ok(true), "{node}");
+    }
 }
 
 #[test]
