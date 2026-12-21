@@ -4,6 +4,7 @@ use crate::error::{OverflowError, Result, bail};
 use crate::memory::MemoryBudget;
 use alloc::vec;
 use alloc::vec::Vec;
+use core::ops::Range;
 
 pub(crate) const WORD_BITS: u32 = Word::BITS;
 pub(crate) const WORD_BYTES: u32 = WORD_BITS / u8::BITS;
@@ -92,7 +93,6 @@ impl Bitmap {
         operator: CombinationOperator,
         cancel: Cancel<'_>,
     ) -> Result<()> {
-        // TODO: Optimize this, it's a bottleneck for symbols and patterns.
         let dest_x_start = x.max(0);
         let dest_x_end = x.saturating_add(other.width as i32).min(self.width as i32);
 
@@ -100,67 +100,95 @@ impl Bitmap {
             return Ok(());
         }
 
-        let src_x_start = (dest_x_start - x) as u32;
-        let dest_x_start = dest_x_start as u32;
-        let dest_x_end = dest_x_end as u32;
-
         let src_height = i64::from(other.height);
         let src_y_start = (-i64::from(y)).clamp(0, src_height) as u32;
         let src_y_end = (i64::from(self.height) - i64::from(y)).clamp(0, src_height) as u32;
+
+        if src_y_start >= src_y_end {
+            return Ok(());
+        }
+
+        let dest_x = dest_x_start as u32..dest_x_end as u32;
+        let src_y = src_y_start..src_y_end;
+
+        match operator {
+            CombinationOperator::Or => {
+                self.combine_with(other, x, y, dest_x, src_y, cancel, |d, s| d | s)
+            }
+            CombinationOperator::And => {
+                self.combine_with(other, x, y, dest_x, src_y, cancel, |d, s| d & s)
+            }
+            CombinationOperator::Xor => {
+                self.combine_with(other, x, y, dest_x, src_y, cancel, |d, s| d ^ s)
+            }
+            CombinationOperator::Xnor => {
+                self.combine_with(other, x, y, dest_x, src_y, cancel, |d, s| !(d ^ s))
+            }
+            CombinationOperator::Replace => {
+                self.combine_with(other, x, y, dest_x, src_y, cancel, |_, s| s)
+            }
+        }
+    }
+
+    #[inline(always)]
+    fn combine_with(
+        &mut self,
+        other: &Self,
+        x: i32,
+        y: i32,
+        dest_x: Range<u32>,
+        src_y: Range<u32>,
+        cancel: Cancel<'_>,
+        op: impl Fn(Word, Word) -> Word,
+    ) -> Result<()> {
+        let first_word = (dest_x.start / WORD_BITS) as usize;
+        let last_word = ((dest_x.end - 1) / WORD_BITS) as usize;
+        let first_mask = Word::MAX >> (dest_x.start % WORD_BITS);
+        let last_mask = !(Word::MAX.unbounded_shr(dest_x.end - last_word as u32 * WORD_BITS));
+        let word_offset = x.div_euclid(WORD_BITS as i32) as isize;
+        let shift = x.rem_euclid(WORD_BITS as i32) as u32;
+        let dest_y_start = (i64::from(y) + i64::from(src_y.start)) as usize;
+        let dest_rows =
+            self.data[dest_y_start * self.stride as usize..].chunks_exact_mut(self.stride as usize);
+        let src_rows = other.data[src_y.start as usize * other.stride as usize..]
+            .chunks_exact(other.stride as usize);
+        let apply = |d: &mut Word, s: Word, mask: Word| *d = (*d & !mask) | (op(*d, s) & mask);
         let check_mask = row_mask(copy_work(other.width));
 
-        for src_y in src_y_start..src_y_end {
+        for (src_y, (dest_row, src_row)) in src_y.zip(dest_rows.zip(src_rows)) {
             if src_y & check_mask == check_mask {
                 cancel.check()?;
             }
 
-            let dest_y = (i64::from(y) + i64::from(src_y)) as u32;
-
-            let first_word = dest_x_start / WORD_BITS;
-            let last_word = (dest_x_end - 1) / WORD_BITS;
-
-            for word_idx in first_word..=last_word {
-                let word_start_x = word_idx * WORD_BITS;
-                let word_end_x = word_start_x + WORD_BITS;
-
-                let px_start = dest_x_start.max(word_start_x);
-                let px_end = dest_x_end.min(word_end_x);
-
-                let bit_start = px_start - word_start_x;
-                let bit_end = px_end - word_start_x;
-
-                let mask: Word = if bit_end == WORD_BITS {
-                    !0 >> bit_start
+            let word = |i: isize| {
+                if i >= 0 && (i as usize) < src_row.len() {
+                    u64::from(src_row[i as usize])
                 } else {
-                    (!0 >> bit_start) & !(!0 >> bit_end)
-                };
+                    0
+                }
+            };
+            let aligned = |w: usize| {
+                let j = w as isize - word_offset;
+                (((word(j - 1) << WORD_BITS) | word(j)) >> shift) as Word
+            };
 
-                let src_x_for_range = src_x_start + (px_start - dest_x_start);
-                let src_word_idx = src_x_for_range / WORD_BITS;
-                let src_bit_offset = src_x_for_range % WORD_BITS;
+            match &mut dest_row[first_word..=last_word] {
+                [d] => apply(d, aligned(first_word), first_mask & last_mask),
+                [first, middle @ .., last] => {
+                    apply(first, aligned(first_word), first_mask);
 
-                let src_word1 = other.get_word(src_y, src_word_idx);
-                let src_word2 = other.get_word(src_y, src_word_idx + 1);
+                    // The source words of inner destination words are all in bounds.
+                    let start = (first_word as isize - word_offset) as usize;
+                    let src_words = &src_row[start..][..middle.len() + 1];
 
-                let src_raw = if src_bit_offset == 0 {
-                    src_word1
-                } else {
-                    (src_word1 << src_bit_offset) | (src_word2 >> (WORD_BITS - src_bit_offset))
-                };
-                let src_aligned = src_raw >> bit_start;
+                    for (d, pair) in middle.iter_mut().zip(src_words.windows(2)) {
+                        let s = ((u64::from(pair[0]) << WORD_BITS) | u64::from(pair[1])) >> shift;
+                        *d = op(*d, s as Word);
+                    }
 
-                let dest_idx = (dest_y * self.stride + word_idx) as usize;
-                let dest_word = self.data[dest_idx];
-
-                let result = match operator {
-                    CombinationOperator::Or => dest_word | src_aligned,
-                    CombinationOperator::And => dest_word & src_aligned,
-                    CombinationOperator::Xor => dest_word ^ src_aligned,
-                    CombinationOperator::Xnor => !(dest_word ^ src_aligned),
-                    CombinationOperator::Replace => src_aligned,
-                };
-
-                self.data[dest_idx] = (dest_word & !mask) | (result & mask);
+                    apply(last, aligned(last_word), last_mask);
+                }
+                [] => unreachable!(),
             }
         }
 
