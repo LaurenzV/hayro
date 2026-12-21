@@ -191,6 +191,8 @@ impl XRef {
             EntryType::Normal(offset) => {
                 ctx.set_in_object_stream(false);
                 r.jump(offset);
+                // Some producers point the offset at the EOL before the object.
+                r.skip_white_spaces_and_comments();
 
                 if let Some(object) = r.read_with_context::<IndirectObject<T>>(&ctx) {
                     if object.id() == &id {
@@ -1279,6 +1281,24 @@ mod tests {
         let data = b"xref\n0 999999999999999999999\ntrailer\n<<>>";
         let mut reader = Reader::new(data);
         assert!(read_xref_table_trailer(&mut reader, &ReaderContext::dummy()).is_none());
+    }
+
+    #[test]
+    fn xref_offset_before_object_header() {
+        let mut pdf = b"%PDF-1.4\n1 0 obj\n<< /Pages 2 0 R >>\nendobj\n".to_vec();
+        let offset = pdf.len() - 1;
+        pdf.extend_from_slice(b"2 0 obj\n1\nendobj\n2 0 obj\n2\nendobj\n");
+        let xref_pos = pdf.len();
+        pdf.extend_from_slice(
+            format!(
+                "xref\n0 3\n0000000000 65535 f \n0000000008 00000 n \n{offset:010} 00000 n \n\
+                 trailer\n<< /Size 3 /Root 1 0 R >>\nstartxref\n{xref_pos}\n%%EOF"
+            )
+            .as_bytes(),
+        );
+
+        let xref = root_xref(pdf.into(), b"").unwrap();
+        assert_eq!(xref.get::<i32>(ObjectIdentifier::new(2, 0)), Some(1));
     }
 
     #[test]
