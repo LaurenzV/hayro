@@ -130,3 +130,11 @@ fn colr_sycc_signed_chroma() {
 fn colr_ycck_signed_chroma() {
     check("jp2_colr_ycck_signed_chroma", reference("jp2_colr_ycck"));
 }
+
+#[test]
+fn colr_sycc_mixed_precision() {
+    check(
+        "jp2_colr_sycc_mixed_precision",
+        reference("jp2_colr_sycc_mixed_precision"),
+    );
+}

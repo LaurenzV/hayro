@@ -14,54 +14,6 @@ use crate::content::macros::{op_all, op_impl, op0, op1, op2, op3, op4, op6};
 
 include!("ops_generated.rs");
 
-fn parse_named_color<'b, 'a>(
-    objects: &'b [Object<'a>],
-) -> Option<(
-    SmallVec<[Number; INLINE_COLOR_COMPONENTS]>,
-    Option<&'b Name<'a>>,
-)> {
-    let mut nums = smallvec![];
-    let mut name = None;
-
-    for o in objects {
-        match o {
-            Object::Number(n) => nums.push(*n),
-            Object::Name(n) => name = Some(n),
-            _ => {
-                return None;
-            }
-        }
-    }
-
-    Some((nums, name))
-}
-
-fn fmt_named_color(
-    f: &mut Formatter<'_>,
-    operator: &str,
-    numbers: &[Number],
-    name: Option<&Name<'_>>,
-) -> core::fmt::Result {
-    f.write_str(operator)?;
-    if !numbers.is_empty() || name.is_some() {
-        f.write_str("(")?;
-        for (index, number) in numbers.iter().enumerate() {
-            if index > 0 {
-                f.write_str(" ")?;
-            }
-            Display::fmt(number, f)?;
-        }
-        if let Some(name) = name {
-            if !numbers.is_empty() {
-                f.write_str(" ")?;
-            }
-            Display::fmt(name, f)?;
-        }
-        f.write_str(")")?;
-    }
-    Ok(())
-}
-
 #[derive(Debug, Clone, PartialEq)]
 pub struct StrokeColorNamed<'b, 'a>(
     pub SmallVec<[Number; INLINE_COLOR_COMPONENTS]>,
@@ -105,6 +57,54 @@ op_impl!(
         Some(NonStrokeColorNamed(nums, name))
     }
 );
+
+fn fmt_named_color(
+    f: &mut Formatter<'_>,
+    operator: &str,
+    numbers: &[Number],
+    name: Option<&Name<'_>>,
+) -> core::fmt::Result {
+    f.write_str(operator)?;
+    if !numbers.is_empty() || name.is_some() {
+        f.write_str("(")?;
+        for (index, number) in numbers.iter().enumerate() {
+            if index > 0 {
+                f.write_str(" ")?;
+            }
+            Display::fmt(number, f)?;
+        }
+        if let Some(name) = name {
+            if !numbers.is_empty() {
+                f.write_str(" ")?;
+            }
+            Display::fmt(name, f)?;
+        }
+        f.write_str(")")?;
+    }
+    Ok(())
+}
+
+fn parse_named_color<'b, 'a>(
+    objects: &'b [Object<'a>],
+) -> Option<(
+    SmallVec<[Number; INLINE_COLOR_COMPONENTS]>,
+    Option<&'b Name<'a>>,
+)> {
+    let mut nums = smallvec![];
+    let mut name = None;
+
+    for o in objects {
+        match o {
+            Object::Number(n) => nums.push(*n),
+            Object::Name(n) => name = Some(n),
+            _ => {
+                return None;
+            }
+        }
+    }
+
+    Some((nums, name))
+}
 
 #[cfg(test)]
 mod tests {

@@ -15,8 +15,6 @@ use crate::reader::Reader;
 use crate::reader::{Readable, ReaderContext, ReaderExt, Skippable};
 use core::fmt::{Debug, Display, Formatter};
 
-const MAX_OBJECT_NESTING_DEPTH: usize = 512;
-
 mod bool;
 mod date;
 mod null;
@@ -32,14 +30,6 @@ pub(crate) mod name;
 pub mod array;
 pub mod dict;
 pub mod stream;
-
-pub(crate) trait ObjectLike<'a>: TryFrom<Object<'a>> + Readable<'a> + Debug + Clone {
-    const CAN_BE_STREAM: bool = false;
-}
-
-pub(crate) trait ObjectRefLike<'a>: Sized {
-    fn cast_ref<'b>(obj: &'b Object<'a>) -> Option<&'b Self>;
-}
 
 /// A primitive PDF object.
 #[derive(Debug, Clone, PartialEq)]
@@ -62,36 +52,7 @@ pub enum Object<'a> {
     Stream(Stream<'a>),
 }
 
-impl Display for Object<'_> {
-    fn fmt(&self, f: &mut Formatter<'_>) -> core::fmt::Result {
-        match self {
-            Self::Null(value) => Display::fmt(value, f),
-            Self::Boolean(value) => Display::fmt(value, f),
-            Self::Number(value) => Display::fmt(value, f),
-            Self::String(value) => Display::fmt(value, f),
-            Self::Name(value) => Display::fmt(value, f),
-            Self::Dict(value) => Display::fmt(value, f),
-            Self::Array(value) => Display::fmt(value, f),
-            Self::Stream(value) => Display::fmt(value, f),
-        }
-    }
-}
-
 impl<'a> Object<'a> {
-    pub(crate) fn cast<T>(self) -> Option<T>
-    where
-        T: ObjectLike<'a>,
-    {
-        self.try_into().ok()
-    }
-
-    pub(crate) fn cast_ref<T>(&self) -> Option<&T>
-    where
-        T: ObjectRefLike<'a>,
-    {
-        T::cast_ref(self)
-    }
-
     /// Try casting the object to a dict.
     #[inline(always)]
     pub fn into_dict(self) -> Option<Dict<'a>> {
@@ -163,11 +124,41 @@ impl<'a> Object<'a> {
     pub fn into_number(self) -> Option<Number> {
         self.cast()
     }
+
+    fn cast<T>(self) -> Option<T>
+    where
+        T: ObjectLike<'a>,
+    {
+        self.try_into().ok()
+    }
+
+    fn cast_ref<T>(&self) -> Option<&T>
+    where
+        T: ObjectRefLike<'a>,
+    {
+        T::cast_ref(self)
+    }
+}
+
+impl Display for Object<'_> {
+    fn fmt(&self, f: &mut Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::Null(value) => Display::fmt(value, f),
+            Self::Boolean(value) => Display::fmt(value, f),
+            Self::Number(value) => Display::fmt(value, f),
+            Self::String(value) => Display::fmt(value, f),
+            Self::Name(value) => Display::fmt(value, f),
+            Self::Dict(value) => Display::fmt(value, f),
+            Self::Array(value) => Display::fmt(value, f),
+            Self::Stream(value) => Display::fmt(value, f),
+        }
+    }
 }
 
 impl<'a> ObjectLike<'a> for Object<'a> {
     const CAN_BE_STREAM: bool = true;
 }
+
 impl<'a> ObjectRefLike<'a> for Object<'a> {
     fn cast_ref(obj: &Self) -> Option<&Self> {
         Some(obj)
@@ -316,6 +307,16 @@ pub(crate) fn skip_stray_token(r: &mut Reader<'_>) -> Option<()> {
         _ => skip_name_like(r, false),
     }
 }
+
+pub(crate) trait ObjectLike<'a>: TryFrom<Object<'a>> + Readable<'a> + Debug + Clone {
+    const CAN_BE_STREAM: bool = false;
+}
+
+trait ObjectRefLike<'a>: Sized {
+    fn cast_ref<'b>(obj: &'b Object<'a>) -> Option<&'b Self>;
+}
+
+const MAX_OBJECT_NESTING_DEPTH: usize = 512;
 
 mod macros {
     macro_rules! object {

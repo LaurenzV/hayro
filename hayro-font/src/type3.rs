@@ -1,7 +1,8 @@
 use crate::GlyphId;
-use crate::true_type::{Width, read_encoding, read_widths};
+use crate::glyph_name::glyph_name_to_unicode;
+use crate::simple::{SimpleEncoding, Widths, non_nul_to_unicode};
 use crate::util::{CacheKey, hash128};
-use crate::{CMapResolverFn, Encoding, UNITS_PER_EM, glyph_name_to_unicode, read_to_unicode};
+use crate::{CMapResolverFn, UNITS_PER_EM, read_to_unicode};
 use hayro_cmap::{BfString, CMap};
 use hayro_syntax::object::Dict;
 use hayro_syntax::object::Stream;
@@ -66,13 +67,10 @@ impl<'a> Type3Glyph<'a> {
 /// A Type 3 font.
 #[derive(Debug)]
 pub struct Type3Font<'a> {
-    widths: Vec<Width>,
-    missing_width: f32,
-    encoding: Encoding,
-    encodings: FxHashMap<u8, String>,
+    widths: Widths,
+    encoding: SimpleEncoding,
     dict: Dict<'a>,
-    char_procs: FxHashMap<String, Stream<'a>>,
-    glyph_names: Vec<String>,
+    char_procs: Vec<(String, Stream<'a>)>,
     matrix: Affine,
     to_unicode: Option<CMap>,
 }
@@ -89,15 +87,15 @@ impl<'a> Type3Font<'a> {
     }
 
     pub(crate) fn new(dict: &Dict<'a>, cmap_resolver: &CMapResolverFn) -> Option<Self> {
-        let (encoding, encodings) = read_encoding(dict);
-        let (widths, missing_width) = read_widths(dict, dict)?;
+        let encoding = SimpleEncoding::new(dict);
+        let widths = Widths::new(dict, dict)?;
 
         let matrix = Affine::new(
             dict.get::<[f64; 6]>(FONT_MATRIX)
                 .unwrap_or([0.001, 0.0, 0.0, 0.001, 0.0, 0.0]),
         );
 
-        let char_procs = {
+        let mut char_procs = {
             let mut procs = FxHashMap::default();
             let dict = dict.get::<Dict<'_>>(CHAR_PROCS).unwrap_or_default();
 
@@ -107,79 +105,63 @@ impl<'a> Type3Font<'a> {
                 }
             }
 
-            procs
+            procs.into_iter().collect::<Vec<_>>()
         };
+        // Glyph IDs are indices into `char_procs` plus one, keeping 0 for `.notdef`.
+        char_procs.sort_unstable_by(|(a, _), (b, _)| a.cmp(b));
 
         let to_unicode = read_to_unicode(dict, cmap_resolver);
 
-        // Glyph IDs are indices into `glyph_names` plus one, keeping 0 for `.notdef`.
-        let mut glyph_names = char_procs.keys().cloned().collect::<Vec<_>>();
-        glyph_names.sort_unstable();
-
         Some(Self {
-            glyph_names,
             encoding,
             char_procs,
             widths,
-            missing_width,
-            encodings,
             matrix,
             dict: dict.clone(),
             to_unicode,
         })
     }
 
-    pub(crate) fn glyph_program(&self, glyph: GlyphId) -> Option<&Stream<'a>> {
-        let name = self
-            .glyph_names
-            .get((glyph.to_u32() as usize).checked_sub(1)?)?;
-        self.char_procs.get(name)
-    }
-
     pub(crate) fn glyph_width(&self, code: u32) -> f32 {
-        let w = match self.widths.get(code as usize).copied() {
-            Some(Width::Value(w)) => w,
-            _ => self.missing_width,
-        };
-        (w * self.matrix.as_coeffs()[0] as f32) * UNITS_PER_EM
-    }
-
-    pub(crate) fn char_code_to_unicode(&self, char_code: u32) -> Option<BfString> {
-        if let Some(to_unicode) = &self.to_unicode
-            && let Some(c) = to_unicode.lookup_bf_string(char_code)
-        {
-            // Some PDFs wrongly map codes to U+0000 in `ToUnicode`.
-            if c != BfString::Char('\0') {
-                return Some(c);
-            }
-        }
-
-        u8::try_from(char_code)
+        let w = u8::try_from(code)
             .ok()
-            .and_then(|code| self.code_to_ps_name(code))
-            .and_then(|name| glyph_name_to_unicode(name, false))
-    }
-
-    pub(crate) fn cache_key(&self) -> u128 {
-        self.dict.cache_key()
+            .and_then(|code| self.widths.explicit(code))
+            .unwrap_or(self.widths.missing());
+        (w * self.matrix.as_coeffs()[0] as f32) * UNITS_PER_EM
     }
 
     pub(crate) fn map_code(&self, code: u8) -> GlyphId {
         self.code_to_ps_name(code)
             .and_then(|name| {
                 let index = self
-                    .glyph_names
-                    .binary_search_by(|n| n.as_str().cmp(name))
+                    .char_procs
+                    .binary_search_by(|(n, _)| n.as_str().cmp(name))
                     .ok()?;
                 Some(GlyphId::new(index as u32 + 1))
             })
             .unwrap_or(GlyphId::NOTDEF)
     }
 
+    fn glyph_program(&self, glyph: GlyphId) -> Option<&Stream<'a>> {
+        let (_, program) = self
+            .char_procs
+            .get((glyph.to_u32() as usize).checked_sub(1)?)?;
+        Some(program)
+    }
+
+    fn char_code_to_unicode(&self, char_code: u32) -> Option<BfString> {
+        non_nul_to_unicode(self.to_unicode.as_ref(), char_code).or_else(|| {
+            let name = self.code_to_ps_name(u8::try_from(char_code).ok()?)?;
+            glyph_name_to_unicode(name, false)
+        })
+    }
+
+    fn cache_key(&self) -> u128 {
+        self.dict.cache_key()
+    }
+
     fn code_to_ps_name(&self, code: u8) -> Option<&str> {
-        self.encodings
-            .get(&code)
-            .map(|s| s.as_str())
-            .or_else(|| self.encoding.map_code(code))
+        self.encoding
+            .glyph_name(code, || (code == 0).then_some(".notdef"))
     }
 }

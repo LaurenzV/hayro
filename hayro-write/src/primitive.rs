@@ -5,30 +5,11 @@ use hayro_syntax::object::dict::keys::{
     AF, DECODE_PARMS, DP, FILTER, LAST_MODIFIED, LENGTH, METADATA, OC, OPI, PIECE_INFO, PT_DATA,
     REF, STRUCT_PARENT, STRUCT_PARENTS,
 };
-use hayro_syntax::object::{MaybeRef, Null, Number, ObjectIdentifier, Stream};
+use hayro_syntax::object::{MaybeRef, Null, Number, Stream};
 use hayro_syntax::object::{Object, array, dict};
 use pdf_writer::{Chunk, Dict, Obj, Ref};
-use std::collections::HashSet;
 use std::ops::Deref;
 use std::ops::DerefMut;
-use std::sync::LazyLock;
-
-static IGNORE_KEYS: LazyLock<HashSet<&'static [u8]>> = LazyLock::new(|| {
-    let mut m = HashSet::new();
-
-    m.insert(METADATA);
-    m.insert(STRUCT_PARENT);
-    m.insert(OC);
-    m.insert(AF);
-    m.insert(PT_DATA);
-    m.insert(REF);
-    m.insert(LAST_MODIFIED);
-    m.insert(PIECE_INFO);
-    m.insert(STRUCT_PARENTS);
-    m.insert(OPI);
-
-    m
-});
 
 pub(crate) trait WriteDirect {
     fn write_direct(&self, obj: Obj<'_>, _: &mut ExtractionContext<'_>);
@@ -37,17 +18,9 @@ pub(crate) trait WriteDirect {
 impl WriteDirect for object::ObjRef {
     fn write_direct(&self, obj: Obj<'_>, ctx: &mut ExtractionContext<'_>) {
         // A ref to a missing object would dangle in the output chunk, so write null instead.
-        let valid = *ctx.valid_ref_cache.entry(*self).or_insert_with(|| {
-            let id = ObjectIdentifier::new(self.obj_number, self.gen_number);
-            ctx.pdf.xref().get::<Object<'_>>(id).is_some()
-        });
-
-        if valid {
-            ctx.to_visit_refs.push(*self);
-            let mapped_ref = ctx.map_ref(*self);
-            obj.primitive(mapped_ref);
-        } else {
-            obj.primitive(pdf_writer::Null);
+        match ctx.map_ref(*self) {
+            Some(mapped_ref) => obj.primitive(mapped_ref),
+            None => obj.primitive(pdf_writer::Null),
         }
     }
 }
@@ -107,23 +80,6 @@ impl<T: WriteDirect> WriteDirect for MaybeRef<T> {
     }
 }
 
-fn write_dict(
-    hayro_dict: &dict::Dict<'_>,
-    pdf_dict: &mut Dict<'_>,
-    ctx: &mut ExtractionContext<'_>,
-    skip: &[&[u8]],
-) {
-    for (name, val) in hayro_dict.entries() {
-        if skip.contains(&name.deref()) {
-            continue;
-        }
-
-        if !IGNORE_KEYS.contains(name.deref()) {
-            val.write_direct(pdf_dict.insert(pdf_writer::Name(name.deref())), ctx);
-        }
-    }
-}
-
 impl WriteDirect for object::Dict<'_> {
     fn write_direct(&self, obj: Obj<'_>, ctx: &mut ExtractionContext<'_>) {
         let mut dict = obj.dict();
@@ -147,74 +103,77 @@ impl WriteDirect for Object<'_> {
     }
 }
 
-pub(crate) trait WriteIndirect {
-    fn write_indirect(&self, chunk: &mut Chunk, id: Ref, ctx: &mut ExtractionContext<'_>);
+pub(crate) fn write_indirect(
+    object: &Object<'_>,
+    chunk: &mut Chunk,
+    id: Ref,
+    ctx: &mut ExtractionContext<'_>,
+) {
+    match object {
+        Object::Stream(stream) => write_stream(stream, chunk, id, ctx),
+        other => other.write_direct(chunk.indirect(id), ctx),
+    }
 }
 
-macro_rules! write_indirect {
-    ($name:ty) => {
-        impl WriteIndirect for $name {
-            fn write_indirect(&self, chunk: &mut Chunk, id: Ref, ctx: &mut ExtractionContext<'_>) {
-                self.write_direct(chunk.indirect(id), ctx);
-            }
-        }
-    };
-}
+fn write_stream(stream: &Stream<'_>, chunk: &mut Chunk, id: Ref, ctx: &mut ExtractionContext<'_>) {
+    let data = stream.raw_data();
+    let mut obj = chunk.stream(id, &data);
+    let dict = stream.dict();
 
-write_indirect!(Null);
-write_indirect!(bool);
-write_indirect!(Number);
-write_indirect!(object::String<'_>);
-write_indirect!(object::Name<'_>);
-write_indirect!(dict::Dict<'_>);
-write_indirect!(array::Array<'_>);
+    if stream.filters().first() != Some(&Filter::Crypt) {
+        write_dict(dict, obj.deref_mut(), ctx, &[LENGTH]);
+        return;
+    }
 
-impl WriteIndirect for Stream<'_> {
-    fn write_indirect(&self, chunk: &mut Chunk, id: Ref, ctx: &mut ExtractionContext<'_>) {
-        let data = self.raw_data();
-        let mut obj = chunk.stream(id, &data);
-        let dict = self.dict();
+    write_dict(
+        dict,
+        obj.deref_mut(),
+        ctx,
+        &[LENGTH, FILTER, DECODE_PARMS, DP],
+    );
 
-        if self.filters().first() != Some(&Filter::Crypt) {
-            write_dict(dict, obj.deref_mut(), ctx, &[LENGTH]);
-            return;
-        }
+    for (key, sources) in [(FILTER, &[FILTER][..]), (DECODE_PARMS, &[DECODE_PARMS, DP])] {
+        let rest: Vec<_> = sources
+            .iter()
+            .find_map(|source| dict.get::<array::Array<'_>>(source))
+            .map(|array| array.raw_iter().skip(1).collect())
+            .unwrap_or_default();
 
-        write_dict(
-            dict,
-            obj.deref_mut(),
-            ctx,
-            &[LENGTH, FILTER, DECODE_PARMS, DP],
-        );
-
-        for (key, sources) in [(FILTER, &[FILTER][..]), (DECODE_PARMS, &[DECODE_PARMS, DP])] {
-            let rest: Vec<_> = sources
-                .iter()
-                .find_map(|source| dict.get::<array::Array<'_>>(source))
-                .map(|array| array.raw_iter().skip(1).collect())
-                .unwrap_or_default();
-
-            if !rest.is_empty() {
-                let mut array = obj.insert(pdf_writer::Name(key)).array();
-                for item in rest {
-                    item.write_direct(array.push(), ctx);
-                }
+        if !rest.is_empty() {
+            let mut array = obj.insert(pdf_writer::Name(key)).array();
+            for item in rest {
+                item.write_direct(array.push(), ctx);
             }
         }
     }
 }
 
-impl WriteIndirect for Object<'_> {
-    fn write_indirect(&self, chunk: &mut Chunk, id: Ref, ctx: &mut ExtractionContext<'_>) {
-        match self {
-            Object::Null(n) => n.write_indirect(chunk, id, ctx),
-            Object::Boolean(b) => b.write_indirect(chunk, id, ctx),
-            Object::Number(n) => n.write_indirect(chunk, id, ctx),
-            Object::String(s) => s.write_indirect(chunk, id, ctx),
-            Object::Name(n) => n.write_indirect(chunk, id, ctx),
-            Object::Dict(d) => d.write_indirect(chunk, id, ctx),
-            Object::Array(a) => a.write_indirect(chunk, id, ctx),
-            Object::Stream(s) => s.write_indirect(chunk, id, ctx),
+const IGNORE_KEYS: &[&[u8]] = &[
+    METADATA,
+    STRUCT_PARENT,
+    OC,
+    AF,
+    PT_DATA,
+    REF,
+    LAST_MODIFIED,
+    PIECE_INFO,
+    STRUCT_PARENTS,
+    OPI,
+];
+
+fn write_dict(
+    hayro_dict: &dict::Dict<'_>,
+    pdf_dict: &mut Dict<'_>,
+    ctx: &mut ExtractionContext<'_>,
+    skip: &[&[u8]],
+) {
+    for (name, val) in hayro_dict.entries() {
+        if skip.contains(&name.deref()) {
+            continue;
+        }
+
+        if !IGNORE_KEYS.contains(&name.deref()) {
+            val.write_direct(pdf_dict.insert(pdf_writer::Name(name.deref())), ctx);
         }
     }
 }

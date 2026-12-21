@@ -68,18 +68,6 @@ impl<'a> BitReader<'a> {
     }
 
     #[inline]
-    pub(crate) fn peek_bytes(&self, len: usize) -> Option<&'a [u8]> {
-        let start = self.byte_pos();
-        let end = start.checked_add(len)?;
-        self.data.get(start..end)
-    }
-
-    #[inline]
-    pub(crate) fn peek_byte(&self) -> Option<u8> {
-        self.data.get(self.byte_pos()).copied()
-    }
-
-    #[inline]
     pub(crate) fn read_u16(&mut self) -> Option<u16> {
         let bytes = self.read_bytes(2)?;
 
@@ -103,22 +91,12 @@ impl<'a> BitReader<'a> {
     }
 
     #[inline(always)]
-    pub(crate) fn read_bit(&mut self) -> Option<u32> {
+    fn read_bit(&mut self) -> Option<u32> {
         let byte_pos = self.byte_pos();
         let byte = *self.data.get(byte_pos)? as u32;
         let shift = 7 - self.bit_pos();
         self.cur_pos += 1;
         Some((byte >> shift) & 1)
-    }
-
-    #[inline]
-    pub(crate) fn byte_pos(&self) -> usize {
-        self.cur_pos / 8
-    }
-
-    #[inline]
-    pub(crate) fn bit_pos(&self) -> usize {
-        self.cur_pos % 8
     }
 
     #[inline]
@@ -136,21 +114,6 @@ impl<'a> BitReader<'a> {
         }
 
         Some(bit)
-    }
-
-    pub(crate) fn needs_to_read_stuff_bit(&mut self) -> bool {
-        self.bit_pos() == 7 && self.data[self.byte_pos()] == 0xff
-    }
-
-    #[inline]
-    pub(crate) fn read_stuff_bit(&mut self) -> Option<()> {
-        let stuff_bit = self.read_bit()?;
-
-        if stuff_bit != 0 {
-            return None;
-        }
-
-        Some(())
     }
 
     #[inline]
@@ -171,5 +134,42 @@ impl<'a> BitReader<'a> {
     #[inline]
     pub(crate) fn peek_marker(&mut self) -> Option<u8> {
         self.clone().read_marker().ok()
+    }
+
+    #[inline]
+    fn byte_pos(&self) -> usize {
+        self.cur_pos / 8
+    }
+
+    #[inline]
+    fn bit_pos(&self) -> usize {
+        self.cur_pos % 8
+    }
+
+    #[inline]
+    fn peek_bytes(&self, len: usize) -> Option<&'a [u8]> {
+        let start = self.byte_pos();
+        let end = start.checked_add(len)?;
+        self.data.get(start..end)
+    }
+
+    #[inline]
+    fn peek_byte(&self) -> Option<u8> {
+        self.data.get(self.byte_pos()).copied()
+    }
+
+    fn needs_to_read_stuff_bit(&mut self) -> bool {
+        self.bit_pos() == 7 && self.data[self.byte_pos()] == 0xff
+    }
+
+    #[inline]
+    fn read_stuff_bit(&mut self) -> Option<()> {
+        let stuff_bit = self.read_bit()?;
+
+        if stuff_bit != 0 {
+            return None;
+        }
+
+        Some(())
     }
 }

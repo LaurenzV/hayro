@@ -27,6 +27,10 @@ pub(crate) fn parse(boxes: &mut ImageBoxes, data: &[u8]) -> Result<()> {
         });
     }
 
+    if entries.is_empty() {
+        bail!(FormatError::InvalidBox);
+    }
+
     boxes.component_mapping = Some(ComponentMappingBox { entries });
 
     Ok(())

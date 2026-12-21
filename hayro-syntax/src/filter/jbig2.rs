@@ -3,7 +3,7 @@ use crate::object::Stream;
 use crate::object::dict::keys::JBIG2_GLOBALS;
 use crate::object::stream::{FilterResult, ImageColorSpace, ImageData, ImageDecodeParams};
 use alloc::borrow::Cow;
-use alloc::vec::Vec;
+use alloc::vec;
 
 pub(crate) fn decode(
     data: &[u8],
@@ -23,20 +23,10 @@ pub(crate) fn decode(
     let bitmap = page.decode().ok()?;
 
     // Expand to 8 bpc unless indexed, for easier RGBA8 conversion.
-    // JBIG2 uses 1 for black, PDF uses 0.
     let (decoded, bpc) = if image_params.is_indexed {
-        let width = bitmap.width() as usize;
-        let row_bytes = width.div_ceil(8);
-        let mut packed = Vec::with_capacity(row_bytes * bitmap.height() as usize);
-        let padding_mask = !0_u8 << ((8 - width % 8) % 8);
-
-        for row in bitmap.rows() {
-            packed.extend(bytes(row, row_bytes).map(|byte| !byte));
-
-            if let Some(last) = packed.last_mut() {
-                *last &= padding_mask;
-            }
-        }
+        let row_bytes = (bitmap.width() as usize).div_ceil(8);
+        let mut packed = vec![0; row_bytes * bitmap.height() as usize];
+        bitmap.store_packed_into(&mut packed, row_bytes).ok()?;
 
         (packed, 1)
     } else {
@@ -53,8 +43,4 @@ pub(crate) fn decode(
             height: bitmap.height(),
         }),
     })
-}
-
-fn bytes(row: &[u32], len: usize) -> impl Iterator<Item = u8> + '_ {
-    row.iter().flat_map(|word| word.to_be_bytes()).take(len)
 }

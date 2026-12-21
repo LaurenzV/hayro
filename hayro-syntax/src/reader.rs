@@ -1,6 +1,6 @@
 use crate::object::ObjectIdentifier;
 use crate::sync::Arc;
-use crate::trivia::{Comment, is_white_space_character};
+use crate::trivia::{is_white_space_character, skip_comment};
 use crate::xref::XRef;
 use smallvec::{SmallVec, smallvec};
 
@@ -124,7 +124,7 @@ impl<'a> ReaderExt<'a> for Reader<'a> {
             if is_white_space_character(b) {
                 self.forward();
             } else if b == b'%' {
-                Comment::skip(self, true);
+                skip_comment(self);
             } else {
                 return;
             }
@@ -132,26 +132,17 @@ impl<'a> ReaderExt<'a> for Reader<'a> {
     }
 }
 
-#[derive(Clone, Debug)]
-struct ReaderContextData<'a> {
-    xref: &'a XRef,
-    in_content_stream: bool,
-    in_object_stream: bool,
-    obj_number: Option<ObjectIdentifier>,
-    parent_chain: SmallVec<[ObjectIdentifier; 8]>,
-}
-
-#[derive(Clone, Debug)]
-enum ReaderContextInner<'a> {
-    Shared(Arc<ReaderContextData<'a>>),
-    Dummy { in_content_stream: bool },
-}
-
 /// Context for reading PDF objects.
 #[derive(Clone, Debug)]
 pub struct ReaderContext<'a>(ReaderContextInner<'a>);
 
 impl<'a> ReaderContext<'a> {
+    pub fn dummy() -> Self {
+        Self(ReaderContextInner::Dummy {
+            in_content_stream: false,
+        })
+    }
+
     pub(crate) fn new(xref: &'a XRef, in_content_stream: bool) -> Self {
         Self(ReaderContextInner::Shared(Arc::new(ReaderContextData {
             xref,
@@ -160,12 +151,6 @@ impl<'a> ReaderContext<'a> {
             in_object_stream: false,
             parent_chain: smallvec![],
         })))
-    }
-
-    pub fn dummy() -> Self {
-        Self(ReaderContextInner::Dummy {
-            in_content_stream: false,
-        })
     }
 
     pub(crate) fn dummy_ref() -> &'static Self {
@@ -264,4 +249,19 @@ pub trait Skippable {
     fn skip_with_depth(r: &mut Reader<'_>, is_content_stream: bool, _: usize) -> Option<()> {
         Self::skip(r, is_content_stream)
     }
+}
+
+#[derive(Clone, Debug)]
+enum ReaderContextInner<'a> {
+    Shared(Arc<ReaderContextData<'a>>),
+    Dummy { in_content_stream: bool },
+}
+
+#[derive(Clone, Debug)]
+struct ReaderContextData<'a> {
+    xref: &'a XRef,
+    in_content_stream: bool,
+    in_object_stream: bool,
+    obj_number: Option<ObjectIdentifier>,
+    parent_chain: SmallVec<[ObjectIdentifier; 8]>,
 }

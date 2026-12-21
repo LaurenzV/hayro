@@ -1,7 +1,8 @@
-use super::xobject_oc;
+use super::with_optional_content;
 use crate::context::Context;
 use crate::device::Device;
-use crate::{ClipPath, FillRule, interpret};
+use crate::interpret::state::PaintTarget;
+use crate::{ClipPath, FillRule, TransparencyGroup, interpret};
 use hayro_syntax::content::TypedIter;
 use hayro_syntax::object::Dict;
 use hayro_syntax::object::Stream;
@@ -13,7 +14,7 @@ use std::borrow::Cow;
 pub(crate) struct FormXObject<'a> {
     pub(crate) decoded: Cow<'a, [u8]>,
     pub(crate) matrix: Affine,
-    pub(crate) bbox: [f32; 4],
+    pub(crate) bbox: Rect,
     is_transparency_group: bool,
     isolated: bool,
     knockout: bool,
@@ -28,11 +29,12 @@ impl<'a> FormXObject<'a> {
         let decoded = stream.decoded_data().ok()?;
         let resources = dict.get(RESOURCES).map(Resources::new);
 
-        let matrix = Affine::new(
-            dict.get::<[f64; 6]>(MATRIX)
-                .unwrap_or([1.0, 0.0, 0.0, 1.0, 0.0, 0.0]),
-        );
-        let bbox = dict.get::<[f32; 4]>(BBOX)?;
+        let matrix = dict
+            .get::<[f64; 6]>(MATRIX)
+            .map(Affine::new)
+            .unwrap_or_default();
+        let [x0, y0, x1, y1] = dict.get::<[f32; 4]>(BBOX)?;
+        let bbox = Rect::new(x0 as f64, y0 as f64, x1 as f64, y1 as f64);
         let group = dict.get::<Dict<'_>>(GROUP);
         let flag = |key| {
             group
@@ -59,52 +61,45 @@ impl<'a> FormXObject<'a> {
         context: &mut Context<'a>,
         device: &mut impl Device<'a>,
     ) {
-        if !context.ocg_state.is_visible() {
-            return;
-        }
-
         if !context.begin_nested_interpretation() {
             return;
         }
 
-        let has_oc = xobject_oc(&self.dict, context);
-        if !context.ocg_state.is_visible() {
-            if has_oc {
-                context.ocg_state.end_marked_content();
-            }
-            context.end_nested_interpretation();
-            return;
-        }
+        with_optional_content(&self.dict, context, |context| {
+            self.draw_inner(resources, context, device);
+        });
 
+        context.end_nested_interpretation();
+    }
+
+    fn draw_inner(
+        &self,
+        resources: &Resources<'a>,
+        context: &mut Context<'a>,
+        device: &mut impl Device<'a>,
+    ) {
         let iter = TypedIter::new(self.decoded.as_ref());
 
-        context.path_mut().truncate(0);
+        context.path.clear();
         context.save_state();
         context.pre_concat_affine(self.matrix);
         context.push_root_transform();
 
         if self.is_transparency_group {
-            device.push_transparency_group(
-                context.fill_paint().alpha,
-                std::mem::take(&mut context.compositing_mut().soft_mask),
-                std::mem::take(&mut context.compositing_mut().blend_mode),
-                self.isolated,
-                self.knockout,
-            );
+            device.push_transparency_group(TransparencyGroup {
+                opacity: context.paint(PaintTarget::Fill).alpha,
+                soft_mask: std::mem::take(&mut context.compositing_mut().soft_mask),
+                blend_mode: std::mem::take(&mut context.compositing_mut().blend_mode),
+                isolated: self.isolated,
+                knockout: self.knockout,
+            });
 
-            context.fill_paint_mut().alpha = 1.0;
-            context.stroke_paint_mut().alpha = 1.0;
+            context.paint_mut(PaintTarget::Fill).alpha = 1.0;
+            context.paint_mut(PaintTarget::Stroke).alpha = 1.0;
         }
 
         device.push_clip_path(&ClipPath {
-            path: context.ctm()
-                * Rect::new(
-                    self.bbox[0] as f64,
-                    self.bbox[1] as f64,
-                    self.bbox[2] as f64,
-                    self.bbox[3] as f64,
-                )
-                .to_path(0.1),
+            path: context.ctm() * self.bbox.to_path(0.1),
             fill: FillRule::NonZero,
         });
 
@@ -123,11 +118,5 @@ impl<'a> FormXObject<'a> {
 
         context.pop_root_transform();
         context.restore_state(device);
-
-        if has_oc {
-            context.ocg_state.end_marked_content();
-        }
-
-        context.end_nested_interpretation();
     }
 }

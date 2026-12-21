@@ -103,6 +103,31 @@ fn one_page_reads_one_page() {
     assert!(read < 2 * IMAGE, "read {read} of {}", data.len());
 }
 
+#[test]
+fn a_hybrid_file_is_not_read_whole() {
+    let mut data = large(50);
+    let prev = data.windows(6).rposition(|w| w == b"\nxref\n").unwrap() + 1;
+    let stm = data.len();
+    data.extend(
+        b"999 0 obj\n<</Type/XRef/Size 999/W[1 1 0]/Index[998 1]/Length 2>>\n\
+        stream\n\x01\x15\nendstream\nendobj\n",
+    );
+    let table = data.len();
+    data.extend(
+        format!(
+            "xref\n0 0\ntrailer\n<</Size 999/Root 1 0 R/Prev {prev}/XRefStm {stm}>>\n\
+             startxref\n{table}\n%%EOF\n"
+        )
+        .bytes(),
+    );
+
+    let (pdf, stats) = open(&data);
+    assert_eq!(pdf.unwrap().page(30).unwrap().render_dimensions().0, 31.0);
+
+    let read = stats.read.load(Ordering::Relaxed);
+    assert!(read < 2 * IMAGE, "read {read} of {}", data.len());
+}
+
 #[cfg(feature = "std")]
 #[test]
 fn threads_share_what_they_read() {

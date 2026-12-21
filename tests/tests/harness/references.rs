@@ -30,16 +30,6 @@ static RENDERED: Mutex<BTreeMap<String, String>> = Mutex::new(BTreeMap::new());
 
 static DOWNLOAD: Mutex<()> = Mutex::new(());
 
-pub(crate) fn lockfile_path() -> PathBuf {
-    WORKSPACE_PATH.join("references.lock")
-}
-
-fn cache_path(hash: &str) -> PathBuf {
-    WORKSPACE_PATH
-        .join("references")
-        .join(format!("{hash}.png"))
-}
-
 pub(crate) fn expected(key: &str) -> Option<&'static str> {
     LOCKFILE.get(key).map(String::as_str)
 }
@@ -83,8 +73,7 @@ pub(crate) fn load(hash: &str) -> Result<(RgbaImage, PathBuf), String> {
 
         let _guard = DOWNLOAD.lock().unwrap_or_else(PoisonError::into_inner);
         if !path.exists() {
-            let relative = path.strip_prefix(&*WORKSPACE_PATH).unwrap();
-            assets::download_reference(hash, relative)
+            assets::download_reference(hash, &path)
                 .map_err(|err| format!("couldn't be downloaded: {err}"))?;
         }
     }
@@ -104,4 +93,14 @@ pub(crate) fn write_lockfile(dir: &Path) {
         out
     });
     std::fs::write(dir.join("references.lock"), content).unwrap();
+}
+
+fn lockfile_path() -> PathBuf {
+    WORKSPACE_PATH.join("references.lock")
+}
+
+fn cache_path(hash: &str) -> PathBuf {
+    WORKSPACE_PATH
+        .join("references")
+        .join(format!("{hash}.png"))
 }

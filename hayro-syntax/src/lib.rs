@@ -76,13 +76,13 @@ The supported features include:
 
 extern crate alloc;
 
-pub(crate) mod sync;
+mod sync;
 
 mod data;
-pub(crate) mod filter;
-pub(crate) mod pdf;
-pub(crate) mod trivia;
-pub(crate) mod util;
+mod filter;
+mod pdf;
+mod trivia;
+mod util;
 
 pub mod content;
 mod crypto;
