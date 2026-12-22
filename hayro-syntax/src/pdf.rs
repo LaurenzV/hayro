@@ -4,7 +4,7 @@ use crate::page::Pages;
 use crate::page::cached::CachedPages;
 use crate::reader::Reader;
 use crate::sync::Arc;
-use crate::xref::{XRef, XRefError, fallback, root_xref};
+use crate::xref::XRef;
 
 pub use crate::crypto::DecryptionError;
 use crate::metadata::Metadata;
@@ -32,17 +32,7 @@ impl Pdf {
         let data = data.into();
         let password = password.as_bytes();
         let version = find_version(data.as_ref()).unwrap_or(PdfVersion::Pdf10);
-        let xref = match root_xref(data.clone(), password) {
-            Ok(x) => x,
-            Err(e) => match e {
-                XRefError::Unknown => {
-                    fallback(data.clone(), password).ok_or(LoadPdfError::Invalid)?
-                }
-                XRefError::Encryption(e) => return Err(LoadPdfError::Decryption(e)),
-            },
-        };
-        let xref = Arc::new(xref);
-
+        let xref = Arc::new(XRef::new(&data, password)?);
         let pages = CachedPages::new(xref.clone()).ok_or(LoadPdfError::Invalid)?;
 
         Ok(Self {
@@ -65,10 +55,7 @@ impl Pdf {
 
     /// Return the version of the PDF file.
     pub fn version(&self) -> PdfVersion {
-        self.xref
-            .trailer_data()
-            .version
-            .unwrap_or(self.header_version)
+        self.xref.version().unwrap_or(self.header_version)
     }
 
     /// Return the underlying data of the PDF file.
@@ -87,7 +74,7 @@ impl Pdf {
     }
 
     /// Return the metadata in the document information dictionary of the document.
-    pub fn metadata(&self) -> &Metadata {
+    pub fn metadata(&self) -> Metadata {
         self.xref.metadata()
     }
 }
@@ -116,6 +103,12 @@ impl core::error::Error for LoadPdfError {
             Self::Decryption(e) => Some(e),
             Self::Invalid => None,
         }
+    }
+}
+
+impl From<DecryptionError> for LoadPdfError {
+    fn from(error: DecryptionError) -> Self {
+        Self::Decryption(error)
     }
 }
 
@@ -172,8 +165,9 @@ fn find_version(data: &[u8]) -> Option<PdfVersion> {
 
 #[cfg(test)]
 mod tests {
-    use crate::object::{ObjectIdentifier, Stream};
-    use crate::pdf::{Pdf, PdfVersion};
+    use crate::object::{Object, ObjectIdentifier, Stream};
+    use crate::pdf::{LoadPdfError, Pdf, PdfVersion};
+    use crate::util::findr_needle;
 
     #[test]
     fn issue_49() {
@@ -206,5 +200,85 @@ mod tests {
             .unwrap();
 
         assert_eq!(stream.decoded().unwrap().len(), 98);
+    }
+
+    #[test]
+    fn repair_encrypted_pdf_with_catalog_in_object_stream() {
+        let mut data = std::fs::read("../tests/pdfs/custom/catalog-in-objstm-aes.pdf").unwrap();
+        let startxref = findr_needle(&data, b"startxref").unwrap();
+        data.truncate(startxref);
+
+        assert_eq!(Pdf::new(data).unwrap().pages().len(), 1);
+    }
+
+    const UNSUPPORTED_TRAILER: &str =
+        "trailer\n<< /Root 1 0 R /Encrypt << /Filter /Unknown /V 9 >> >>\n";
+
+    fn pdf_with_wrong_offset(start: &str, end: &str) -> Vec<u8> {
+        let mut pdf = format!("%PDF-1.4\n{start}");
+        let mut offsets = vec![];
+
+        for object in [
+            "1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n",
+            "2 0 obj\n<< /Type /Pages /Kids [] /Count 0 >>\nendobj\n",
+        ] {
+            offsets.push(pdf.len());
+            pdf.push_str(object);
+        }
+
+        offsets.push(offsets[1]);
+        pdf.push_str("3 0 obj\n42\nendobj\n");
+        let xref_offset = pdf.len();
+        pdf.push_str("xref\n0 4\n0000000000 65535 f \n");
+
+        for offset in offsets {
+            pdf.push_str(&format!("{offset:010} 00000 n \n"));
+        }
+
+        pdf.push_str(&format!(
+            "trailer\n<< /Size 4 /Root 1 0 R >>\n{end}startxref\n{xref_offset}\n%%EOF"
+        ));
+
+        pdf.into_bytes()
+    }
+
+    fn assert_objects_found(pdf: &Pdf) {
+        let get = |number| {
+            pdf.xref()
+                .get::<Object<'_>>(ObjectIdentifier::new(number, 0))
+        };
+
+        assert_eq!(get(3).and_then(Object::cast::<u32>), Some(42));
+        assert!(get(1).is_some());
+    }
+
+    #[test]
+    fn repair_with_unsupported_encryption_in_old_trailer() {
+        let data = pdf_with_wrong_offset(UNSUPPORTED_TRAILER, "");
+        assert_objects_found(&Pdf::new(data).unwrap());
+    }
+
+    #[test]
+    fn repair_with_unsupported_encryption_in_last_trailer() {
+        let data = pdf_with_wrong_offset("", UNSUPPORTED_TRAILER);
+        assert_objects_found(&Pdf::new(data).unwrap());
+    }
+
+    #[test]
+    fn rebuild_with_unsupported_encryption_in_old_trailer() {
+        let mut data = pdf_with_wrong_offset(UNSUPPORTED_TRAILER, "");
+        let startxref = findr_needle(&data, b"startxref").unwrap();
+        data.truncate(startxref);
+
+        assert_objects_found(&Pdf::new(data).unwrap());
+    }
+
+    #[test]
+    fn rebuild_without_root() {
+        let data = b"%PDF-1.4\n0 0 obj\n<< /Pages 1 0 R >>\nendobj\n";
+        assert!(matches!(
+            Pdf::new(data.to_vec()),
+            Err(LoadPdfError::Invalid)
+        ));
     }
 }
