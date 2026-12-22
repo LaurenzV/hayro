@@ -81,6 +81,7 @@ mod sync;
 mod data;
 mod filter;
 mod pdf;
+mod reader;
 mod trivia;
 mod util;
 
@@ -95,10 +96,6 @@ pub mod xref;
 // Public only for hayro-interpret.
 #[doc(hidden)]
 pub mod bit_reader;
-#[doc(hidden)]
-pub mod byte_reader;
-#[doc(hidden)]
-pub mod reader;
 
 pub use data::PdfData;
 pub use filter::*;

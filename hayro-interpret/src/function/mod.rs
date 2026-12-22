@@ -12,7 +12,7 @@ use crate::function::type4::Type4;
 use crate::util::hash128;
 use hayro_syntax::object::Dict;
 use hayro_syntax::object::dict::keys::{DOMAIN, FUNCTION_TYPE, RANGE};
-use hayro_syntax::object::{Object, dict_or_stream};
+use hayro_syntax::object::{Array, Object, dict_or_stream};
 use std::sync::{Arc, OnceLock};
 
 pub(crate) const MAX_COMPONENTS: usize = 32;
@@ -312,11 +312,11 @@ impl Interval {
 }
 
 fn read_intervals(dict: &Dict<'_>, key: &[u8]) -> Option<Vec<Interval>> {
-    let intervals = dict.get::<Vec<(f32, f32)>>(key)?;
+    let intervals = dict.get::<Array<'_>>(key)?;
 
     Some(
         intervals
-            .into_iter()
+            .pairs::<f32>()
             .map(|(min, max)| Interval { min, max })
             .collect(),
     )

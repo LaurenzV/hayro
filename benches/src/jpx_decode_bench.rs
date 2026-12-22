@@ -1,4 +1,5 @@
 use hayro_jpeg2000::{DecodeSettings, DecoderContext, Image};
+use hayro_syntax::object::Stream;
 use hayro_syntax::{Filter, Pdf};
 use std::borrow::Cow;
 use std::env;
@@ -103,7 +104,7 @@ fn load_jpx_images(pdf_path: &Path) -> Result<Vec<ExtractedJpx>, String> {
     let mut images = Vec::new();
 
     for object in pdf.objects() {
-        let Some(stream) = object.into_stream() else {
+        let Some(stream) = object.cast::<Stream<'_>>() else {
             continue;
         };
 
