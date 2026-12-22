@@ -8,14 +8,14 @@
 use hayro_interpret::font::GlyphRun;
 use hayro_interpret::{
     ClipPath, Context, Device, DrawMode, DrawProps, Image, ImageDrawProps, InterpreterCache,
-    InterpreterSettings, TransparencyGroup, interpret_page,
+    InterpreterSettings, Path, TransparencyGroup, interpret_page,
 };
 use hayro_syntax::Pdf;
 
 use std::fmt::Write;
 
 use hayro_cmap::BfString;
-use kurbo::{Affine, BezPath, Point, Rect};
+use kurbo::{Affine, Point, Rect};
 use std::path::PathBuf;
 
 fn main() {
@@ -72,7 +72,7 @@ struct TextExtractor {
 
 /// Implement `Device` for `TextExtractor`. We extract Unicode text from glyphs.
 impl Device<'_> for TextExtractor {
-    fn draw_path(&mut self, _: &BezPath, _: DrawProps<'_>, _: &DrawMode) {}
+    fn draw_path(&mut self, _: &Path, _: DrawProps<'_>, _: &DrawMode) {}
 
     fn push_clip_path(&mut self, _: &ClipPath) {}
 

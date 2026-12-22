@@ -1,5 +1,5 @@
 use crate::{Renderer, convert_fill_rule, max_scale};
-use hayro_interpret::{DrawMode, DrawProps, FillRule, StrokeProps};
+use hayro_interpret::{DrawMode, DrawProps, FillRule, Path, StrokeProps};
 use kurbo::{BezPath, PathEl, Rect, Shape};
 use std::f64::consts::SQRT_2;
 use vello_cpu::RenderContext;
@@ -100,14 +100,15 @@ impl Renderer<'_> {
 
     pub(super) fn draw_path<'a>(
         &mut self,
-        path: &BezPath,
+        path: &Path,
         props: DrawProps<'a>,
         draw_mode: &DrawMode,
     ) {
         match draw_mode {
-            DrawMode::Fill(f) => {
-                Self::fill_path(self, path, props, *f);
-            }
+            DrawMode::Fill(f) => match path.as_rect() {
+                Some(rect) => self.fill(&props, *f, || rect, |ctx| ctx.fill_rect(&rect)),
+                None => self.fill_path(path, props, *f),
+            },
             // PDF paints no square caps on zero-length subpaths (ISO 32000-2 8.5.3.2), kurbo does.
             DrawMode::Stroke(s) if s.line_cap == kurbo::Cap::Square => {
                 let path = without_zero_length_subpaths(path);
@@ -115,24 +116,6 @@ impl Renderer<'_> {
             }
             DrawMode::Stroke(s) => {
                 Self::stroke_path(self, path, props, s, false);
-            }
-            DrawMode::Invisible => {}
-        }
-    }
-
-    pub(super) fn draw_rect<'a>(
-        &mut self,
-        rect: &Rect,
-        props: DrawProps<'a>,
-        draw_mode: &DrawMode,
-    ) {
-        match draw_mode {
-            DrawMode::Fill(fill_rule) => {
-                self.fill(&props, *fill_rule, || *rect, |ctx| ctx.fill_rect(rect));
-            }
-            DrawMode::Stroke(s) => {
-                let path = rect.to_path(0.1);
-                Self::stroke_path(self, &path, props, s, false);
             }
             DrawMode::Invisible => {}
         }

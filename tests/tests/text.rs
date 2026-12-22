@@ -3,9 +3,9 @@ use crate::harness::runner::Test;
 use crate::render::load_pdf;
 use hayro::hayro_interpret::font::GlyphRun;
 use hayro::hayro_interpret::hayro_cmap::BfString;
-use hayro::hayro_interpret::kurbo::{Affine, BezPath, Rect};
+use hayro::hayro_interpret::kurbo::{Affine, Rect};
 use hayro::hayro_interpret::{
-    ClipPath, Context, Device, DrawMode, DrawProps, Image, ImageDrawProps, InterpreterCache,
+    ClipPath, Context, Device, DrawMode, DrawProps, Image, ImageDrawProps, InterpreterCache, Path,
     TransparencyGroup, interpret_page,
 };
 use hayro_syntax::object::{Dict, Object};
@@ -65,7 +65,7 @@ fn page_text(path: &str) -> String {
 struct TextCollector(String);
 
 impl<'a> Device<'a> for TextCollector {
-    fn draw_path(&mut self, _: &BezPath, _: DrawProps<'a>, _: &DrawMode) {}
+    fn draw_path(&mut self, _: &Path, _: DrawProps<'a>, _: &DrawMode) {}
     fn push_clip_path(&mut self, _: &ClipPath) {}
     fn push_transparency_group(&mut self, _: TransparencyGroup<'a>) {}
     fn draw_glyph_run(&mut self, glyph_run: &GlyphRun<'_, 'a>, _: DrawProps<'a>, _: &DrawMode) {

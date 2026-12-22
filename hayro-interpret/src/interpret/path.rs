@@ -1,11 +1,11 @@
 use crate::color::ColorSpace;
-use crate::context::{Context, path_as_rect};
+use crate::context::Context;
 use crate::device::Device;
 use crate::interpret::state::PaintTarget;
 use crate::pattern::{Pattern, ShadingPattern};
 use crate::shading::Shading;
 use crate::util::{BezPathExt, Float32Ext, x_y_advances};
-use crate::{DrawMode, FillRule, StrokeProps};
+use crate::{DrawMode, FillRule, Path, StrokeProps};
 use hayro_syntax::object::{Name, dict_or_stream};
 use hayro_syntax::page::Resources;
 use kurbo::{Affine, BezPath, Cap, Join, PathEl, Point, Rect, Shape};
@@ -13,14 +13,14 @@ use std::sync::Arc;
 
 #[derive(Default)]
 pub(crate) struct CurrentPath {
-    path: BezPath,
+    path: Path,
     sub_path_start: Point,
     last_point: Point,
     pending_clip: Option<FillRule>,
 }
 
 impl CurrentPath {
-    pub(crate) fn bez_path(&self) -> &BezPath {
+    pub(crate) fn path(&self) -> &Path {
         &self.path
     }
 
@@ -117,10 +117,10 @@ pub(crate) fn fill_stroke_path<'a>(
 
 pub(crate) fn end_path<'a>(context: &mut Context<'a>, device: &mut impl Device<'a>) {
     if let Some(clip) = context.path.take_clip()
-        && !context.path.bez_path().elements().is_empty()
+        && !context.path.path().elements().is_empty()
     {
-        let clip_path = context.ctm() * context.path.bez_path().clone();
-        context.push_clip_path(clip_path, clip, device);
+        let clip_path = context.ctm() * &**context.path.path();
+        context.push_clip_path(clip_path.into(), clip, device);
     }
 
     context.path.clear();
@@ -165,7 +165,7 @@ pub(crate) fn draw_shading<'a>(
     }));
     paint.color_space = ColorSpace::pattern();
 
-    let inverted_bbox = context.ctm().inverse() * bbox.to_path(0.1);
+    let inverted_bbox = (context.ctm().inverse() * bbox.to_path(0.1)).into();
     fill_path_impl(context, device, FillRule::NonZero, Some(&inverted_bbox));
 
     context.pop_root_transform();
@@ -176,14 +176,14 @@ fn fill_path_impl<'a>(
     context: &mut Context<'a>,
     device: &mut impl Device<'a>,
     fill_rule: FillRule,
-    path: Option<&BezPath>,
+    path: Option<&Path>,
 ) {
     if !context.ocg_state.is_visible() {
         return;
     }
 
     let props = context.draw_props(PaintTarget::Fill);
-    let path = path.unwrap_or(context.path.bez_path());
+    let path = path.unwrap_or(context.path.path());
 
     // pdf.js issue 4260: Replace zero-sized paths with a small stroke instead.
     let bbox = path.fast_bounding_box();
@@ -204,14 +204,9 @@ fn fill_path_impl<'a>(
             ..Default::default()
         };
 
-        device.draw_path(&path, props, &DrawMode::Stroke(stroke_props));
+        device.draw_path(&path.into(), props, &DrawMode::Stroke(stroke_props));
     } else {
-        let draw_mode = DrawMode::Fill(fill_rule);
-        if let Some(rect) = path_as_rect(path) {
-            device.draw_rect(&rect, props, &draw_mode);
-        } else {
-            device.draw_path(path, props, &draw_mode);
-        }
+        device.draw_path(path, props, &DrawMode::Fill(fill_rule));
     }
 }
 
@@ -223,12 +218,5 @@ fn stroke_path_impl<'a>(context: &mut Context<'a>, device: &mut impl Device<'a>)
     let stroke_props = context.stroke_props().clone();
     let props = context.draw_props(PaintTarget::Stroke);
 
-    let path = context.path.bez_path();
-    let draw_mode = DrawMode::Stroke(stroke_props);
-
-    if let Some(rect) = path_as_rect(path) {
-        device.draw_rect(&rect, props, &draw_mode);
-    } else {
-        device.draw_path(path, props, &draw_mode);
-    }
+    device.draw_path(context.path.path(), props, &DrawMode::Stroke(stroke_props));
 }

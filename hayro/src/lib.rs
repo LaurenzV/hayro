@@ -42,8 +42,8 @@ use hayro_interpret::font::{GlyphRun, HintingCache};
 use hayro_interpret::hayro_syntax::page::Page;
 use hayro_interpret::util::{RectExt, TransformExt, x_y_advances};
 use hayro_interpret::{BlendMode, Context, DrawMode, DrawProps, ImageDrawProps, TransparencyGroup};
-use hayro_interpret::{ClipPath, interpret_page};
-use kurbo::{Affine, BezPath, Rect};
+use hayro_interpret::{ClipPath, Path, interpret_page};
+use kurbo::{Affine, Rect};
 use pic_scale::Scaler;
 use rustc_hash::FxHashMap;
 use std::cell::RefCell;
@@ -305,10 +305,6 @@ impl<'a, 'r> Device<'a> for Renderer<'r> {
         Self::push_clip_path(self, clip_path);
     }
 
-    fn push_clip_rect(&mut self, rect: &Rect) {
-        Self::push_clip_rect(self, rect);
-    }
-
     fn push_transparency_group(&mut self, group: TransparencyGroup<'a>) {
         Self::push_transparency_group(self, group.opacity, group.soft_mask, group.blend_mode);
     }
@@ -321,12 +317,8 @@ impl<'a, 'r> Device<'a> for Renderer<'r> {
         Self::pop_transparency_group(self);
     }
 
-    fn draw_path(&mut self, path: &BezPath, props: DrawProps<'a>, draw_mode: &DrawMode) {
+    fn draw_path(&mut self, path: &Path, props: DrawProps<'a>, draw_mode: &DrawMode) {
         Self::draw_path(self, path, props, draw_mode);
-    }
-
-    fn draw_rect(&mut self, rect: &Rect, props: DrawProps<'a>, draw_mode: &DrawMode) {
-        Self::draw_rect(self, rect, props, draw_mode);
     }
 
     fn draw_glyph_run(

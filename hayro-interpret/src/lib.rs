@@ -66,11 +66,11 @@ mod tests {
     use crate::font::{Glyph, GlyphRun};
     use crate::{
         ClipPath, Context, Device, DrawMode, DrawProps, Image, ImageDrawProps, InterpreterCache,
-        InterpreterSettings, TransparencyGroup, interpret_page,
+        InterpreterSettings, Path, TransparencyGroup, interpret_page,
     };
     use hayro_cmap::BfString;
     use hayro_syntax::Pdf;
-    use kurbo::{Affine, BezPath, Rect};
+    use kurbo::{Affine, Rect};
     use std::sync::Arc;
 
     #[derive(Default)]
@@ -80,7 +80,7 @@ mod tests {
     }
 
     impl<'a> Device<'a> for RecordingDevice {
-        fn draw_path(&mut self, _: &BezPath, _: DrawProps<'a>, _: &DrawMode) {}
+        fn draw_path(&mut self, _: &Path, _: DrawProps<'a>, _: &DrawMode) {}
         fn push_clip_path(&mut self, _: &ClipPath) {}
         fn push_transparency_group(&mut self, _: TransparencyGroup<'a>) {}
         fn draw_glyph_run(&mut self, run: &GlyphRun<'_, 'a>, _: DrawProps<'a>, _: &DrawMode) {
