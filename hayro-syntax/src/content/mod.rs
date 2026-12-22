@@ -14,7 +14,6 @@ use crate::util::find_needle;
 use alloc::vec::Vec;
 use core::fmt::{Debug, Display, Formatter};
 use core::ops::Deref;
-use smallvec::SmallVec;
 
 /// A typed iterator over the instructions of a content stream.
 #[derive(Clone)]
@@ -176,7 +175,6 @@ impl Deref for Operator<'_> {
 
 // `scn` with 32 DeviceN components and a pattern name.
 const OPERANDS_THRESHOLD: usize = 33;
-const INLINE_COLOR_COMPONENTS: usize = 4;
 
 /// A stack holding the arguments of an operator.
 #[derive(Clone, PartialEq)]
@@ -205,33 +203,8 @@ impl<'a> Stack<'a> {
         self.data.clear();
     }
 
-    fn len(&self) -> usize {
-        self.data.len()
-    }
-
     fn as_slice(&self) -> &[Object<'a>] {
         &self.data
-    }
-
-    fn get<'b, T>(&'b self, index: usize) -> Option<T>
-    where
-        T: Operand<'b, 'a>,
-    {
-        self.as_slice().get(index).and_then(T::from_object)
-    }
-
-    fn get_all<'b, T>(&'b self) -> Option<SmallVec<[T; INLINE_COLOR_COMPONENTS]>>
-    where
-        T: Operand<'b, 'a>,
-    {
-        let mut operands = SmallVec::new();
-
-        for op in self.as_slice() {
-            let converted = T::from_object(op)?;
-            operands.push(converted);
-        }
-
-        Some(operands)
     }
 }
 
@@ -274,10 +247,6 @@ impl<'b, 'a> Iterator for OperandIterator<'b, 'a> {
             None
         }
     }
-}
-
-trait OperatorTrait<'b, 'a>: Sized {
-    fn from_stack(stack: &'b Stack<'a>) -> Option<Self>;
 }
 
 fn read_instruction<'a>(
@@ -566,162 +535,4 @@ impl<'b, 'a> Operand<'b, 'a> for &'b Object<'a> {
     fn from_object(object: &'b Object<'a>) -> Option<Self> {
         Some(object)
     }
-}
-
-mod macros {
-    macro_rules! display_op {
-        ($t:ident $(<$($l:lifetime),+>)?;) => {
-            impl$(<$($l),+>)? core::fmt::Display for $t$(<$($l),+>)? {
-                fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-                    f.write_str(stringify!($t))
-                }
-            }
-        };
-        ($t:ident $(<$($l:lifetime),+>)?; $first:tt $(, $field:tt)*) => {
-            impl$(<$($l),+>)? core::fmt::Display for $t$(<$($l),+>)? {
-                fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-                    f.write_str(concat!(stringify!($t), "("))?;
-                    core::fmt::Display::fmt(&self.$first, f)?;
-                    $(
-                        f.write_str(" ")?;
-                        core::fmt::Display::fmt(&self.$field, f)?;
-                    )*
-                    f.write_str(")")
-                }
-            }
-        };
-    }
-
-    macro_rules! display_variadic_op {
-        ($t:ident $(<$($l:lifetime),+>)?) => {
-            impl$(<$($l),+>)? core::fmt::Display for $t$(<$($l),+>)? {
-                fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-                    f.write_str(stringify!($t))?;
-                    if let Some((first, rest)) = self.0.split_first() {
-                        f.write_str("(")?;
-                        core::fmt::Display::fmt(first, f)?;
-                        for value in rest {
-                            f.write_str(" ")?;
-                            core::fmt::Display::fmt(value, f)?;
-                        }
-                        f.write_str(")")?;
-                    }
-                    Ok(())
-                }
-            }
-        };
-    }
-
-    macro_rules! op_impl {
-        ($t:ident $(<$($l:lifetime),+>)?, $e:expr, $n:expr, |$stack:ident : $stack_ty:ty| $body:block) => {
-            impl<'b, 'a> OperatorTrait<'b, 'a> for $t$(<$($l),+>)? {
-                #[inline(always)]
-                fn from_stack($stack: $stack_ty) -> Option<Self> {
-                    $body
-                }
-            }
-
-            impl<'b, 'a> From<$t$(<$($l),+>)?> for TypedInstruction<'b, 'a> {
-                fn from(value: $t$(<$($l),+>)?) -> Self {
-                    TypedInstruction::$t(value)
-                }
-            }
-
-            impl<'b, 'a> TryFrom<TypedInstruction<'b, 'a>> for $t$(<$($l),+>)? {
-                type Error = ();
-
-                fn try_from(value: TypedInstruction<'b, 'a>) -> core::result::Result<Self, Self::Error> {
-                    match value {
-                        TypedInstruction::$t(e) => Ok(e),
-                        _ => Err(())
-                    }
-                }
-            }
-        };
-    }
-
-    // With garbage operands, prefer those closest to the operator.
-
-    macro_rules! op0 {
-        ($t:ident $(<$($l:lifetime),+>)?, $e:expr) => {
-            crate::content::macros::display_op!($t$(<$($l),+>)?;);
-            crate::content::macros::op_impl!($t$(<$($l),+>)?, $e, 0, |_stack: &'b Stack<'a>| {
-                Some(Self)
-            });
-        }
-    }
-
-    macro_rules! op1 {
-        ($t:ident $(<$($l:lifetime),+>)?, $e:expr) => {
-            crate::content::macros::display_op!($t$(<$($l),+>)?; 0);
-            crate::content::macros::op_impl!($t$(<$($l),+>)?, $e, 1, |stack: &'b Stack<'a>| {
-                let shift = stack.len().saturating_sub(1);
-                Some(Self(stack.get(0 + shift)?))
-            });
-        }
-    }
-
-    macro_rules! op_all {
-        ($t:ident $(<$($l:lifetime),+>)?, $e:expr) => {
-            crate::content::macros::display_variadic_op!($t$(<$($l),+>)?);
-            crate::content::macros::op_impl!($t$(<$($l),+>)?, $e, u8::MAX as usize, |stack: &'b Stack<'a>| {
-                Some(Self(stack.get_all()?))
-            });
-        }
-    }
-
-    macro_rules! op2 {
-        ($t:ident $(<$($l:lifetime),+>)?, $e:expr) => {
-            crate::content::macros::display_op!($t$(<$($l),+>)?; 0, 1);
-            crate::content::macros::op_impl!($t$(<$($l),+>)?, $e, 2, |stack: &'b Stack<'a>| {
-                let shift = stack.len().saturating_sub(2);
-                Some(Self(stack.get(0 + shift)?, stack.get(1 + shift)?))
-            });
-        }
-    }
-
-    macro_rules! op3 {
-        ($t:ident $(<$($l:lifetime),+>)?, $e:expr) => {
-            crate::content::macros::display_op!($t$(<$($l),+>)?; 0, 1, 2);
-            crate::content::macros::op_impl!($t$(<$($l),+>)?, $e, 3, |stack: &'b Stack<'a>| {
-                let shift = stack.len().saturating_sub(3);
-                Some(Self(stack.get(0 + shift)?, stack.get(1 + shift)?,
-                stack.get(2 + shift)?))
-            });
-        }
-    }
-
-    macro_rules! op4 {
-        ($t:ident $(<$($l:lifetime),+>)?, $e:expr) => {
-            crate::content::macros::display_op!($t$(<$($l),+>)?; 0, 1, 2, 3);
-            crate::content::macros::op_impl!($t$(<$($l),+>)?, $e, 4, |stack: &'b Stack<'a>| {
-               let shift = stack.len().saturating_sub(4);
-            Some(Self(stack.get(0 + shift)?, stack.get(1 + shift)?,
-            stack.get(2 + shift)?, stack.get(3 + shift)?))
-            });
-        }
-    }
-
-    macro_rules! op6 {
-        ($t:ident $(<$($l:lifetime),+>)?, $e:expr) => {
-            crate::content::macros::display_op!($t$(<$($l),+>)?; 0, 1, 2, 3, 4, 5);
-            crate::content::macros::op_impl!($t$(<$($l),+>)?, $e, 6, |stack: &'b Stack<'a>| {
-                let shift = stack.len().saturating_sub(6);
-            Some(Self(stack.get(0 + shift)?, stack.get(1 + shift)?,
-            stack.get(2 + shift)?, stack.get(3 + shift)?,
-            stack.get(4 + shift)?, stack.get(5 + shift)?))
-            });
-        }
-    }
-
-    pub(crate) use display_op;
-    pub(crate) use display_variadic_op;
-    pub(crate) use op_all;
-    pub(crate) use op_impl;
-    pub(crate) use op0;
-    pub(crate) use op1;
-    pub(crate) use op2;
-    pub(crate) use op3;
-    pub(crate) use op4;
-    pub(crate) use op6;
 }
