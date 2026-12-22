@@ -3,10 +3,10 @@ use crate::object::dict::keys::COLOR_TRANSFORM;
 use crate::object::stream::{FilterResult, ImageColorSpace, ImageData, ImageDecodeParams};
 use alloc::borrow::Cow;
 use core::num::NonZeroU32;
-use zune_jpeg::zune_core::bytestream::ZCursor;
+use zune_jpeg::zune_core::bytestream::{ZByteReaderTrait, ZCursor};
 use zune_jpeg::zune_core::colorspace::ColorSpace;
 use zune_jpeg::zune_core::colorspace::ColorSpace::CMYK;
-use zune_jpeg::zune_core::options::DecoderOptions;
+use zune_jpeg::zune_core::options::{DecoderOptions, JpegScale};
 
 pub(crate) fn decode(
     data: &[u8],
@@ -56,7 +56,17 @@ pub(crate) fn decode(
         out_colorspace = ColorSpace::RGB;
     }
 
-    decoder.set_options(DecoderOptions::default().jpeg_set_out_colorspace(out_colorspace));
+    // If the scale doesn't divide the size evenly, the last column and row of the reduced image
+    // include padding from outside the image, which can show up as a faint line.
+    let scale = image_params
+        .target_dimension
+        .and_then(|target| scale_for_target(&decoder, target));
+
+    decoder.set_options(
+        DecoderOptions::default()
+            .jpeg_set_out_colorspace(out_colorspace)
+            .jpeg_set_scale(scale),
+    );
     let mut decoded = decoder.decode().ok()?;
 
     if out_colorspace == ColorSpace::YCCK {
@@ -71,8 +81,8 @@ pub(crate) fn decode(
         }
     }
 
-    let width = decoder.dimensions().unwrap().0 as u32;
-    let height = decoder.dimensions().unwrap().1 as u32;
+    let (width, height) = decoder.output_dimensions()?;
+    let (width, height) = (width as u32, height as u32);
 
     let image_data = ImageData {
         alpha: None,
@@ -92,6 +102,25 @@ pub(crate) fn decode(
         data: Cow::Owned(decoded),
         image_data: Some(image_data),
     })
+}
+
+fn scale_for_target<T: ZByteReaderTrait>(
+    decoder: &zune_jpeg::JpegDecoder<T>,
+    (target_width, target_height): (u32, u32),
+) -> Option<JpegScale> {
+    let (width, height) = decoder.dimensions()?;
+    let factor = (width as u32)
+        .checked_div(target_width)?
+        .min((height as u32).checked_div(target_height)?);
+
+    let scale = match factor {
+        0 | 1 => return None,
+        2 | 3 => JpegScale::Half,
+        4..=7 => JpegScale::Quarter,
+        _ => JpegScale::Eighth,
+    };
+
+    decoder.scaled_dimensions(scale).map(|_| scale)
 }
 
 fn maybe_patch_jpeg_dimensions<'a>(

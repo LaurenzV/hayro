@@ -137,6 +137,7 @@
   "image_lab",
   "image_luma16",
   "image_jpx_downscale_raw_samples",
+  "image_jpg_downscale_raw_samples",
   "image_luma8",
   "image_luma8_icc",
   "image_luma8_jpg",
