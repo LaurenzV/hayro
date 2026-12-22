@@ -126,7 +126,7 @@ impl<'a> ArrayIter<'a> {
 }
 
 impl<'a> Iterator for ArrayIter<'a> {
-    type Item = MaybeRef<Object<'a>>;
+    type Item = MaybeRef<'a>;
 
     #[inline]
     fn next(&mut self) -> Option<Self::Item> {
@@ -147,7 +147,7 @@ mod tests {
         Array::from_bytes(data).map(|a| a.iter::<Object<'_>>().collect::<Vec<_>>())
     }
 
-    fn array_ref_impl(data: &[u8]) -> Option<Vec<MaybeRef<Object<'_>>>> {
+    fn array_ref_impl(data: &[u8]) -> Option<Vec<MaybeRef<'_>>> {
         Array::from_bytes(data).map(|a| a.raw_iter().collect::<Vec<_>>())
     }
 

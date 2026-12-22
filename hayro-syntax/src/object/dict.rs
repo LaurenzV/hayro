@@ -57,7 +57,7 @@ impl<'a> Dict<'a> {
     }
 
     /// Return the unresolved value of a key.
-    pub fn get_raw(&self, key: impl AsRef<[u8]>) -> Option<MaybeRef<Object<'a>>> {
+    pub fn get_raw(&self, key: impl AsRef<[u8]>) -> Option<MaybeRef<'a>> {
         let offset = self.offset(key.as_ref())?;
         self.read_at(offset)
     }
@@ -68,7 +68,7 @@ impl<'a> Dict<'a> {
     }
 
     /// An iterator over all entries in the dictionary, sorted by key.
-    pub fn entries(&self) -> impl Iterator<Item = (Name<'a>, MaybeRef<Object<'a>>)> + '_ {
+    pub fn entries(&self) -> impl Iterator<Item = (Name<'a>, MaybeRef<'a>)> + '_ {
         let mut entries = self.offsets().iter().collect::<Vec<_>>();
         entries.sort_by_key(|(name, _)| name.as_ref());
         entries.dedup_by_key(|(name, _)| name.as_ref());
@@ -165,7 +165,7 @@ impl<'a> Dict<'a> {
         self.origin().resolve(self.get_raw(key)?)
     }
 
-    fn read_at(&self, offset: usize) -> Option<MaybeRef<Object<'a>>> {
+    fn read_at(&self, offset: usize) -> Option<MaybeRef<'a>> {
         MaybeRef::read(&mut Reader::new(&self.data()[offset..]), self.origin())
     }
 
