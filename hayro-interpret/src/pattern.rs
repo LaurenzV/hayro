@@ -169,6 +169,7 @@ impl<'a> TilingPattern<'a> {
 
         if let Some(color) = &self.stencil_color {
             let paint = Paint::Color(color.clone());
+            context.is_uncolored = true;
             let mut device = StencilPatternDevice::new(device, paint);
             interpret(iter, &self.resources, &mut context, &mut device);
         } else {

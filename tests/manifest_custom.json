@@ -699,5 +699,6 @@
     "svg": true
   },
   "text_no_explicit_font_quote_operators",
-  "ocg_hidden_text_clip"
+  "ocg_hidden_text_clip",
+  "shading_operator_uncolored"
 ]

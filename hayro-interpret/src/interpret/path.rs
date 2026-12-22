@@ -138,7 +138,7 @@ pub(crate) fn draw_shading<'a>(
     resources: &Resources<'a>,
     name: &Name<'_>,
 ) {
-    if !context.ocg_state.is_visible() {
+    if !context.ocg_state.is_visible() || context.is_uncolored {
         return;
     }
 

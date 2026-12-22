@@ -61,6 +61,7 @@ pub(crate) fn render_glyph<'a>(
     let resources = resources.as_ref().unwrap_or(&glyph.parent_resources);
 
     if is_shape_glyph {
+        context.is_uncolored = true;
         context.shape_paints = Some((paint.clone(), glyph.stroke_paint.clone()));
         let mut device = Type3ShapeGlyphDevice(device);
         interpret(iter, resources, &mut context, &mut device);

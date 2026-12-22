@@ -33,6 +33,7 @@ pub struct Context<'a> {
     pub(crate) xref: &'a XRef,
     pub(crate) ocg_state: OcgState,
     nesting_depth: u32,
+    pub(crate) is_uncolored: bool,
     pub(crate) shape_paints: Option<(Paint<'a>, Paint<'a>)>,
     pub(crate) glyph_scratch: Vec<PositionedGlyph<'a>>,
 }
@@ -317,6 +318,7 @@ impl<'a> Context<'a> {
             interpreter_cache: cache,
             ocg_state: OcgState::new(ocg_config),
             nesting_depth: depth,
+            is_uncolored: false,
             shape_paints: None,
             glyph_scratch: Vec::new(),
         }
