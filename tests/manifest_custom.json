@@ -723,5 +723,7 @@
   },
   "text_no_explicit_font_quote_operators",
   "ocg_hidden_text_clip",
-  "shading_operator_uncolored"
+  "shading_operator_uncolored",
+  "resources_shared_with_nested_form",
+  "font_type3_resources_shared_with_page"
 ]

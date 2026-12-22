@@ -4,7 +4,7 @@ use crate::object::macros::object;
 use crate::object::r#ref::MaybeRef;
 use crate::object::{FromBytes, Object, ObjectLike};
 use crate::reader::Reader;
-use crate::reader::{Readable, ReaderContext, ReaderExt, Skippable};
+use crate::reader::{Origin, Readable, ReaderExt, Skippable};
 use alloc::vec::Vec;
 use core::fmt::{Debug, Display, Formatter};
 use core::marker::PhantomData;
@@ -14,13 +14,13 @@ use smallvec::SmallVec;
 #[derive(Clone)]
 pub struct Array<'a> {
     data: &'a [u8],
-    ctx: ReaderContext<'a>,
+    origin: Origin<'a>,
 }
 
 impl<'a> Array<'a> {
     /// Returns an iterator over the objects of the array.
     pub fn raw_iter(&self) -> ArrayIter<'a> {
-        ArrayIter::new(self.data, &self.ctx)
+        ArrayIter::new(self.data, self.origin)
     }
 
     /// Returns an iterator over the resolved objects of the array.
@@ -32,7 +32,7 @@ impl<'a> Array<'a> {
     where
         T: ObjectLike<'a>,
     {
-        ResolvedArrayIter::new(self.data, &self.ctx)
+        ResolvedArrayIter::new(self.data, self.origin)
     }
 
     /// Returns an iterator over the entries that resolve to `T`, skipping all others.
@@ -44,14 +44,14 @@ impl<'a> Array<'a> {
     where
         T: ObjectLike<'a>,
     {
-        let ctx = self.ctx.clone();
+        let origin = self.origin;
         self.raw_iter()
-            .filter_map(move |item| item.resolve(&ctx)?.try_into().ok())
+            .filter_map(move |item| item.resolve(origin)?.try_into().ok())
     }
 
     /// Return a flex iterator over the items in the array.
     pub fn flex_iter(&self) -> FlexArrayIter<'a> {
-        FlexArrayIter::new(self.data, &self.ctx)
+        FlexArrayIter::new(self.data, self.origin)
     }
 
     /// Return the raw data of the array.
@@ -127,12 +127,12 @@ impl Default for Array<'_> {
 }
 
 impl<'a> Readable<'a> for Array<'a> {
-    fn read(r: &mut Reader<'a>, ctx: &ReaderContext<'a>) -> Option<Self> {
-        let bytes = r.skip::<Array<'_>>(ctx.in_content_stream())?;
+    fn read(r: &mut Reader<'a>, origin: Origin<'a>) -> Option<Self> {
+        let bytes = r.skip::<Array<'_>>(origin.in_content_stream())?;
 
         Some(Self {
             data: &bytes[1..bytes.len() - 1],
-            ctx: ctx.clone(),
+            origin,
         })
     }
 }
@@ -140,14 +140,14 @@ impl<'a> Readable<'a> for Array<'a> {
 /// An iterator over the items of an array.
 pub struct ArrayIter<'a> {
     reader: Reader<'a>,
-    ctx: ReaderContext<'a>,
+    origin: Origin<'a>,
 }
 
 impl<'a> ArrayIter<'a> {
-    fn new(data: &'a [u8], ctx: &ReaderContext<'a>) -> Self {
+    fn new(data: &'a [u8], origin: Origin<'a>) -> Self {
         Self {
             reader: Reader::new(data),
-            ctx: ctx.clone(),
+            origin,
         }
     }
 }
@@ -164,7 +164,7 @@ impl<'a> Iterator for ArrayIter<'a> {
 
         // Skipping accepts some items that can't be read.
         self.reader
-            .read_with_context::<MaybeRef<Object<'_>>>(&self.ctx)
+            .read_with_context::<MaybeRef<Object<'_>>>(self.origin)
     }
 }
 
@@ -175,9 +175,9 @@ pub struct ResolvedArrayIter<'a, T> {
 }
 
 impl<'a, T> ResolvedArrayIter<'a, T> {
-    fn new(data: &'a [u8], ctx: &ReaderContext<'a>) -> Self {
+    fn new(data: &'a [u8], origin: Origin<'a>) -> Self {
         Self {
-            flex_iter: FlexArrayIter::new(data, ctx),
+            flex_iter: FlexArrayIter::new(data, origin),
             phantom_data: PhantomData,
         }
     }
@@ -197,7 +197,7 @@ where
 /// An iterator over the array that allows reading a different object each time.
 pub struct FlexArrayIter<'a> {
     reader: Reader<'a>,
-    ctx: ReaderContext<'a>,
+    origin: Origin<'a>,
 }
 
 impl<'a> FlexArrayIter<'a> {
@@ -211,8 +211,8 @@ impl<'a> FlexArrayIter<'a> {
         self.reader.skip_white_spaces_and_comments();
 
         if !self.reader.at_end() {
-            return match self.reader.read_with_context::<MaybeRef<T>>(&self.ctx)? {
-                MaybeRef::Ref(r) => self.ctx.xref().get_with::<T>(r.into(), &self.ctx),
+            return match self.reader.read_with_context::<MaybeRef<T>>(self.origin)? {
+                MaybeRef::Ref(r) => self.origin.resolve(r),
                 MaybeRef::NotRef(i) => Some(i),
             };
         }
@@ -220,10 +220,10 @@ impl<'a> FlexArrayIter<'a> {
         None
     }
 
-    fn new(data: &'a [u8], ctx: &ReaderContext<'a>) -> Self {
+    fn new(data: &'a [u8], origin: Origin<'a>) -> Self {
         Self {
             reader: Reader::new(data),
-            ctx: ctx.clone(),
+            origin,
         }
     }
 }
@@ -263,8 +263,8 @@ where
 }
 
 impl<'a, T: ObjectLike<'a> + Copy + Default, const C: usize> Readable<'a> for [T; C] {
-    fn read(r: &mut Reader<'a>, ctx: &ReaderContext<'a>) -> Option<Self> {
-        let array = Array::read(r, ctx)?;
+    fn read(r: &mut Reader<'a>, origin: Origin<'a>) -> Option<Self> {
+        let array = Array::read(r, origin)?;
         array.try_into().ok()
     }
 }
@@ -291,8 +291,8 @@ impl<'a, T: ObjectLike<'a>> TryFrom<Object<'a>> for Vec<T> {
 }
 
 impl<'a, T: ObjectLike<'a>> Readable<'a> for Vec<T> {
-    fn read(r: &mut Reader<'a>, ctx: &ReaderContext<'a>) -> Option<Self> {
-        let array = Array::read(r, ctx)?;
+    fn read(r: &mut Reader<'a>, origin: Origin<'a>) -> Option<Self> {
+        let array = Array::read(r, origin)?;
         array.try_into().ok()
     }
 }
@@ -325,8 +325,8 @@ impl<'a, U: ObjectLike<'a>, T: ObjectLike<'a> + smallvec::Array<Item = U>> TryFr
 impl<'a, U: ObjectLike<'a>, T: ObjectLike<'a> + smallvec::Array<Item = U>> Readable<'a>
     for SmallVec<T>
 {
-    fn read(r: &mut Reader<'a>, ctx: &ReaderContext<'a>) -> Option<Self> {
-        let array = Array::read(r, ctx)?;
+    fn read(r: &mut Reader<'a>, origin: Origin<'a>) -> Option<Self> {
+        let array = Array::read(r, origin)?;
         array.try_into().ok()
     }
 }
@@ -345,18 +345,17 @@ mod tests {
     use crate::object::r#ref::{MaybeRef, ObjRef};
     use crate::object::{Array, FromBytes};
     use crate::reader::Reader;
-    use crate::reader::{ReaderContext, ReaderExt};
-    use crate::xref::XRef;
+    use crate::reader::{Origin, ReaderExt};
 
     fn array_impl(data: &[u8]) -> Option<Vec<Object<'_>>> {
         Reader::new(data)
-            .read_with_context::<Array<'_>>(&ReaderContext::new(XRef::dummy(), false))
+            .read_with_context::<Array<'_>>(Origin::Detached)
             .map(|a| a.iter::<Object<'_>>().collect::<Vec<_>>())
     }
 
     fn array_ref_impl(data: &[u8]) -> Option<Vec<MaybeRef<Object<'_>>>> {
         Reader::new(data)
-            .read_with_context::<Array<'_>>(&ReaderContext::new(XRef::dummy(), false))
+            .read_with_context::<Array<'_>>(Origin::Detached)
             .map(|a| a.raw_iter().collect::<Vec<_>>())
     }
 

@@ -1,6 +1,6 @@
 use crate::object::{ObjectIdentifier, ObjectLike};
 use crate::reader::Reader;
-use crate::reader::{Readable, ReaderContext, ReaderExt, Skippable};
+use crate::reader::{Origin, Readable, ReaderExt, Skippable};
 
 #[derive(Debug, Clone)]
 pub(crate) struct IndirectObject<T> {
@@ -22,18 +22,10 @@ impl<'a, T> Readable<'a> for IndirectObject<T>
 where
     T: ObjectLike<'a>,
 {
-    fn read(r: &mut Reader<'a>, ctx: &ReaderContext<'a>) -> Option<Self> {
-        let mut ctx = ctx.clone();
+    fn read(r: &mut Reader<'a>, origin: Origin<'a>) -> Option<Self> {
         let id = r.read_without_context::<ObjectIdentifier>()?;
-
-        if ctx.parent_chain_contains(&id) {
-            return None;
-        }
-
-        ctx.set_obj_number(id);
-        ctx.parent_chain_push(id);
         r.skip_white_spaces_and_comments();
-        let inner = r.read_indirect::<T>(&ctx)?;
+        let inner = r.read_indirect::<T>(origin.with_id(id))?;
         r.skip_white_spaces_and_comments();
         // We are lenient and don't require it.
         r.forward_tag(b"endobj");

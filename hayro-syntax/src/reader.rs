@@ -1,17 +1,17 @@
-use crate::object::ObjectIdentifier;
-use crate::sync::Arc;
+use crate::crypto::DecryptionTarget;
+use crate::object::{ObjRef, ObjectIdentifier, ObjectLike};
 use crate::trivia::{is_white_space_character, skip_comment};
 use crate::xref::XRef;
-use smallvec::{SmallVec, smallvec};
+use alloc::vec::Vec;
 
 pub use crate::byte_reader::Reader;
 
 /// Extension trait for the `Reader` struct.
 pub trait ReaderExt<'a> {
-    fn read<T: Readable<'a>>(&mut self, ctx: &ReaderContext<'a>) -> Option<T>;
-    fn read_with_context<T: Readable<'a>>(&mut self, ctx: &ReaderContext<'a>) -> Option<T>;
+    fn read<T: Readable<'a>>(&mut self, origin: Origin<'a>) -> Option<T>;
+    fn read_with_context<T: Readable<'a>>(&mut self, origin: Origin<'a>) -> Option<T>;
     fn read_without_context<T: Readable<'a>>(&mut self) -> Option<T>;
-    fn read_indirect<T: Readable<'a>>(&mut self, ctx: &ReaderContext<'a>) -> Option<T>;
+    fn read_indirect<T: Readable<'a>>(&mut self, origin: Origin<'a>) -> Option<T>;
     fn skip<T: Skippable>(&mut self, is_content_stream: bool) -> Option<&'a [u8]>;
     fn skip_with_depth<T: Skippable>(
         &mut self,
@@ -26,10 +26,10 @@ pub trait ReaderExt<'a> {
 
 impl<'a> ReaderExt<'a> for Reader<'a> {
     #[inline]
-    fn read<T: Readable<'a>>(&mut self, ctx: &ReaderContext<'a>) -> Option<T> {
+    fn read<T: Readable<'a>>(&mut self, origin: Origin<'a>) -> Option<T> {
         let old_offset = self.offset;
 
-        T::read(self, ctx).or_else(|| {
+        T::read(self, origin).or_else(|| {
             self.offset = old_offset;
 
             None
@@ -37,20 +37,20 @@ impl<'a> ReaderExt<'a> for Reader<'a> {
     }
 
     #[inline]
-    fn read_with_context<T: Readable<'a>>(&mut self, ctx: &ReaderContext<'a>) -> Option<T> {
-        self.read::<T>(ctx)
+    fn read_with_context<T: Readable<'a>>(&mut self, origin: Origin<'a>) -> Option<T> {
+        self.read::<T>(origin)
     }
 
     #[inline]
     fn read_without_context<T: Readable<'a>>(&mut self) -> Option<T> {
-        self.read::<T>(ReaderContext::dummy_ref())
+        self.read::<T>(Origin::Content)
     }
 
     #[inline]
-    fn read_indirect<T: Readable<'a>>(&mut self, ctx: &ReaderContext<'a>) -> Option<T> {
+    fn read_indirect<T: Readable<'a>>(&mut self, origin: Origin<'a>) -> Option<T> {
         let old_offset = self.offset;
 
-        T::read_indirect(self, ctx).or_else(|| {
+        T::read_indirect(self, origin).or_else(|| {
             self.offset = old_offset;
 
             None
@@ -132,114 +132,99 @@ impl<'a> ReaderExt<'a> for Reader<'a> {
     }
 }
 
-/// Context for reading PDF objects.
-#[derive(Clone, Debug)]
-pub struct ReaderContext<'a>(ReaderContextInner<'a>);
+/// Where an object is read from.
+#[derive(Clone, Copy, Debug)]
+pub enum Origin<'a> {
+    /// A content stream, which can't contain references.
+    Content,
+    /// Data without an xref table to resolve references with.
+    Detached,
+    /// A PDF file.
+    File {
+        xref: &'a XRef,
+        /// The indirect object that is being read, if any.
+        id: Option<ObjectIdentifier>,
+        in_object_stream: bool,
+        /// How many object streams are currently being loaded.
+        object_stream_depth: u8,
+    },
+}
 
-impl<'a> ReaderContext<'a> {
-    pub fn dummy() -> Self {
-        Self(ReaderContextInner::Dummy {
-            in_content_stream: false,
-        })
-    }
-
-    pub(crate) fn new(xref: &'a XRef, in_content_stream: bool) -> Self {
-        Self(ReaderContextInner::Shared(Arc::new(ReaderContextData {
+impl<'a> Origin<'a> {
+    pub(crate) fn file(xref: &'a XRef) -> Self {
+        Self::File {
             xref,
-            in_content_stream,
-            obj_number: None,
+            id: None,
             in_object_stream: false,
-            parent_chain: smallvec![],
-        })))
-    }
-
-    pub(crate) fn dummy_ref() -> &'static Self {
-        &Self(ReaderContextInner::Dummy {
-            in_content_stream: true,
-        })
-    }
-
-    #[inline]
-    pub(crate) fn xref(&self) -> &'a XRef {
-        match &self.0 {
-            ReaderContextInner::Shared(inner) => inner.xref,
-            ReaderContextInner::Dummy { .. } => XRef::dummy(),
+            object_stream_depth: 0,
         }
     }
 
     #[inline]
-    pub(crate) fn in_content_stream(&self) -> bool {
-        match &self.0 {
-            ReaderContextInner::Shared(inner) => inner.in_content_stream,
-            ReaderContextInner::Dummy { in_content_stream } => *in_content_stream,
+    pub(crate) fn with_id(mut self, new_id: ObjectIdentifier) -> Self {
+        if let Self::File { id, .. } = &mut self {
+            *id = Some(new_id);
+        }
+
+        self
+    }
+
+    #[inline]
+    pub(crate) fn id(self) -> Option<ObjectIdentifier> {
+        match self {
+            Self::File { id, .. } => id,
+            _ => None,
         }
     }
 
     #[inline]
-    pub(crate) fn in_object_stream(&self) -> bool {
-        match &self.0 {
-            ReaderContextInner::Shared(inner) => inner.in_object_stream,
-            ReaderContextInner::Dummy { .. } => false,
+    pub(crate) fn in_content_stream(self) -> bool {
+        matches!(self, Self::Content)
+    }
+
+    pub(crate) fn resolve<T: ObjectLike<'a>>(self, obj_ref: ObjRef) -> Option<T> {
+        match self {
+            Self::File {
+                xref,
+                object_stream_depth,
+                ..
+            } => xref.load(obj_ref.into(), object_stream_depth),
+            _ => None,
         }
     }
 
     #[inline]
-    pub(crate) fn obj_number(&self) -> Option<ObjectIdentifier> {
-        match &self.0 {
-            ReaderContextInner::Shared(inner) => inner.obj_number,
-            ReaderContextInner::Dummy { .. } => None,
+    pub(crate) fn is_encrypted(self) -> bool {
+        match self {
+            // Strings in object streams aren't encrypted individually.
+            Self::File {
+                xref,
+                id: Some(_),
+                in_object_stream: false,
+                ..
+            } => xref.is_encrypted(),
+            _ => false,
         }
     }
 
-    #[inline]
-    pub(crate) fn set_obj_number(&mut self, id: ObjectIdentifier) {
-        match &mut self.0 {
-            ReaderContextInner::Shared(inner) => Arc::make_mut(inner).obj_number = Some(id),
-            ReaderContextInner::Dummy { .. } => {}
-        }
-    }
-
-    #[inline]
-    pub(crate) fn set_in_content_stream(&mut self, val: bool) {
-        match &mut self.0 {
-            ReaderContextInner::Shared(inner) => Arc::make_mut(inner).in_content_stream = val,
-            ReaderContextInner::Dummy { in_content_stream } => *in_content_stream = val,
-        }
-    }
-
-    #[inline]
-    pub(crate) fn set_in_object_stream(&mut self, val: bool) {
-        match &mut self.0 {
-            ReaderContextInner::Shared(inner) => Arc::make_mut(inner).in_object_stream = val,
-            ReaderContextInner::Dummy { .. } => {}
-        }
-    }
-
-    #[inline]
-    pub(crate) fn parent_chain_contains(&self, id: &ObjectIdentifier) -> bool {
-        match &self.0 {
-            ReaderContextInner::Shared(inner) => inner.parent_chain.contains(id),
-            ReaderContextInner::Dummy { .. } => false,
-        }
-    }
-
-    #[inline]
-    pub(crate) fn parent_chain_push(&mut self, id: ObjectIdentifier) {
-        match &mut self.0 {
-            ReaderContextInner::Shared(inner) => Arc::make_mut(inner).parent_chain.push(id),
-            ReaderContextInner::Dummy { .. } => {}
+    pub(crate) fn decrypt(self, data: &[u8], target: DecryptionTarget<'_>) -> Option<Vec<u8>> {
+        match self {
+            Self::File {
+                xref, id: Some(id), ..
+            } => xref.decrypt(id, data, target),
+            _ => None,
         }
     }
 }
 
 pub trait Readable<'a>: Sized {
-    fn read(r: &mut Reader<'a>, ctx: &ReaderContext<'a>) -> Option<Self>;
-    fn read_indirect(r: &mut Reader<'a>, ctx: &ReaderContext<'a>) -> Option<Self> {
-        Self::read(r, ctx)
+    fn read(r: &mut Reader<'a>, origin: Origin<'a>) -> Option<Self>;
+    fn read_indirect(r: &mut Reader<'a>, origin: Origin<'a>) -> Option<Self> {
+        Self::read(r, origin)
     }
     fn from_bytes_impl(b: &'a [u8]) -> Option<Self> {
         let mut r = Reader::new(b);
-        Self::read_indirect(&mut r, &ReaderContext::dummy())
+        Self::read_indirect(&mut r, Origin::Detached)
     }
 }
 
@@ -249,19 +234,4 @@ pub trait Skippable {
     fn skip_with_depth(r: &mut Reader<'_>, is_content_stream: bool, _: usize) -> Option<()> {
         Self::skip(r, is_content_stream)
     }
-}
-
-#[derive(Clone, Debug)]
-enum ReaderContextInner<'a> {
-    Shared(Arc<ReaderContextData<'a>>),
-    Dummy { in_content_stream: bool },
-}
-
-#[derive(Clone, Debug)]
-struct ReaderContextData<'a> {
-    xref: &'a XRef,
-    in_content_stream: bool,
-    in_object_stream: bool,
-    obj_number: Option<ObjectIdentifier>,
-    parent_chain: SmallVec<[ObjectIdentifier; 8]>,
 }

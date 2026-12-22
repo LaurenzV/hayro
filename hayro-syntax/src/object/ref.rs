@@ -1,7 +1,7 @@
 use crate::object::ObjectIdentifier;
 use crate::object::ObjectLike;
 use crate::reader::Reader;
-use crate::reader::{Readable, ReaderContext, ReaderExt, Skippable};
+use crate::reader::{Origin, Readable, ReaderExt, Skippable};
 use core::fmt::{Debug, Display, Formatter};
 
 /// A reference to an object.
@@ -54,7 +54,7 @@ impl Skippable for ObjRef {
 }
 
 impl Readable<'_> for ObjRef {
-    fn read(r: &mut Reader<'_>, _: &ReaderContext<'_>) -> Option<Self> {
+    fn read(r: &mut Reader<'_>, _: Origin<'_>) -> Option<Self> {
         let obj_ref = r.read_without_context::<u32>()?;
         r.skip_white_spaces();
         let gen_num = r.read_without_context::<i32>()?;
@@ -89,9 +89,9 @@ impl<'a, T> MaybeRef<T>
 where
     T: ObjectLike<'a>,
 {
-    pub(crate) fn resolve(self, ctx: &ReaderContext<'a>) -> Option<T> {
+    pub(crate) fn resolve(self, origin: Origin<'a>) -> Option<T> {
         match self {
-            Self::Ref(r) => ctx.xref().get_with::<T>(r.into(), ctx),
+            Self::Ref(r) => origin.resolve(r),
             Self::NotRef(t) => Some(t),
         }
     }
@@ -148,11 +148,11 @@ impl<'a, T> Readable<'a> for MaybeRef<T>
 where
     T: Readable<'a>,
 {
-    fn read(r: &mut Reader<'a>, ctx: &ReaderContext<'a>) -> Option<Self> {
-        if let Some(obj) = r.read::<ObjRef>(ctx) {
+    fn read(r: &mut Reader<'a>, origin: Origin<'a>) -> Option<Self> {
+        if let Some(obj) = r.read::<ObjRef>(origin) {
             Some(Self::Ref(obj))
         } else {
-            Some(Self::NotRef(r.read::<T>(ctx)?))
+            Some(Self::NotRef(r.read::<T>(origin)?))
         }
     }
 }

@@ -8,7 +8,7 @@ use crate::object::dict::keys::{DECODE_PARMS, DP, F, FILTER, IDENTITY, LENGTH, N
 use crate::object::{Array, ObjectIdentifier};
 use crate::object::{Object, ObjectLike, ObjectRefLike};
 use crate::reader::Reader;
-use crate::reader::{Readable, ReaderContext, ReaderExt};
+use crate::reader::{Origin, Readable, ReaderExt};
 use crate::trivia::is_white_space_character;
 use crate::util::find_needle;
 use alloc::borrow::Cow;
@@ -26,29 +26,20 @@ pub struct Stream<'a> {
 impl<'a> Stream<'a> {
     /// Return the decrypted but undecoded data of the stream.
     pub fn raw_data(&self) -> Cow<'a, [u8]> {
-        let ctx = self.dict.ctx();
+        let origin = self.dict.origin();
 
-        if ctx.xref().needs_decryption(ctx)
-            && self.dict.get::<Name<'_>>(TYPE).as_deref() != Some(XREF)
-        {
-            let crypt_filter = self.crypt_filter();
-            let target = match &crypt_filter {
-                Some(name) => DecryptionTarget::Named(name),
-                None => DecryptionTarget::Stream,
-            };
-
-            match self.dict.obj_id() {
-                Some(obj_id) => Cow::Owned(
-                    ctx.xref()
-                        .decrypt(obj_id, self.data, target)
-                        // TODO: MAybe an error would be better?
-                        .unwrap_or_default(),
-                ),
-                None => Cow::Borrowed(self.data),
-            }
-        } else {
-            Cow::Borrowed(self.data)
+        if !origin.is_encrypted() || self.dict.get::<Name<'_>>(TYPE).as_deref() == Some(XREF) {
+            return Cow::Borrowed(self.data);
         }
+
+        let crypt_filter = self.crypt_filter();
+        let target = match &crypt_filter {
+            Some(name) => DecryptionTarget::Named(name),
+            None => DecryptionTarget::Stream,
+        };
+
+        // TODO: MAybe an error would be better?
+        Cow::Owned(origin.decrypt(self.data, target).unwrap_or_default())
     }
 
     /// Return the raw, underlying dictionary of the stream.
@@ -217,12 +208,12 @@ impl Display for Stream<'_> {
 }
 
 impl<'a> Readable<'a> for Stream<'a> {
-    fn read(_: &mut Reader<'a>, _: &ReaderContext<'a>) -> Option<Self> {
+    fn read(_: &mut Reader<'a>, _: Origin<'a>) -> Option<Self> {
         None
     }
 
-    fn read_indirect(r: &mut Reader<'a>, ctx: &ReaderContext<'a>) -> Option<Self> {
-        let dict = r.read_with_context::<Dict<'_>>(ctx)?;
+    fn read_indirect(r: &mut Reader<'a>, origin: Origin<'a>) -> Option<Self> {
+        let dict = r.read_with_context::<Dict<'_>>(origin)?;
         let offset = r.offset();
         parse_proper(r, &dict).or_else(|| {
             r.jump(offset);
@@ -380,13 +371,13 @@ fn trim_trailing_ascii_whitespace(data: &[u8]) -> usize {
 mod tests {
     use crate::object::Stream;
     use crate::reader::Reader;
-    use crate::reader::{ReaderContext, ReaderExt};
+    use crate::reader::{Origin, ReaderExt};
 
     #[test]
     fn display() {
         let mut reader = Reader::new(b"<< /Length 3 >> stream\nabc\nendstream");
         let stream = reader
-            .read_indirect::<Stream<'_>>(&ReaderContext::dummy())
+            .read_indirect::<Stream<'_>>(Origin::Detached)
             .unwrap();
 
         assert_eq!(format!("{stream}"), "Stream (len: 3)");
@@ -396,9 +387,7 @@ mod tests {
     fn stream() {
         let data = b"<< /Length 10 >> stream\nabcdefghij\nendstream";
         let mut r = Reader::new(data);
-        let stream = r
-            .read_indirect::<Stream<'_>>(&ReaderContext::dummy())
-            .unwrap();
+        let stream = r.read_indirect::<Stream<'_>>(Origin::Detached).unwrap();
 
         assert_eq!(stream.data, b"abcdefghij");
     }
@@ -407,9 +396,7 @@ mod tests {
     fn stream_fallback() {
         let data = b"<< /Length 999 >> stream\nabcdefghij\nendstream";
         let mut r = Reader::new(data);
-        let stream = r
-            .read_indirect::<Stream<'_>>(&ReaderContext::dummy())
-            .unwrap();
+        let stream = r.read_indirect::<Stream<'_>>(Origin::Detached).unwrap();
 
         assert_eq!(stream.data, b"abcdefghij");
     }
@@ -418,9 +405,7 @@ mod tests {
     fn stream_with_external_file() {
         let data = b"<< /Length 3 /F (data.bin) >> stream\nabc\nendstream";
         let mut r = Reader::new(data);
-        let stream = r
-            .read_indirect::<Stream<'_>>(&ReaderContext::dummy())
-            .unwrap();
+        let stream = r.read_indirect::<Stream<'_>>(Origin::Detached).unwrap();
 
         assert_eq!(stream.data, b"abc");
         assert!(stream.dict().contains_key(crate::object::dict::keys::F));
@@ -431,7 +416,7 @@ mod tests {
     fn inline_filter_abbreviation_still_decodes() {
         let mut r = Reader::new(b"<< /F /AHx >>");
         let dict = r
-            .read_with_context::<crate::object::Dict<'_>>(&ReaderContext::dummy())
+            .read_with_context::<crate::object::Dict<'_>>(Origin::Detached)
             .unwrap();
         let stream = Stream::new(b"41>", dict);
 

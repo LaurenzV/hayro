@@ -1,7 +1,7 @@
 use crate::object::Object;
 use crate::object::macros::object;
 use crate::reader::Reader;
-use crate::reader::{Readable, ReaderContext, ReaderExt, Skippable};
+use crate::reader::{Origin, Readable, ReaderExt, Skippable};
 use crate::trivia::is_regular_character;
 
 impl Skippable for bool {
@@ -17,7 +17,7 @@ impl Skippable for bool {
 }
 
 impl Readable<'_> for bool {
-    fn read(r: &mut Reader<'_>, _: &ReaderContext<'_>) -> Option<Self> {
+    fn read(r: &mut Reader<'_>, _: Origin<'_>) -> Option<Self> {
         match r.skip::<Self>(true)? {
             b"true" => Some(true),
             b"false" => Some(false),

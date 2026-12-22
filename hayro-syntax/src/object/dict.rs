@@ -5,7 +5,7 @@ use crate::object::r#ref::{MaybeRef, ObjRef};
 use crate::object::{Name, ObjectIdentifier};
 use crate::object::{Object, ObjectLike};
 use crate::reader::Reader;
-use crate::reader::{Readable, ReaderContext, ReaderExt, Skippable};
+use crate::reader::{Origin, Readable, ReaderExt, Skippable};
 use crate::sync::Arc;
 use alloc::format;
 use alloc::vec::Vec;
@@ -55,14 +55,14 @@ impl<'a> Dict<'a> {
     where
         T: ObjectLike<'a>,
     {
-        self.get_raw::<T>(key.as_ref())?.resolve(self.ctx())
+        self.get_raw::<T>(key.as_ref())?.resolve(self.origin())
     }
 
     /// Get the object reference linked to a key.
     pub fn get_ref(&self, key: impl AsRef<[u8]>) -> Option<ObjRef> {
         let offset = self.offset(key.as_ref())?;
 
-        Reader::new(&self.data()[offset..]).read_with_context::<ObjRef>(self.ctx())
+        Reader::new(&self.data()[offset..]).read_with_context::<ObjRef>(self.origin())
     }
 
     /// Returns an iterator over all keys in the dictionary, in no particular order.
@@ -82,7 +82,7 @@ impl<'a> Dict<'a> {
 
     /// Return the object identifier of the dict, if it's an indirect object.
     pub fn obj_id(&self) -> Option<ObjectIdentifier> {
-        self.ctx().obj_number()
+        self.origin().id()
     }
 
     /// Return the raw entry for a specific key.
@@ -93,13 +93,13 @@ impl<'a> Dict<'a> {
     {
         let offset = self.offset(key.as_ref())?;
 
-        Reader::new(&self.data()[offset..]).read_with_context::<MaybeRef<T>>(self.ctx())
+        Reader::new(&self.data()[offset..]).read_with_context::<MaybeRef<T>>(self.origin())
     }
 
-    pub(crate) fn ctx(&self) -> &ReaderContext<'a> {
+    pub(crate) fn origin(&self) -> Origin<'a> {
         match &self.0 {
-            Inner::Empty => ReaderContext::dummy_ref(),
-            Inner::Some(repr) => &repr.ctx,
+            Inner::Empty => Origin::Content,
+            Inner::Some(repr) => repr.origin,
         }
     }
 
@@ -206,8 +206,8 @@ impl Skippable for Dict<'_> {
 }
 
 impl<'a> Readable<'a> for Dict<'a> {
-    fn read(r: &mut Reader<'a>, ctx: &ReaderContext<'a>) -> Option<Self> {
-        read_inner(r, ctx, Some(b"<<"), b">>")
+    fn read(r: &mut Reader<'a>, origin: Origin<'a>) -> Option<Self> {
+        read_inner(r, origin, Some(b"<<"), b">>")
     }
 }
 
@@ -850,14 +850,14 @@ impl<'a> InlineImageDict<'a> {
 }
 
 impl<'a> Readable<'a> for InlineImageDict<'a> {
-    fn read(r: &mut Reader<'a>, ctx: &ReaderContext<'a>) -> Option<Self> {
-        Some(Self(read_inner(r, ctx, None, b"ID")?))
+    fn read(r: &mut Reader<'a>, origin: Origin<'a>) -> Option<Self> {
+        Some(Self(read_inner(r, origin, None, b"ID")?))
     }
 }
 
 pub(crate) fn probe_dict<'a>(
     r: &mut Reader<'a>,
-    ctx: &ReaderContext<'a>,
+    origin: Origin<'a>,
     start_tag: Option<&[u8]>,
     end_tag: &[u8],
 ) -> Option<DictProbe<'a>> {
@@ -866,7 +866,7 @@ pub(crate) fn probe_dict<'a>(
 
     let data = parse_dict_with(
         r,
-        ctx,
+        origin,
         start_tag,
         end_tag,
         #[inline]
@@ -903,12 +903,12 @@ enum Inner<'a> {
 struct Repr<'a> {
     data: &'a [u8],
     offsets: Vec<(Name<'a>, usize)>,
-    ctx: ReaderContext<'a>,
+    origin: Origin<'a>,
 }
 
 fn read_inner<'a>(
     r: &mut Reader<'a>,
-    ctx: &ReaderContext<'a>,
+    origin: Origin<'a>,
     start_tag: Option<&[u8]>,
     end_tag: &[u8],
 ) -> Option<Dict<'a>> {
@@ -916,7 +916,7 @@ fn read_inner<'a>(
 
     let data = parse_dict_with(
         r,
-        ctx,
+        origin,
         start_tag,
         end_tag,
         #[inline]
@@ -934,13 +934,13 @@ fn read_inner<'a>(
     Some(Dict(Inner::Some(Arc::new(Repr {
         data,
         offsets,
-        ctx: ctx.clone(),
+        origin,
     }))))
 }
 
 fn parse_dict_with<'a, F>(
     r: &mut Reader<'a>,
-    ctx: &ReaderContext<'a>,
+    origin: Origin<'a>,
     start_tag: Option<&[u8]>,
     end_tag: &[u8],
     mut on_entry: F,
@@ -968,7 +968,7 @@ where
             let Some(name) = r.read_without_context::<Name<'_>>() else {
                 if start_tag.is_some() {
                     // Lenient: skip garbage between entries (not in inline dicts).
-                    r.skip_with_depth::<Object<'_>>(ctx.in_content_stream(), depth)?;
+                    r.skip_with_depth::<Object<'_>>(origin.in_content_stream(), depth)?;
                     continue;
                 } else {
                     return None;
@@ -980,10 +980,10 @@ where
             // Null entries are kept: checking for them would resolve references before decryption is set up.
             on_entry(name, offset, r)?;
 
-            if ctx.in_content_stream() {
-                r.skip_with_depth::<Object<'_>>(ctx.in_content_stream(), depth)?;
+            if origin.in_content_stream() {
+                r.skip_with_depth::<Object<'_>>(origin.in_content_stream(), depth)?;
             } else {
-                r.skip_with_depth::<MaybeRef<Object<'_>>>(ctx.in_content_stream(), depth)?;
+                r.skip_with_depth::<MaybeRef<Object<'_>>>(origin.in_content_stream(), depth)?;
             }
         }
     }
@@ -997,10 +997,10 @@ mod tests {
     use crate::object::{FromBytes, Number};
     use crate::object::{Name, ObjRef};
     use crate::reader::Reader;
-    use crate::reader::{ReaderContext, ReaderExt};
+    use crate::reader::{Origin, ReaderExt};
 
     fn dict_impl(data: &[u8]) -> Option<Dict<'_>> {
-        Reader::new(data).read_with_context::<Dict<'_>>(&ReaderContext::dummy())
+        Reader::new(data).read_with_context::<Dict<'_>>(Origin::Detached)
     }
 
     #[test]
@@ -1053,7 +1053,7 @@ mod tests {
 >>";
 
         let dict = Reader::new(data.as_bytes())
-            .read_with_context::<Dict<'_>>(&ReaderContext::dummy())
+            .read_with_context::<Dict<'_>>(Origin::Detached)
             .unwrap();
         assert_eq!(dict.len(), 6);
         assert!(dict.get::<Name<'_>>(Name::new_unescaped(b"Type")).is_some());
@@ -1100,7 +1100,7 @@ mod tests {
         let dict_data = b"/W 17 /H 17 /CS /RGB /BPC 8 /F [ /A85 /LZW ] ID ";
 
         let dict = Reader::new(&dict_data[..])
-            .read_with_context::<InlineImageDict<'_>>(&ReaderContext::dummy())
+            .read_with_context::<InlineImageDict<'_>>(Origin::Detached)
             .unwrap();
 
         assert_eq!(dict.get_dict().len(), 5);

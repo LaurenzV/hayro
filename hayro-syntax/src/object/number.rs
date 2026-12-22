@@ -1,7 +1,7 @@
 use crate::object::macros::object;
 use crate::object::{Object, ObjectLike};
 use crate::reader::Reader;
-use crate::reader::{Readable, ReaderContext, ReaderExt, Skippable};
+use crate::reader::{Origin, Readable, ReaderExt, Skippable};
 use crate::trivia::is_regular_character;
 use core::fmt::{Debug, Display, Formatter};
 
@@ -173,7 +173,7 @@ impl Skippable for Number {
 
 impl Readable<'_> for Number {
     #[inline]
-    fn read(r: &mut Reader<'_>, _: &ReaderContext<'_>) -> Option<Self> {
+    fn read(r: &mut Reader<'_>, _: Origin<'_>) -> Option<Self> {
         let old_offset = r.offset();
         Self::read_simple(r)
             .or_else(|| {
@@ -210,8 +210,8 @@ macro_rules! int_num {
         }
 
         impl<'a> Readable<'a> for $i {
-            fn read(r: &mut Reader<'a>, ctx: &ReaderContext<'a>) -> Option<$i> {
-                r.read::<Number>(ctx)
+            fn read(r: &mut Reader<'a>, origin: Origin<'a>) -> Option<$i> {
+                r.read::<Number>(origin)
                     .map(|n| n.as_i64())
                     .and_then(|n| n.try_into().ok())
             }
@@ -240,7 +240,7 @@ int_num!(usize);
 int_num!(u8);
 
 impl Readable<'_> for f32 {
-    fn read(r: &mut Reader<'_>, _: &ReaderContext<'_>) -> Option<Self> {
+    fn read(r: &mut Reader<'_>, _: Origin<'_>) -> Option<Self> {
         r.read_without_context::<Number>()
             .map(|n| n.as_f64() as Self)
     }
@@ -260,7 +260,7 @@ impl TryFrom<Object<'_>> for f32 {
 impl ObjectLike<'_> for f32 {}
 
 impl Readable<'_> for f64 {
-    fn read(r: &mut Reader<'_>, _: &ReaderContext<'_>) -> Option<Self> {
+    fn read(r: &mut Reader<'_>, _: Origin<'_>) -> Option<Self> {
         r.read_without_context::<Number>().map(|n| n.as_f64())
     }
 }

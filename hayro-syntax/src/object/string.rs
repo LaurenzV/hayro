@@ -3,7 +3,7 @@ use crate::filter::ascii_hex;
 use crate::object::Object;
 use crate::object::macros::object;
 use crate::reader::Reader;
-use crate::reader::{Readable, ReaderContext, ReaderExt, Skippable};
+use crate::reader::{Origin, Readable, ReaderExt, Skippable};
 use crate::trivia::is_white_space_character;
 use alloc::vec::Vec;
 use core::borrow::Borrow;
@@ -87,27 +87,20 @@ impl Skippable for String<'_> {
 }
 
 impl<'a> Readable<'a> for String<'a> {
-    fn read(r: &mut Reader<'a>, ctx: &ReaderContext<'a>) -> Option<Self> {
+    fn read(r: &mut Reader<'a>, origin: Origin<'a>) -> Option<Self> {
         let decoded = match r.peek_byte()? {
             b'<' => StringInner::Owned(read_hex(r)?),
             b'(' => read_literal(r)?,
             _ => return None,
         };
 
-        let final_data = if ctx.xref().needs_decryption(ctx) {
-            if let Some(obj_number) = ctx.obj_number() {
-                ctx.xref()
-                    .decrypt(obj_number, decoded.as_ref(), DecryptionTarget::String)
-                    .map(StringInner::from)
-                    .unwrap_or(decoded)
-            } else {
-                decoded
-            }
+        let decrypted = if origin.is_encrypted() {
+            origin.decrypt(decoded.as_ref(), DecryptionTarget::String)
         } else {
-            decoded
+            None
         };
 
-        Some(Self(final_data))
+        Some(Self(decrypted.map_or(decoded, StringInner::from)))
     }
 }
 

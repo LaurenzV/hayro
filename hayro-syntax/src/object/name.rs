@@ -2,7 +2,7 @@ use crate::filter::ascii_hex::decode_hex_digit;
 use crate::object::Object;
 use crate::object::macros::object;
 use crate::reader::Reader;
-use crate::reader::{Readable, ReaderContext, Skippable};
+use crate::reader::{Origin, Readable, Skippable};
 use crate::trivia::is_regular_character;
 use core::borrow::Borrow;
 use core::fmt::{self, Debug, Display, Formatter};
@@ -133,7 +133,7 @@ impl Skippable for Name<'_> {
 }
 
 impl<'a> Readable<'a> for Name<'a> {
-    fn read(r: &mut Reader<'a>, _: &ReaderContext<'a>) -> Option<Self> {
+    fn read(r: &mut Reader<'a>, _: Origin<'a>) -> Option<Self> {
         let start = r.offset();
         skip_name_like(r, true)?;
         let end = r.offset();

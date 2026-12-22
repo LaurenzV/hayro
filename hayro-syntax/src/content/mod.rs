@@ -10,7 +10,7 @@ use crate::object::name::Name;
 use crate::object::skip_stray_token;
 use crate::object::{Array, Number, Object, Stream};
 use crate::reader::Reader;
-use crate::reader::{Readable, ReaderContext, ReaderExt};
+use crate::reader::{Origin, Readable, ReaderExt};
 use crate::trivia::{is_regular_character, is_white_space_character};
 use crate::util::find_needle;
 use alloc::vec::Vec;
@@ -151,7 +151,7 @@ impl Deref for Operator<'_> {
 }
 
 impl<'a> Readable<'a> for Operator<'a> {
-    fn read(r: &mut Reader<'a>, _: &ReaderContext<'a>) -> Option<Self> {
+    fn read(r: &mut Reader<'a>, _: Origin<'a>) -> Option<Self> {
         let start = r.offset();
         let mut escaped = false;
         while let Some(b) = r.peek_byte().filter(|b| is_regular_character(*b)) {
