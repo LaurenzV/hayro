@@ -660,6 +660,10 @@
   },
   "deeply_nested_object",
   "pattern_tiling_uncolored_named_base",
+  {
+    "id": "font_type3_in_uncolored_content",
+    "svg": true
+  },
   "image_inline_9",
   "image_inline_10",
   {
