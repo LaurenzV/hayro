@@ -89,14 +89,29 @@ impl<'a> Dict<'a> {
     pub(crate) fn read(r: &mut Reader<'a>, origin: Origin<'a>) -> Option<Self> {
         let start = r.offset();
         r.forward_tag(b"<<")?;
+        let offsets = Self::read_offsets(r, origin, start, b">>")?;
 
-        Self::read_entries(r, origin, start, b">>")
+        Some(Self::new(r.range(start..r.offset())?, offsets, origin))
     }
 
     pub(crate) fn read_inline(r: &mut Reader<'a>) -> Option<Self> {
         let start = r.offset();
+        let mut offsets = Self::read_offsets(r, Origin::Content, start, b"ID")?;
 
-        Self::read_entries(r, Origin::Content, start, b"ID")
+        // Abbreviated keys take precedence over full ones.
+        offsets.sort_by_key(|(name, _)| expand_key(name).is_none());
+
+        for (name, _) in &mut offsets {
+            if let Some(key) = expand_key(name) {
+                *name = Name::new_unescaped(key);
+            }
+        }
+
+        Some(Self::new(
+            r.range(start..r.offset())?,
+            offsets,
+            Origin::Content,
+        ))
     }
 
     pub(super) fn skip(r: &mut Reader<'_>, refs: bool, depth: usize) -> Option<()> {
@@ -118,12 +133,25 @@ impl<'a> Dict<'a> {
         }
     }
 
-    fn read_entries(
+    fn new(data: &'a [u8], mut offsets: Vec<(Name<'a>, usize)>, origin: Origin<'a>) -> Self {
+        if offsets.len() > MAX_UNSORTED_LEN {
+            offsets.sort_by(|(a, _), (b, _)| a.as_ref().cmp(b.as_ref()));
+            offsets.dedup_by(|(a, _), (b, _)| a.as_ref() == b.as_ref());
+        }
+
+        Self(Some(Arc::new(Repr {
+            data,
+            offsets,
+            origin,
+        })))
+    }
+
+    fn read_offsets(
         r: &mut Reader<'a>,
         origin: Origin<'a>,
         start: usize,
         end_tag: &[u8],
-    ) -> Option<Self> {
+    ) -> Option<Vec<(Name<'a>, usize)>> {
         let refs = origin.has_refs();
         let mut offsets = Vec::with_capacity(8);
 
@@ -149,16 +177,7 @@ impl<'a> Dict<'a> {
             Object::skip_nested(r, refs, 1)?;
         }
 
-        if offsets.len() > MAX_UNSORTED_LEN {
-            offsets.sort_by(|(a, _), (b, _)| a.as_ref().cmp(b.as_ref()));
-            offsets.dedup_by(|(a, _), (b, _)| a.as_ref() == b.as_ref());
-        }
-
-        Some(Self(Some(Arc::new(Repr {
-            data: r.range(start..r.offset())?,
-            offsets,
-            origin,
-        }))))
+        Some(offsets)
     }
 
     fn get_object(&self, key: &[u8]) -> Option<Object<'a>> {
@@ -861,10 +880,26 @@ struct Repr<'a> {
     origin: Origin<'a>,
 }
 
+fn expand_key(key: &[u8]) -> Option<&'static [u8]> {
+    match key {
+        keys::BPC => Some(keys::BITS_PER_COMPONENT),
+        keys::CS => Some(keys::COLORSPACE),
+        keys::D => Some(keys::DECODE),
+        keys::DP => Some(keys::DECODE_PARMS),
+        keys::F => Some(keys::FILTER),
+        keys::H => Some(keys::HEIGHT),
+        keys::IM => Some(keys::IMAGE_MASK),
+        keys::I => Some(keys::INTERPOLATE),
+        keys::L => Some(keys::LENGTH),
+        keys::W => Some(keys::WIDTH),
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use crate::object::dict::Dict;
-    use crate::object::dict::keys::{COLORSPACE, EXT_G_STATE, FONT, PROC_SET};
+    use crate::object::dict::keys::{COLORSPACE, EXT_G_STATE, FONT, HEIGHT, PROC_SET, W, WIDTH};
     use crate::object::string;
     use crate::object::{FromBytes, Number};
     use crate::object::{Name, ObjRef};
@@ -971,6 +1006,19 @@ mod tests {
         let dict = Dict::read_inline(&mut Reader::new(dict_data)).unwrap();
 
         assert_eq!(dict.len(), 5);
+        assert_eq!(dict.get::<u32>(WIDTH), Some(17));
+        assert!(!dict.contains_key(W));
+    }
+
+    #[test]
+    fn inline_dict_prefers_abbreviated_keys() {
+        for padding in ["", &"/A 1 ".repeat(20)] {
+            let data = format!("{padding}/Width 1 /W 2 /H 3 /Height 4 ID");
+            let dict = Dict::read_inline(&mut Reader::new(data.as_bytes())).unwrap();
+
+            assert_eq!(dict.get::<u32>(WIDTH), Some(2));
+            assert_eq!(dict.get::<u32>(HEIGHT), Some(3));
+        }
     }
 
     #[test]

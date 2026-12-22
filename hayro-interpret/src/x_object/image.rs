@@ -41,9 +41,7 @@ impl<'a> ImageXObject<'a> {
         let (kind, color_space) = if is_stencil_mask(stream) {
             (ImageKind::StencilMask, Some(ColorSpace::device_gray()))
         } else {
-            let cs_obj = dict
-                .get::<Object<'_>>(CS)
-                .or_else(|| dict.get::<Object<'_>>(COLORSPACE));
+            let cs_obj = dict.get::<Object<'_>>(COLORSPACE);
 
             let color_space = cs_obj
                 .clone()
@@ -192,13 +190,9 @@ impl<'a> ImageXObject<'a> {
     ) -> Option<Self> {
         let dict = stream.dict();
 
-        let interpolate = dict
-            .get::<bool>(I)
-            .or_else(|| dict.get::<bool>(INTERPOLATE))
-            .unwrap_or(false);
-
-        let width = dict.get::<u32>(W).or_else(|| dict.get::<u32>(WIDTH))?;
-        let height = dict.get::<u32>(H).or_else(|| dict.get::<u32>(HEIGHT))?;
+        let interpolate = dict.get::<bool>(INTERPOLATE).unwrap_or(false);
+        let width = dict.get::<u32>(WIDTH)?;
+        let height = dict.get::<u32>(HEIGHT)?;
 
         if width == 0 || height == 0 {
             return None;
@@ -244,9 +238,5 @@ impl ImageKind {
 }
 
 fn is_stencil_mask(stream: &Stream<'_>) -> bool {
-    let dict = stream.dict();
-
-    dict.get::<bool>(IM)
-        .or_else(|| dict.get::<bool>(IMAGE_MASK))
-        .unwrap_or(false)
+    stream.dict().get::<bool>(IMAGE_MASK).unwrap_or(false)
 }

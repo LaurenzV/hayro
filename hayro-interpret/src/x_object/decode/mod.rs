@@ -58,9 +58,7 @@ fn decode_context<'a>(
     target_dimension: Option<(u32, u32)>,
 ) -> Option<DecodeContext<'a>> {
     let dict = obj.stream.dict();
-    let dict_bpc = dict
-        .get::<u8>(BPC)
-        .or_else(|| dict.get::<u8>(BITS_PER_COMPONENT));
+    let dict_bpc = dict.get::<u8>(BITS_PER_COMPONENT);
     let color_space = obj.color_space.clone();
     let is_indexed = obj.color_space.as_ref().is_some_and(|cs| cs.is_indexed());
 
@@ -113,8 +111,7 @@ fn decode_context<'a>(
         .unwrap_or(fallback_bpc);
 
     let decode_arr = dict
-        .get::<Array<'_>>(D)
-        .or_else(|| dict.get::<Array<'_>>(DECODE))
+        .get::<Array<'_>>(DECODE)
         .map(|a| a.pairs::<f32>().collect::<SmallVec<_>>())
         .unwrap_or(color_space.default_decode_arr(bits_per_component as f32));
 
