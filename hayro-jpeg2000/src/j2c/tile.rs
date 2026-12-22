@@ -446,8 +446,7 @@ fn parse_tile_part<'a>(
                 tile.progression_order = cod.progression_order;
 
                 for component in &mut tile.component_infos {
-                    component.coding_style.flags.raw |= cod.component_parameters.flags.raw;
-                    component.coding_style.parameters = cod.component_parameters.clone().parameters;
+                    component.coding_style = cod.component_parameters.clone();
                 }
             }
             markers::COC => {
