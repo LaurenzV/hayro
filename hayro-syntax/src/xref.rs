@@ -503,7 +503,7 @@ fn xref_section(data: &PdfData, pos: usize) -> Option<&[u8]> {
         reader.skip_white_spaces_and_comments();
 
         if read_xref_table_trailer(&mut reader.clone()).is_some()
-            || read_xref_stream(&mut reader).is_some()
+            || read_xref_stream(&mut reader).is_some_and(|stream| !stream.is_short())
         {
             return Some(section);
         }

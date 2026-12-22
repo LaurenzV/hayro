@@ -586,14 +586,17 @@ fn resolve_pages<'a>(
     xref: &'a XRef,
 ) -> Option<()> {
     let mut visited = FxHashSet::default();
-    // Inline nodes have no identifier, so a cycle through them only shows in their `Kids`.
+    // Inline nodes have no identifier, so a cycle through them only shows in their `Kids`. The flag
+    // is whether the xref was repaired, as `Kids` that couldn't be read are tried again after that.
     let mut visited_kids = FxHashSet::default();
 
     if let Some(id) = pages_dict.obj_id() {
         visited.insert(id);
     }
 
-    visited_kids.extend(pages_dict.get_ref(KIDS).map(ObjectIdentifier::from));
+    if let Some(kids) = pages_dict.get_ref(KIDS).map(ObjectIdentifier::from) {
+        visited_kids.extend([(kids, false), (kids, true)]);
+    }
 
     let mut stack = vec![PageTreeFrame::new(pages_dict, ctx)?];
 
@@ -623,12 +626,12 @@ fn resolve_pages<'a>(
             Some(PAGES) => {
                 let kids = dict.get_ref(KIDS).map(ObjectIdentifier::from);
 
-                if kids.is_some_and(|kids| visited_kids.contains(&kids)) {
+                if kids.is_some_and(|kids| !visited_kids.insert((kids, xref.is_repaired()))) {
                     continue;
                 }
 
                 if let Some(child) = PageTreeFrame::new(&dict, frame.ctx.clone()) {
-                    visited_kids.extend(kids);
+                    visited_kids.extend(kids.map(|kids| (kids, true)));
                     stack.push(child);
                 }
             }

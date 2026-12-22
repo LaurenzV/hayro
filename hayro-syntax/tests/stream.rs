@@ -128,6 +128,38 @@ fn a_hybrid_file_is_not_read_whole() {
     assert!(read < 2 * IMAGE, "read {read} of {}", data.len());
 }
 
+#[test]
+fn a_long_xref_stream_that_contains_an_end_is_not_cut() {
+    let mut data = large(50);
+    let prev = data.windows(6).rposition(|w| w == b"\nxref\n").unwrap() + 1;
+    let stm = data.len();
+    // Free entries, whose other fields can be anything.
+    let entries = b"\0endstream".repeat(2000);
+    data.extend(
+        format!(
+            "999 0 obj\n<</Type/XRef/Size 3000/W[1 1 8]/Index[1000 2000]/Length {}>>\nstream\n",
+            entries.len()
+        )
+        .bytes(),
+    );
+    data.extend(entries);
+    data.extend(b"\nendstream\nendobj\n");
+    let table = data.len();
+    data.extend(
+        format!(
+            "xref\n0 0\ntrailer\n<</Size 3000/Root 1 0 R/Prev {prev}/XRefStm {stm}>>\n\
+             startxref\n{table}\n%%EOF\n"
+        )
+        .bytes(),
+    );
+
+    let (pdf, stats) = open(&data);
+    assert_eq!(pdf.unwrap().page(30).unwrap().render_dimensions().0, 31.0);
+
+    let read = stats.read.load(Ordering::Relaxed);
+    assert!(read < 3 * IMAGE, "read {read} of {}", data.len());
+}
+
 #[cfg(feature = "std")]
 #[test]
 fn threads_share_what_they_read() {
@@ -484,6 +516,7 @@ fn invalid_kids_are_read_once() {
     for (node, object) in [
         ("3 0 R ", "<</Type/Pages/Kids 42/Padding(PAD)>>"),
         ("<</Type/Page/Kids 3 0 R>>", "PAD 42"),
+        ("<</Type/Pages/Kids 3 0 R>>", "PAD 42"),
     ] {
         let objects = [
             "<</Type/Catalog/Pages 2 0 R>>".to_owned(),
@@ -495,7 +528,8 @@ fn invalid_kids_are_read_once() {
 
         let (sender, receiver) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
-            let _ = sender.send(open(&data).0.unwrap().page(0).is_some());
+            let pdf = open(&data).0.unwrap();
+            let _ = sender.send(pdf.page(0).is_some() && !pdf.pages().is_empty());
         });
         let found = receiver.recv_timeout(std::time::Duration::from_secs(5));
         assert_eq!(found, Ok(true), "{node}");
