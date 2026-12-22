@@ -127,6 +127,10 @@ impl<'a> ImageXObject<'a> {
     }
 
     fn draw_inner<'b>(&self, context: &mut Context<'b>, device: &mut impl Device<'b>) {
+        if context.is_uncolored && !self.kind.is_mask() {
+            return;
+        }
+
         let width = self.width as f64;
         let height = self.height as f64;
 
