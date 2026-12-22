@@ -1,18 +1,83 @@
 use crate::CacheKey;
 use crate::color::Color;
 use crate::pattern::Pattern;
-use crate::util::hash128;
+use crate::util::{BezPathExt, Float64Ext, hash128};
 use crate::x_object::ImageXObject;
 use crate::x_object::soft_mask::SoftMask;
 use hayro_syntax::object::Stream;
-use kurbo::{Affine, BezPath, Cap, Join};
+use kurbo::{Affine, BezPath, Cap, Join, PathEl, Rect};
 use smallvec::{SmallVec, smallvec};
+use std::ops::{Deref, DerefMut};
+
+/// A path.
+#[derive(Clone, Debug, Default)]
+pub struct Path(BezPath);
+
+impl Path {
+    /// Return the rectangle that the path describes, if it is an axis-aligned one.
+    pub fn as_rect(&self) -> Option<Rect> {
+        let points = match self.elements() {
+            [
+                PathEl::MoveTo(first),
+                PathEl::LineTo(second),
+                PathEl::LineTo(third),
+                PathEl::LineTo(fourth),
+                PathEl::ClosePath,
+            ] => [*first, *second, *third, *fourth, *first],
+            [
+                PathEl::MoveTo(first),
+                PathEl::LineTo(second),
+                PathEl::LineTo(third),
+                PathEl::LineTo(fourth),
+                PathEl::LineTo(last),
+            ] if first.x.is_nearly_equal(last.x) && first.y.is_nearly_equal(last.y) => {
+                [*first, *second, *third, *fourth, *last]
+            }
+            _ => return None,
+        };
+
+        let mut previous_axis = None;
+
+        for edge in points.windows(2) {
+            let same_x = edge[0].x.is_nearly_equal(edge[1].x);
+            let same_y = edge[0].y.is_nearly_equal(edge[1].y);
+
+            if same_x == same_y || previous_axis == Some(same_x) {
+                return None;
+            }
+
+            previous_axis = Some(same_x);
+        }
+
+        Some(self.fast_bounding_box())
+    }
+}
+
+impl From<BezPath> for Path {
+    fn from(path: BezPath) -> Self {
+        Self(path)
+    }
+}
+
+impl Deref for Path {
+    type Target = BezPath;
+
+    fn deref(&self) -> &BezPath {
+        &self.0
+    }
+}
+
+impl DerefMut for Path {
+    fn deref_mut(&mut self) -> &mut BezPath {
+        &mut self.0
+    }
+}
 
 /// A clip path.
 #[derive(Debug, Clone)]
 pub struct ClipPath {
     /// The clipping path.
-    pub path: BezPath,
+    pub path: Path,
     /// The fill rule.
     pub fill: FillRule,
 }

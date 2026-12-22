@@ -8,9 +8,9 @@ use crate::interpret::state::{
     ClipType, CompositingState, PaintState, PaintTarget, State, TextState, TextStateFont,
 };
 use crate::ocg::{OcgConfig, OcgState};
-use crate::util::{BezPathExt, Float64Ext};
+use crate::util::Float64Ext;
 use crate::{
-    ClipPath, Device, DrawProps, FillRule, InterpreterSettings, InterpreterWarning, Paint,
+    ClipPath, Device, DrawProps, FillRule, InterpreterSettings, InterpreterWarning, Paint, Path,
     StrokeProps,
 };
 use hayro_syntax::content::ops::Transform;
@@ -18,7 +18,7 @@ use hayro_syntax::object::Dict;
 use hayro_syntax::object::Name;
 use hayro_syntax::page::Resources;
 use hayro_syntax::xref::XRef;
-use kurbo::{Affine, BezPath, PathEl, Rect, Shape};
+use kurbo::{Affine, Rect, Shape};
 use smallvec::smallvec;
 use std::sync::Arc;
 
@@ -86,11 +86,11 @@ impl<'a> Context<'a> {
 
     pub(crate) fn push_clip_path(
         &mut self,
-        clip_path: BezPath,
+        path: Path,
         fill: FillRule,
         device: &mut impl Device<'a>,
     ) {
-        if let Some(clip_rect) = path_as_rect(&clip_path) {
+        if let Some(clip_rect) = path.as_rect() {
             let cur_bbox = self.bbox();
 
             if cur_bbox
@@ -105,18 +105,10 @@ impl<'a> Context<'a> {
                 self.stack.push_clip(ClipType::Dummy);
                 return;
             }
-
-            device.push_clip_rect(&clip_rect);
-            self.push_bbox(clip_rect);
-            self.stack.push_clip(ClipType::Real);
-            return;
         }
 
-        let bbox = clip_path.bounding_box();
-        device.push_clip_path(&ClipPath {
-            path: clip_path,
-            fill,
-        });
+        let bbox = path.bounding_box();
+        device.push_clip_path(&ClipPath { path, fill });
         self.push_bbox(bbox);
         self.stack.push_clip(ClipType::Real);
     }
@@ -394,40 +386,6 @@ impl<'a> NestedContext<'a> {
 
         Some(Context::from_seed(self.clone(), state, bbox))
     }
-}
-
-pub(crate) fn path_as_rect(path: &BezPath) -> Option<Rect> {
-    let points = match path.elements() {
-        [
-            PathEl::MoveTo(first),
-            PathEl::LineTo(second),
-            PathEl::LineTo(third),
-            PathEl::LineTo(fourth),
-            PathEl::ClosePath,
-        ] => [*first, *second, *third, *fourth, *first],
-        [
-            PathEl::MoveTo(first),
-            PathEl::LineTo(second),
-            PathEl::LineTo(third),
-            PathEl::LineTo(fourth),
-            PathEl::LineTo(last),
-        ] if first.x.is_nearly_equal(last.x) && first.y.is_nearly_equal(last.y) => {
-            [*first, *second, *third, *fourth, *last]
-        }
-        _ => return None,
-    };
-
-    let mut previous_axis = None;
-    for edge in points.windows(2) {
-        let same_x = edge[0].x.is_nearly_equal(edge[1].x);
-        let same_y = edge[0].y.is_nearly_equal(edge[1].y);
-        if same_x == same_y || previous_axis == Some(same_x) {
-            return None;
-        }
-        previous_axis = Some(same_x);
-    }
-
-    Some(path.fast_bounding_box())
 }
 
 const MAX_NESTED_INTERPRETATION_DEPTH: u32 = 50;

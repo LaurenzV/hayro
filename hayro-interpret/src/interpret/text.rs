@@ -42,7 +42,7 @@ pub(crate) fn end_text<'a>(ctx: &mut Context<'a>, device: &mut impl Device<'a>) 
 
     if clip_paths.segments().next().is_some() {
         let clip_path = ctx.ctm() * clip_paths;
-        ctx.push_clip_path(clip_path, FillRule::NonZero, device);
+        ctx.push_clip_path(clip_path.into(), FillRule::NonZero, device);
     }
 }
 

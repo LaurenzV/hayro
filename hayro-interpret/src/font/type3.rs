@@ -2,13 +2,13 @@ use crate::device::Device;
 use crate::font::{GlyphRun, Type3Glyph, UNITS_PER_EM};
 use crate::interpret::state::TextState;
 use crate::{ClipPath, DrawMode, DrawProps, ImageDrawProps};
-use crate::{Image, Paint};
+use crate::{Image, Paint, Path};
 use crate::{TransparencyGroup, interpret};
 use hayro_syntax::content::TypedIter;
 use hayro_syntax::content::ops::TypedInstruction;
 use hayro_syntax::object::dict::keys::RESOURCES;
 use hayro_syntax::page::Resources;
-use kurbo::{Affine, BezPath};
+use kurbo::Affine;
 
 pub(crate) fn render_glyph<'a>(
     glyph: &Type3Glyph<'a>,
@@ -77,7 +77,7 @@ struct Type3ShapeGlyphDevice<'b, T>(&'b mut T);
 
 // Only filling, stroking of paths and stencil masks are allowed.
 impl<'a, T: Device<'a>> Device<'a> for Type3ShapeGlyphDevice<'_, T> {
-    fn draw_path(&mut self, path: &BezPath, props: DrawProps<'a>, draw_mode: &DrawMode) {
+    fn draw_path(&mut self, path: &Path, props: DrawProps<'a>, draw_mode: &DrawMode) {
         self.0.draw_path(path, props, draw_mode);
     }
 

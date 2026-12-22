@@ -99,7 +99,7 @@ impl<'a> FormXObject<'a> {
         }
 
         device.push_clip_path(&ClipPath {
-            path: context.ctm() * self.bbox.to_path(0.1),
+            path: (context.ctm() * self.bbox.to_path(0.1)).into(),
             fill: FillRule::NonZero,
         });
 
