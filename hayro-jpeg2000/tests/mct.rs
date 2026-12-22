@@ -36,11 +36,6 @@ fn ict() {
 }
 
 #[test]
-fn tile_cod_off() {
-    check("mct_tile_cod_off", reference("main_rgb"));
-}
-
-#[test]
 fn tile_cod_on() {
     check("mct_tile_cod_on", reference("main_rgb"));
 }

@@ -197,7 +197,6 @@ The tests replace a suite of files from SerenityOS, OpenJPEG and hayro itself. E
 | `one_component_ignored` | OpenJPEG (`illegalcolortransform.j2k`), OpenJPEG (`123.j2c`) |
 | `raw_ycbcr_guess` | Custom |
 | `ict` | SerenityOS (`kakadu-lossy-rgba-u8-prog0-layers1-res6-mct.jp2`), OpenJPEG (`p0_04.j2k`), OpenJPEG (`X_5_2K_24_235_CBR_STEM24_000.j2k`) |
-| `tile_cod_off` | T.800 A.6.1, Table A.17 |
 | `tile_cod_on` | T.800 A.6.1, Table A.17 |
 | `tile_cod_subsampled` | T.800 A.6.1, Table A.17 |
 | `tile_cod_wavelet` | T.800 A.6.1, Tables A.17 and A.20 |
