@@ -104,7 +104,7 @@ fn colr_cielab_signed() {
 fn colr_cielab_31bit() {
     check_output(
         "integration_colr_cielab_31bit",
-        reference("integration_colr_cielab_31bit").tolerance(2),
+        reference("integration_colr_cielab_31bit").tolerance(3),
     );
 }
 

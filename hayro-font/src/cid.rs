@@ -459,20 +459,26 @@ impl<T: Copy> Widths<T> {
 
 fn read_widths(arr: &Array<'_>) -> Option<Widths<f32>> {
     let mut ranges = vec![];
-    let mut iter = arr.flex_iter();
+    let mut iter = arr.raw_iter();
 
-    loop {
-        if let Some((mut first, range)) = iter.next::<(u32, Array<'_>)>() {
-            for width in range.iter::<f32>() {
-                ranges.push((first, first, width));
-                first = first.checked_add(1)?;
+    while let Some(mut first) = iter.next_as::<u32>() {
+        match iter.next_as::<Object<'_>>() {
+            Some(Object::Array(widths)) => {
+                for width in widths.iter::<f32>() {
+                    ranges.push((first, first, width));
+                    first = first.checked_add(1)?;
+                }
             }
-        } else if let Some((first, last, width)) = iter.next::<(u32, u32, f32)>() {
-            if first <= last {
-                ranges.push((first, last, width));
+            Some(last) => {
+                let (Some(last), Some(width)) = (last.cast::<u32>(), iter.next_as::<f32>()) else {
+                    break;
+                };
+
+                if first <= last {
+                    ranges.push((first, last, width));
+                }
             }
-        } else {
-            break;
+            None => break,
         }
     }
 
@@ -481,24 +487,35 @@ fn read_widths(arr: &Array<'_>) -> Option<Widths<f32>> {
 
 fn read_widths2(arr: &Array<'_>) -> Option<Widths<[f32; 3]>> {
     let mut ranges = vec![];
-    let mut iter = arr.flex_iter();
+    let mut iter = arr.raw_iter();
 
-    loop {
-        if let Some((mut first, range)) = iter.next::<(u32, Array<'_>)>() {
-            let mut iter = range.iter::<f32>();
+    while let Some(mut first) = iter.next_as::<u32>() {
+        match iter.next_as::<Object<'_>>() {
+            Some(Object::Array(widths)) => {
+                let mut widths = widths.iter::<f32>();
 
-            while let Some(w) = iter.next() {
-                let v1 = iter.next()?;
-                let v2 = iter.next()?;
-                ranges.push((first, first, [w, v1, v2]));
-                first = first.checked_add(1)?;
+                while let Some(w) = widths.next() {
+                    let v1 = widths.next()?;
+                    let v2 = widths.next()?;
+                    ranges.push((first, first, [w, v1, v2]));
+                    first = first.checked_add(1)?;
+                }
             }
-        } else if let Some((first, last, w, v1, v2)) = iter.next::<(u32, u32, f32, f32, f32)>() {
-            if first <= last {
-                ranges.push((first, last, [w, v1, v2]));
+            Some(last) => {
+                let (Some(last), Some(w), Some(v1), Some(v2)) = (
+                    last.cast::<u32>(),
+                    iter.next_as::<f32>(),
+                    iter.next_as::<f32>(),
+                    iter.next_as::<f32>(),
+                ) else {
+                    break;
+                };
+
+                if first <= last {
+                    ranges.push((first, last, [w, v1, v2]));
+                }
             }
-        } else {
-            break;
+            None => break,
         }
     }
 

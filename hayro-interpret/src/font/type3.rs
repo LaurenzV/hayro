@@ -2,13 +2,13 @@ use crate::device::Device;
 use crate::font::{GlyphRun, Type3Glyph, UNITS_PER_EM};
 use crate::interpret::state::TextState;
 use crate::{ClipPath, DrawMode, DrawProps, ImageDrawProps};
-use crate::{Image, Paint};
+use crate::{Image, Paint, Path};
 use crate::{TransparencyGroup, interpret};
 use hayro_syntax::content::TypedIter;
 use hayro_syntax::content::ops::TypedInstruction;
 use hayro_syntax::object::dict::keys::RESOURCES;
 use hayro_syntax::page::Resources;
-use kurbo::{Affine, BezPath};
+use kurbo::Affine;
 
 pub(crate) fn render_glyph<'a>(
     glyph: &Type3Glyph<'a>,
@@ -27,9 +27,13 @@ pub(crate) fn render_glyph<'a>(
     // The text state is reset for glyph procedures, the graphics state is kept.
     state.text_state = TextState::default();
 
-    let mut context = glyph.nested.context(state, glyph.bbox)?;
-
     let program = glyph.glyph.program()?;
+    let mut context = glyph.nested.context(state, glyph.bbox);
+
+    if !context.begin_nested_interpretation(program.obj_id()) {
+        return None;
+    }
+
     let decoded = program.decoded_data().ok()?;
     let iter = TypedIter::new(decoded.as_ref());
 
@@ -60,7 +64,9 @@ pub(crate) fn render_glyph<'a>(
         .map(Resources::new);
     let resources = resources.as_ref().unwrap_or(&glyph.parent_resources);
 
-    if is_shape_glyph {
+    context.is_uncolored = is_shape_glyph || glyph.in_uncolored;
+
+    if is_shape_glyph || glyph.in_shape_glyph {
         context.shape_paints = Some((paint.clone(), glyph.stroke_paint.clone()));
         let mut device = Type3ShapeGlyphDevice(device);
         interpret(iter, resources, &mut context, &mut device);
@@ -75,7 +81,7 @@ struct Type3ShapeGlyphDevice<'b, T>(&'b mut T);
 
 // Only filling, stroking of paths and stencil masks are allowed.
 impl<'a, T: Device<'a>> Device<'a> for Type3ShapeGlyphDevice<'_, T> {
-    fn draw_path(&mut self, path: &BezPath, props: DrawProps<'a>, draw_mode: &DrawMode) {
+    fn draw_path(&mut self, path: &Path, props: DrawProps<'a>, draw_mode: &DrawMode) {
         self.0.draw_path(path, props, draw_mode);
     }
 

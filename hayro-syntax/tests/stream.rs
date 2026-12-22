@@ -596,6 +596,53 @@ fn a_cut_stream_that_contains_an_end_is_read_whole() {
 }
 
 #[test]
+fn a_cut_stream_with_its_length_in_an_object_stream_is_read_whole() {
+    let content = "1 2 3\nendstream\nendobj\n4 5 6 7 8 9";
+    let member = format!("6 0 {}", content.len());
+    let objects = [
+        "<</Type/Catalog/Pages 2 0 R>>".to_owned(),
+        "<</Type/Pages/Count 1/Kids[3 0 R]>>".to_owned(),
+        "<</Type/Page/Contents 4 0 R>>".to_owned(),
+        format!("<</Length 6 0 R>>\nstream\n{content}\nendstream"),
+        format!(
+            "<</Type/ObjStm/N 1/First 4/Length {}>>\nstream\n{member}\nendstream",
+            member.len()
+        ),
+    ];
+
+    let mut data = b"%PDF-1.5\n".to_vec();
+    let mut entries = vec![];
+    for (i, object) in objects.iter().enumerate() {
+        entries.push([1, data.len() as u16, 0]);
+        data.extend(format!("{} 0 obj\n{object}\nendobj\n", i + 1).bytes());
+    }
+    entries.push([2, 5, 0]);
+    // A wrong entry that cuts the stream after the end in its data.
+    let cut = data.windows(5).position(|w| w == b"7 8 9").unwrap();
+    entries.push([1, cut as u16, 0]);
+
+    let start = data.len();
+    let length = 4 * entries.len();
+    data.extend(
+        format!("9 0 obj\n<</Type/XRef/Size 8/Root 1 0 R/W[1 2 1]/Index[1 7]/Length {length}>>\nstream\n")
+            .bytes(),
+    );
+    for [kind, offset, index] in entries {
+        data.push(kind as u8);
+        data.extend(offset.to_be_bytes());
+        data.push(index as u8);
+    }
+    data.extend(format!("\nendstream\nendobj\nstartxref\n{start}\n%%EOF\n").bytes());
+
+    let (pdf, _) = open(&data);
+    let pdf = pdf.unwrap();
+    assert_eq!(
+        pdf.page(0).unwrap().page_stream().unwrap(),
+        content.as_bytes()
+    );
+}
+
+#[test]
 fn cut_objects_share_one_copy_of_the_file() {
     let mut objects = vec![
         "<</Type/Catalog/Pages 2 0 R>>".to_owned(),

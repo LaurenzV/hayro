@@ -12,7 +12,7 @@ use crate::{
     TransparencyGroup,
 };
 use hayro_syntax::object::dict::keys::*;
-use hayro_syntax::object::{Object, Stream};
+use hayro_syntax::object::{Name, Object, Stream};
 use hayro_syntax::page::Resources;
 use kurbo::Affine;
 
@@ -51,7 +51,7 @@ impl<'a> ImageXObject<'a> {
                 // Against the spec, some producers name color spaces in image XObjects (#1311).
                 .or_else(|| {
                     cs_obj
-                        .and_then(|c| c.into_name())
+                        .and_then(|c| c.cast::<Name<'_>>())
                         .and_then(|n| context.get_color_space(resources, &n))
                 });
 
@@ -127,6 +127,10 @@ impl<'a> ImageXObject<'a> {
     }
 
     fn draw_inner<'b>(&self, context: &mut Context<'b>, device: &mut impl Device<'b>) {
+        if context.is_uncolored && !self.kind.is_mask() {
+            return;
+        }
+
         let width = self.width as f64;
         let height = self.height as f64;
 

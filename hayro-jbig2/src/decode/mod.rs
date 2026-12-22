@@ -81,8 +81,8 @@ impl Template {
 pub(crate) struct RegionSegmentInfo {
     pub(crate) width: u32,
     pub(crate) height: u32,
-    pub(crate) x_location: u32,
-    pub(crate) y_location: u32,
+    pub(crate) x_location: i32,
+    pub(crate) y_location: i32,
     pub(crate) combination_operator: CombinationOperator,
 }
 
@@ -147,8 +147,8 @@ pub(crate) fn ceil_log2(n: u32) -> u32 {
 fn parse_region_segment_info(reader: &mut Reader<'_>, strict: bool) -> Result<RegionSegmentInfo> {
     let width = reader.read_u32().ok_or(ParseError::UnexpectedEof)?;
     let height = reader.read_u32().ok_or(ParseError::UnexpectedEof)?;
-    let x_location = reader.read_u32().ok_or(ParseError::UnexpectedEof)?;
-    let y_location = reader.read_u32().ok_or(ParseError::UnexpectedEof)?;
+    let x_location = parse_region_location(reader)?;
+    let y_location = parse_region_location(reader)?;
 
     let flags = reader.read_byte().ok_or(ParseError::UnexpectedEof)?;
 
@@ -169,4 +169,11 @@ fn parse_region_segment_info(reader: &mut Reader<'_>, strict: bool) -> Result<Re
         y_location,
         combination_operator,
     })
+}
+
+fn parse_region_location(reader: &mut Reader<'_>) -> Result<i32> {
+    let location = reader.read_u32().ok_or(ParseError::UnexpectedEof)?;
+
+    // Pages are at most `MAX_DIMENSION` wide and high, so saturated locations are still outside.
+    Ok(i32::try_from(location).unwrap_or(i32::MAX))
 }

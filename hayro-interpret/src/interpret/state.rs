@@ -1,5 +1,5 @@
 use crate::StrokeProps;
-use crate::color::{ColorComponents, ColorSpace};
+use crate::color::{Color, ColorComponents, ColorSpace};
 use crate::context::Context;
 use crate::convert::{convert_dash_array, convert_line_cap, convert_line_join};
 use crate::font::{CharCode, Font, UNITS_PER_EM};
@@ -196,6 +196,17 @@ pub(crate) struct PaintState<'a> {
     pub(crate) alpha: f32,
 }
 
+impl PaintState<'_> {
+    pub(crate) fn from_color(color: &Color) -> Self {
+        Self {
+            color: color.components().into(),
+            pattern: None,
+            color_space: color.color_space().clone(),
+            alpha: 1.0,
+        }
+    }
+}
+
 impl Default for PaintState<'_> {
     fn default() -> Self {
         Self {
@@ -245,7 +256,7 @@ fn handle_gs_single<'a>(
         ML => context.stroke_props_mut().miter_limit = dict.get::<f32>(ML)?,
         CA => context.paint_mut(PaintTarget::Stroke).alpha = dict.get::<f32>(CA)?,
         CA_NS => context.paint_mut(PaintTarget::Fill).alpha = dict.get::<f32>(CA_NS)?,
-        TR | TR2 => {
+        TR | TR2 if !context.is_uncolored => {
             let function = match dict
                 .get::<Object<'_>>(TR2)
                 .or_else(|| dict.get::<Object<'_>>(TR))?
@@ -295,8 +306,8 @@ fn handle_gs_single<'a>(
         FONT => {
             let arr = dict.get::<Array<'_>>(FONT)?;
             let mut iter = arr.iter::<Object<'_>>();
-            let font_dict = iter.next()?.into_dict()?;
-            let size = iter.next()?.into_number()?.as_f32();
+            let font_dict = iter.next()?.cast::<Dict<'_>>()?;
+            let size = iter.next()?.cast::<Number>()?.as_f32();
 
             let font = context.resolve_font(&font_dict);
             context.text_state_mut().font_size = size;
@@ -305,8 +316,8 @@ fn handle_gs_single<'a>(
         D => {
             let arr = dict.get::<Array<'_>>(D)?;
             let mut iter = arr.iter::<Object<'_>>();
-            let dash_array = iter.next()?.into_array()?;
-            let dash_phase = iter.next()?.into_number()?.as_f32();
+            let dash_array = iter.next()?.cast::<Array<'_>>()?;
+            let dash_phase = iter.next()?.cast::<Number>()?.as_f32();
 
             context.stroke_props_mut().dash_offset = dash_phase;
             context.stroke_props_mut().dash_array = convert_dash_array(&dash_array);

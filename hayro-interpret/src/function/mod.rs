@@ -3,14 +3,16 @@ mod type2;
 mod type3;
 mod type4;
 
+use crate::CacheKey;
 use crate::color::AlphaColor;
 use crate::function::type0::Type0;
 use crate::function::type2::Type2;
 use crate::function::type3::Type3;
 use crate::function::type4::Type4;
+use crate::util::hash128;
 use hayro_syntax::object::Dict;
 use hayro_syntax::object::dict::keys::{DOMAIN, FUNCTION_TYPE, RANGE};
-use hayro_syntax::object::{Object, dict_or_stream};
+use hayro_syntax::object::{Array, Object, dict_or_stream};
 use std::sync::{Arc, OnceLock};
 
 pub(crate) const MAX_COMPONENTS: usize = 32;
@@ -210,6 +212,18 @@ impl ActiveTransferFunction {
     }
 }
 
+impl CacheKey for ActiveTransferFunction {
+    fn cache_key(&self) -> u128 {
+        // TODO: Reconsider how to hash this, instead of hashing all samples on each call.
+        let channels = match self {
+            Self::Single(f) => [f.samples(); 3],
+            Self::Four([r, g, b, _]) => [r.samples(), g.samples(), b.samples()],
+        };
+
+        hash128(&channels)
+    }
+}
+
 /// A transfer function.
 #[derive(Clone, Debug)]
 pub struct TransferFunction {
@@ -298,11 +312,11 @@ impl Interval {
 }
 
 fn read_intervals(dict: &Dict<'_>, key: &[u8]) -> Option<Vec<Interval>> {
-    let intervals = dict.get::<Vec<(f32, f32)>>(key)?;
+    let intervals = dict.get::<Array<'_>>(key)?;
 
     Some(
         intervals
-            .into_iter()
+            .pairs::<f32>()
             .map(|(min, max)| Interval { min, max })
             .collect(),
     )

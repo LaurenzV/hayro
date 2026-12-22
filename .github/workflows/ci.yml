@@ -47,4 +47,4 @@ jobs:
       - run: cargo check -p hayro-ccitt --no-default-features --target thumbv6m-none-eabi
       - run: cargo check -p hayro-jbig2 --no-default-features --target thumbv6m-none-eabi
       - run: cargo check -p hayro-jpeg2000 --no-default-features --target thumbv6m-none-eabi
-      - run: cargo check -p hayro-syntax --no-default-features --target thumbv6m-none-eabi
+      - run: cargo check -p hayro-syntax --no-default-features --features brotli --target thumbv6m-none-eabi

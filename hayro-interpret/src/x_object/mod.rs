@@ -49,7 +49,7 @@ impl<'a> XObject<'a> {
     }
 }
 
-fn with_optional_content<'a>(
+pub(crate) fn with_optional_content<'a>(
     dict: &Dict<'_>,
     context: &mut Context<'a>,
     draw: impl FnOnce(&mut Context<'a>),

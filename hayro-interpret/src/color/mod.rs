@@ -467,12 +467,12 @@ impl ColorSpaceType {
             _ => return None,
         };
 
-        let mut iter = array.flex_iter();
-        let family = iter.next::<Name<'_>>()?;
+        let mut iter = array.raw_iter();
+        let family = iter.next_as::<Name<'_>>()?;
 
         match family.deref() {
             ICC_BASED => {
-                let icc_stream = iter.next::<Stream<'_>>()?;
+                let icc_stream = iter.next_as::<Stream<'_>>()?;
                 let dict = icc_stream.dict();
                 let num_components = dict.get::<usize>(N)?;
 
@@ -503,15 +503,15 @@ impl ColorSpaceType {
                         })
                 })
             }
-            CALGRAY => Some(Self::CalGray(CalGray::new(&iter.next::<Dict<'_>>()?))),
-            CALRGB => Some(Self::CalRgb(CalRgb::new(&iter.next::<Dict<'_>>()?))),
-            LAB => Some(Self::Lab(Lab::new(&iter.next::<Dict<'_>>()?)?)),
+            CALGRAY => Some(Self::CalGray(CalGray::new(&iter.next_as::<Dict<'_>>()?))),
+            CALRGB => Some(Self::CalRgb(CalRgb::new(&iter.next_as::<Dict<'_>>()?))),
+            LAB => Some(Self::Lab(Lab::new(&iter.next_as::<Dict<'_>>()?)?)),
             INDEXED | I => Some(Self::Indexed(Indexed::new(iter, cache, depth + 1)?)),
             SEPARATION => Some(Self::Separation(Separation::new(iter, cache, depth + 1)?)),
             DEVICE_N => Some(Self::DeviceN(DeviceN::new(iter, cache, depth + 1)?)),
             PATTERN => {
                 let cs = iter
-                    .next::<Object<'_>>()
+                    .next_as::<Object<'_>>()
                     .and_then(|o| ColorSpace::new_nested(o, cache, depth + 1))
                     .unwrap_or(ColorSpace::device_rgb());
                 Some(Self::Pattern(cs))
@@ -647,5 +647,24 @@ mod tests {
     #[test]
     fn deep_color_space_chain_fails() {
         assert!(color_space_of_chain(20_000).is_none());
+    }
+
+    #[test]
+    fn indexed_with_lookup_string_reference() {
+        let pdf = Pdf::new(
+            b"%PDF-1.7\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n\
+2 0 obj\n<< /Type /Pages /Kids [] /Count 0 >>\nendobj\n\
+3 0 obj\n[/Indexed /DeviceRGB 0 4 0 R]\nendobj\n\
+4 0 obj\n<FF0000>\nendobj\n\
+trailer\n<< /Root 1 0 R >>\n%%EOF\n"
+                .to_vec(),
+        )
+        .unwrap();
+        let object = pdf
+            .xref()
+            .get::<Object<'_>>(ObjectIdentifier::new(3, 0))
+            .unwrap();
+
+        assert!(ColorSpace::new(object, &Cache::new()).is_some());
     }
 }

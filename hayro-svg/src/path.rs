@@ -1,6 +1,7 @@
 use crate::SvgRenderer;
 use hayro_interpret::{DrawMode, DrawProps, FillRule};
-use kurbo::{BezPath, PathEl, Rect, Shape};
+use kurbo::{BezPath, Cap, PathEl, Rect, Shape};
+use std::borrow::Cow;
 use std::io;
 use std::io::Write;
 
@@ -9,6 +10,14 @@ impl<'a> SvgRenderer<'a> {
         if matches!(draw_mode, DrawMode::Invisible) {
             return;
         }
+
+        let path = match draw_mode {
+            // PDF paints no square caps on zero-length subpaths (ISO 32000-2 8.5.3.2), SVG does.
+            DrawMode::Stroke(s) if s.line_cap == Cap::Square => {
+                Cow::Owned(without_zero_length_subpaths(path))
+            }
+            _ => Cow::Borrowed(path),
+        };
 
         self.xml.start_element("path");
         self.xml.write_attribute("d", &path.to_svg_f32());
@@ -42,6 +51,18 @@ impl<'a> SvgRenderer<'a> {
         self.write_transform(props.transform);
         self.xml.end_element();
     }
+}
+
+fn without_zero_length_subpaths(path: &BezPath) -> BezPath {
+    path.elements()
+        .chunk_by(|_, next| !matches!(next, PathEl::MoveTo(_)))
+        .filter(|subpath| {
+            let bbox = BezPath::from_vec(subpath.to_vec()).control_box();
+            bbox.width() > 0.0 || bbox.height() > 0.0
+        })
+        .flatten()
+        .copied()
+        .collect()
 }
 
 pub(crate) trait BezPathExt {

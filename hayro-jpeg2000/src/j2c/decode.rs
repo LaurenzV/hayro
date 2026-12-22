@@ -6,6 +6,7 @@ use super::build::{CodeBlock, Decomposition, Layer, Precinct, Segment, SubBand, 
 use super::codestream::{ComponentInfo, Header, QuantizationStyle, WaveletTransform};
 use super::idwt::IDWTOutput;
 use super::progression::{ProgressionData, progression_iterator};
+use super::rect::IntRect;
 use super::tag_tree::TagNode;
 use super::tile::{ComponentTile, ResolutionTile, Tile};
 use super::{ComponentData, bitplane, build, idwt, mct, segment, tile};
@@ -81,16 +82,10 @@ pub(crate) fn decode<'a>(
             &mut ctx.storage,
             cancel,
         )?;
-    }
 
-    // Assumes either all tiles or none use MCT.
-    if tiles[0].mct {
-        mct::apply_inverse(
-            &mut ctx.channel_data,
-            &tiles[0].component_infos,
-            header,
-            cancel,
-        )?;
+        if tile.mct {
+            mct::apply_inverse(&mut ctx.channel_data, tile, header, cancel)?;
+        }
     }
 
     apply_level_shift(&mut ctx.channel_data, cancel)?;
@@ -193,6 +188,48 @@ pub(crate) struct TileDecodeContext {
     pub(crate) bit_plane_decode_buffers: BitPlaneDecodeBuffers,
 }
 
+pub(crate) fn output_rect(
+    tile: &Tile<'_>,
+    component_info: &ComponentInfo,
+    header: &Header,
+) -> IntRect {
+    let size_data = &header.size_data;
+    let (scale_x, scale_y) = size_data.output_scale(&component_info.size_info);
+
+    let rect = ResolutionTile::new(
+        ComponentTile::new(tile, component_info),
+        component_info.num_resolution_levels() - 1 - header.skipped_resolution_levels,
+    )
+    .rect;
+
+    let output_x = |x: u32| {
+        x.saturating_mul(scale_x)
+            .saturating_sub(size_data.image_x_offset())
+            .min(size_data.image_width())
+    };
+
+    let output_y = |y: u32| {
+        y.saturating_mul(scale_y)
+            .saturating_sub(size_data.image_y_offset())
+            .min(size_data.image_height())
+    };
+
+    // The first sample of a subsampled component also covers the image area before it.
+    let x0 = if tile.rect.x0 == size_data.image_area_x_offset {
+        0
+    } else {
+        output_x(rect.x0)
+    };
+
+    let y0 = if tile.rect.y0 == size_data.image_area_y_offset {
+        0
+    } else {
+        output_y(rect.y0)
+    };
+
+    IntRect::from_ltrb(x0, y0, output_x(rect.x1), output_y(rect.y1))
+}
+
 fn decode_tile<'a, 'b>(
     tile: &'b Tile<'a>,
     header: &Header,
@@ -207,7 +244,7 @@ fn decode_tile<'a, 'b>(
     build::build(tile, storage, header.skipped_resolution_levels, cancel)?;
     segment::parse(tile, progression_iterator, header, storage, cancel)?;
 
-    for (idx, component_info) in header.component_infos.iter().enumerate() {
+    for (idx, component_info) in tile.component_infos.iter().enumerate() {
         cancel.check()?;
 
         if idx > 0 {
@@ -223,7 +260,7 @@ fn decode_tile<'a, 'b>(
             component_info.wavelet_transform(),
             cancel,
         )?;
-        // MCT is deferred until all tiles are stored so IDWT buffers can be reused per component.
+        // MCT is deferred until all components are stored so IDWT buffers can be reused.
         store(
             tile,
             header,
@@ -396,114 +433,48 @@ fn store<'a>(
     cancel: Cancel<'_>,
 ) -> Result<()> {
     let idwt_output = &mut tile_ctx.idwt_output;
+    let input = idwt_output.rect;
 
-    let component_tile = ComponentTile::new(tile, component_info);
-    let resolution_tile = ResolutionTile::new(
-        component_tile,
-        component_info.num_resolution_levels() - 1 - header.skipped_resolution_levels,
-    );
-
-    if idwt_output.rect.width() == 0 || idwt_output.rect.height() == 0 {
+    if input.width() == 0 || input.height() == 0 {
         return Ok(());
     }
 
-    let (scale_x, scale_y) = (
-        component_info.size_info.horizontal_resolution,
-        component_info.size_info.vertical_resolution,
-    );
+    let size_data = &header.size_data;
+    let output = output_rect(tile, component_info, header);
+    let (scale_x, scale_y) = size_data.output_scale(&component_info.size_info);
 
-    let (image_x_offset, image_y_offset) = (
-        header.size_data.image_x_offset(),
-        header.size_data.image_y_offset(),
-    );
-
-    if scale_x == 1 && scale_y == 1 {
-        let skip_x = image_x_offset.saturating_sub(idwt_output.rect.x0);
-        let skip_y = image_y_offset.saturating_sub(idwt_output.rect.y0);
-        let output_x = resolution_tile.rect.x0.saturating_sub(image_x_offset);
-        let output_y = resolution_tile.rect.y0.saturating_sub(image_y_offset);
-
-        if skip_x == 0
-            && skip_y == 0
-            && output_x == 0
-            && output_y == 0
-            && idwt_output.rect.width() == header.size_data.image_width()
-            && idwt_output.rect.height() == header.size_data.image_height()
-            && idwt_output.coefficients.len() == channel_data.container.truncated().len()
-        {
-            channel_data
-                .container
-                .swap_data(&mut idwt_output.coefficients);
-
-            return Ok(());
-        }
-
-        let input_row_iter = idwt_output
-            .coefficients
-            .chunks_exact(idwt_output.rect.width() as usize)
-            .skip(skip_y as usize)
-            .take(idwt_output.rect.height() as usize);
-
-        let output_row_iter = channel_data
+    if scale_x == 1
+        && scale_y == 1
+        && output.width() == size_data.image_width()
+        && output.height() == size_data.image_height()
+        && idwt_output.coefficients.len() == channel_data.container.truncated().len()
+    {
+        channel_data
             .container
-            .chunks_exact_mut(header.size_data.image_width() as usize)
-            .skip(output_y as usize);
+            .swap_data(&mut idwt_output.coefficients);
 
-        for (input_row, output_row) in input_row_iter.zip(output_row_iter) {
-            cancel.check()?;
+        return Ok(());
+    }
 
-            let input_row = &input_row[skip_x as usize..];
-            let output_row = &mut output_row[output_x as usize..][..input_row.len()];
+    let input_width = input.width() as usize;
+    let image_width = size_data.image_width() as usize;
+    let image_x_offset = size_data.image_x_offset();
+    let image_y_offset = size_data.image_y_offset();
 
+    for y in output.y0..output.y1 {
+        cancel.check()?;
+
+        let input_y = ((y + image_y_offset) / scale_y).max(input.y0) - input.y0;
+        let input_row = &idwt_output.coefficients[input_y as usize * input_width..][..input_width];
+        let output_row = &mut channel_data.container[y as usize * image_width..][..image_width]
+            [output.x0 as usize..output.x1 as usize];
+
+        if scale_x == 1 {
             output_row.copy_from_slice(input_row);
-        }
-    } else {
-        let image_width = header.size_data.image_width();
-        let image_height = header.size_data.image_height();
-
-        let x_shrink_factor = header.size_data.x_shrink_factor;
-        let y_shrink_factor = header.size_data.y_shrink_factor;
-
-        let first_x = (tile.rect.x0 == header.size_data.image_area_x_offset)
-            .then_some(resolution_tile.rect.x0);
-        let first_y = (tile.rect.y0 == header.size_data.image_area_y_offset)
-            .then_some(resolution_tile.rect.y0);
-
-        for y in resolution_tile.rect.y0..resolution_tile.rect.y1 {
-            cancel.check()?;
-
-            let relative_y = (y - idwt_output.rect.y0) as usize;
-            let reference_grid_y = if first_y == Some(y) {
-                image_y_offset
-            } else {
-                (scale_y as u32 * y) / y_shrink_factor
-            };
-            let y_end = (scale_y as u32 * (y + 1)) / y_shrink_factor;
-
-            for x in resolution_tile.rect.x0..resolution_tile.rect.x1 {
-                let relative_x = (x - idwt_output.rect.x0) as usize;
-                let reference_grid_x = if first_x == Some(x) {
-                    image_x_offset
-                } else {
-                    (scale_x as u32 * x) / x_shrink_factor
-                };
-                let x_end = (scale_x as u32 * (x + 1)) / x_shrink_factor;
-
-                let sample = idwt_output.coefficients
-                    [relative_y * idwt_output.rect.width() as usize + relative_x];
-
-                for x_position in u32::max(reference_grid_x, image_x_offset)
-                    ..u32::min(x_end, image_width + image_x_offset)
-                {
-                    for y_position in u32::max(reference_grid_y, image_y_offset)
-                        ..u32::min(y_end, image_height + image_y_offset)
-                    {
-                        let pos = (y_position - image_y_offset) as usize * image_width as usize
-                            + (x_position - image_x_offset) as usize;
-
-                        channel_data.container[pos] = sample;
-                    }
-                }
+        } else {
+            for (x, sample) in (output.x0..output.x1).zip(output_row) {
+                let input_x = ((x + image_x_offset) / scale_x).max(input.x0) - input.x0;
+                *sample = input_row[input_x as usize];
             }
         }
     }

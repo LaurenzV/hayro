@@ -457,6 +457,13 @@ impl SizeData {
             - self.image_y_offset()
     }
 
+    pub(crate) fn output_scale(&self, component: &ComponentSizeInfo) -> (u32, u32) {
+        (
+            u32::from(component.horizontal_resolution) / self.x_shrink_factor,
+            u32::from(component.vertical_resolution) / self.y_shrink_factor,
+        )
+    }
+
     fn x_divisor(&self) -> u64 {
         u64::from(self.x_shrink_factor) * u64::from(self.x_resolution_shrink_factor)
     }

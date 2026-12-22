@@ -4,6 +4,7 @@
   "TextClippingModeChanges",
   "annotation_checkbox",
   "annotation_no_view",
+  "annotation_optional_content",
   "annotation_bbox_offset",
   "annotation_after_unmatched_restore",
   "object_stream_wrong_index",
@@ -30,6 +31,7 @@
     "id": "fill_degenerate",
     "svg": true
   },
+  "filter_brotli",
   "filter_flate_1bit",
   "filter_tiff_predictor_gray",
   "font_cid_1",
@@ -136,6 +138,8 @@
   },
   "image_lab",
   "image_luma16",
+  "image_jpx_downscale_raw_samples",
+  "image_jpg_downscale_raw_samples",
   "image_luma8",
   "image_luma8_icc",
   "image_luma8_jpg",
@@ -510,6 +514,14 @@
     "id": "stroke_properties",
     "svg": true
   },
+  {
+    "id": "stroke_zero_length_caps",
+    "svg": true
+  },
+  {
+    "id": "stroke_zero_length_lines",
+    "svg": true
+  },
   "encrypted_rc4_rev2",
   "encrypted_rc4_rev3",
   "encrypted_aes_128",
@@ -649,11 +661,20 @@
   },
   "deeply_nested_object",
   "pattern_tiling_uncolored_named_base",
+  {
+    "id": "font_type3_in_uncolored_content",
+    "svg": true
+  },
   "image_inline_9",
   "image_inline_10",
   {
     "id": "color_space_icc_same_dict",
     "svg": true
+  },
+  {
+    "id": "shading_pattern_cache_key",
+    "svg": true,
+    "file": "pdfs/custom/shading_pattern_cache_key.pdf"
   },
   {
     "id": "shading_mesh_same_dict",
@@ -685,6 +706,10 @@
     "svg": true
   },
   {
+    "id": "pattern_tiling_uncolored_opacity",
+    "svg": true
+  },
+  {
     "id": "pattern_tiling_uncolored_stroke",
     "svg": true
   },
@@ -692,5 +717,14 @@
     "id": "pattern_tiling_uncolored_text",
     "svg": true
   },
-  "text_no_explicit_font_quote_operators"
+  {
+    "id": "pattern_tiling_inherited_by_form",
+    "svg": true,
+    "comment": "not clear from the spec (ISO 32000-2 8.7.2) how a pattern inherited by a form is placed, viewers disagree"
+  },
+  "text_no_explicit_font_quote_operators",
+  "ocg_hidden_text_clip",
+  "shading_operator_uncolored",
+  "resources_shared_with_nested_form",
+  "font_type3_resources_shared_with_page"
 ]

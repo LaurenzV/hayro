@@ -5,10 +5,8 @@ use crate::filter::Filter;
 use crate::object::Dict;
 use crate::object::Name;
 use crate::object::dict::keys::{DECODE_PARMS, DP, F, FILTER, IDENTITY, LENGTH, NAME, TYPE, XREF};
-use crate::object::{Array, ObjectIdentifier};
-use crate::object::{Object, ObjectLike, ObjectRefLike};
+use crate::object::{Array, Object, ObjectIdentifier};
 use crate::reader::Reader;
-use crate::reader::{Readable, ReaderContext, ReaderExt};
 use crate::trivia::is_white_space_character;
 use crate::util::find_needle;
 use alloc::borrow::Cow;
@@ -26,29 +24,20 @@ pub struct Stream<'a> {
 impl<'a> Stream<'a> {
     /// Return the decrypted but undecoded data of the stream.
     pub fn raw_data(&self) -> Cow<'a, [u8]> {
-        let ctx = self.dict.ctx();
+        let origin = self.dict.origin();
 
-        if ctx.xref().needs_decryption(ctx)
-            && self.dict.get::<Name<'_>>(TYPE).as_deref() != Some(XREF)
-        {
-            let crypt_filter = self.crypt_filter();
-            let target = match &crypt_filter {
-                Some(name) => DecryptionTarget::Named(name),
-                None => DecryptionTarget::Stream,
-            };
-
-            match self.dict.obj_id() {
-                Some(obj_id) => Cow::Owned(
-                    ctx.xref()
-                        .decrypt(obj_id, self.data, target)
-                        // TODO: MAybe an error would be better?
-                        .unwrap_or_default(),
-                ),
-                None => Cow::Borrowed(self.data),
-            }
-        } else {
-            Cow::Borrowed(self.data)
+        if !origin.is_encrypted() || self.dict.get::<Name<'_>>(TYPE).as_deref() == Some(XREF) {
+            return Cow::Borrowed(self.data);
         }
+
+        let crypt_filter = self.crypt_filter();
+        let target = match &crypt_filter {
+            Some(name) => DecryptionTarget::Named(name),
+            None => DecryptionTarget::Stream,
+        };
+
+        // TODO: MAybe an error would be better?
+        Cow::Owned(origin.decrypt(self.data, target).unwrap_or_default())
     }
 
     /// Return the raw, underlying dictionary of the stream.
@@ -136,6 +125,19 @@ impl<'a> Stream<'a> {
         Self { dict, data }
     }
 
+    pub(super) fn read(r: &mut Reader<'a>, dict: Dict<'a>) -> Option<Self> {
+        let data = read_length(&dict)
+            .and_then(|length| r.attempt(|r| read_data(r, length as usize)))
+            .or_else(|| find_data(r))?;
+
+        Some(Self { dict, data })
+    }
+
+    /// Whether the data is shorter than the dictionary says.
+    pub(crate) fn is_short(&self) -> bool {
+        read_length(&self.dict).is_some_and(|length| self.data.len() < length as usize)
+    }
+
     fn crypt_filter(&self) -> Option<Name<'a>> {
         let FiltersAndParams { filters, params } = self.filters_and_params();
 
@@ -181,7 +183,7 @@ impl<'a> Stream<'a> {
                 let params = params
                     .as_mut()
                     .and_then(|p| p.next())
-                    .and_then(|p| p.into_dict())
+                    .and_then(|p| p.cast::<Dict<'_>>())
                     .unwrap_or_default();
 
                 if let Some(filter) = filter {
@@ -213,45 +215,6 @@ impl Debug for Stream<'_> {
 impl Display for Stream<'_> {
     fn fmt(&self, f: &mut Formatter<'_>) -> core::fmt::Result {
         write!(f, "Stream (len: {})", self.data.len())
-    }
-}
-
-impl<'a> Readable<'a> for Stream<'a> {
-    fn read(_: &mut Reader<'a>, _: &ReaderContext<'a>) -> Option<Self> {
-        None
-    }
-
-    fn read_indirect(r: &mut Reader<'a>, ctx: &ReaderContext<'a>) -> Option<Self> {
-        let dict = r.read_with_context::<Dict<'_>>(ctx)?;
-        let offset = r.offset();
-        parse_proper(r, &dict).or_else(|| {
-            r.jump(offset);
-            parse_fallback(r, &dict)
-        })
-    }
-}
-
-impl<'a> TryFrom<Object<'a>> for Stream<'a> {
-    type Error = ();
-
-    fn try_from(value: Object<'a>) -> Result<Self, Self::Error> {
-        match value {
-            Object::Stream(s) => Ok(s),
-            _ => Err(()),
-        }
-    }
-}
-
-impl<'a> ObjectLike<'a> for Stream<'a> {
-    const CAN_BE_STREAM: bool = true;
-}
-
-impl<'a> ObjectRefLike<'a> for Stream<'a> {
-    fn cast_ref<'b>(obj: &'b Object<'a>) -> Option<&'b Self> {
-        match obj {
-            Object::Stream(stream) => Some(stream),
-            _ => None,
-        }
     }
 }
 
@@ -323,55 +286,40 @@ pub enum ImageColorSpace {
     Unknown(u8),
 }
 
+pub(crate) fn skip_stream_start(r: &mut Reader<'_>) -> Option<()> {
+    r.skip_white_spaces_and_comments();
+    r.forward_tag(b"stream")?;
+    r.forward_while(|b| matches!(b, b' ' | b'\t'));
+    // A lone `\r` is technically not allowed, but no reason to not try it.
+    r.read_eol()
+}
+
 struct FiltersAndParams<'a> {
     filters: SmallVec<[Filter; 2]>,
     params: SmallVec<[Dict<'a>; 2]>,
 }
 
-fn parse_proper<'a>(r: &mut Reader<'a>, dict: &Dict<'a>) -> Option<Stream<'a>> {
-    let length = dict.get::<u32>(LENGTH)?;
+fn read_length(dict: &Dict<'_>) -> Option<u32> {
+    // The length can't be a stream, and trying to read one could recurse endlessly.
+    dict.origin().resolve_direct(dict.get_raw(LENGTH)?)?.cast()
+}
 
-    r.skip_white_spaces_and_comments();
-    r.forward_tag(b"stream")?;
-    skip_blanks_before_eol(r);
-    r.forward_tag(b"\n")
-        .or_else(|| r.forward_tag(b"\r\n"))
-        .or_else(|| r.forward_tag(b"\r"))?;
-    let data = r.read_bytes(length as usize)?;
+fn read_data<'a>(r: &mut Reader<'a>, length: usize) -> Option<&'a [u8]> {
+    let data = r.read_bytes(length)?;
     r.skip_white_spaces();
     r.forward_tag(b"endstream")?;
 
-    Some(Stream::new(data, dict.clone()))
+    Some(data)
 }
 
-fn parse_fallback<'a>(r: &mut Reader<'a>, dict: &Dict<'a>) -> Option<Stream<'a>> {
-    r.skip_white_spaces_and_comments();
-    r.forward_tag(b"stream")?;
-    skip_blanks_before_eol(r);
-
-    r.forward_tag(b"\n")
-        .or_else(|| r.forward_tag(b"\r\n"))
-        // Technically not allowed, but no reason to not try it.
-        .or_else(|| r.forward_tag(b"\r"))?;
-
+fn find_data<'a>(r: &mut Reader<'a>) -> Option<&'a [u8]> {
     // TODO: This search can take quadratic time in total when many streams with a wrong length
     // have no `endstream` after them, or only a distant one.
     let tail = r.tail()?;
-    let endstream_offset = find_needle(tail, b"endstream")?;
-    let data_end = trim_trailing_ascii_whitespace(&tail[..endstream_offset]);
-    let data = tail.get(..data_end)?;
+    let end = find_needle(tail, b"endstream")?;
+    r.skip_bytes(end + b"endstream".len())?;
 
-    r.read_bytes(endstream_offset)?;
-    r.skip_white_spaces();
-    r.forward_tag(b"endstream")?;
-
-    Some(Stream::new(data, dict.clone()))
-}
-
-fn skip_blanks_before_eol(r: &mut Reader<'_>) {
-    while matches!(r.peek_byte(), Some(b' ' | b'\t')) {
-        r.read_byte();
-    }
+    Some(&tail[..trim_trailing_ascii_whitespace(&tail[..end])])
 }
 
 fn trim_trailing_ascii_whitespace(data: &[u8]) -> usize {
@@ -390,16 +338,11 @@ fn trim_trailing_ascii_whitespace(data: &[u8]) -> usize {
 
 #[cfg(test)]
 mod tests {
-    use crate::object::Stream;
-    use crate::reader::Reader;
-    use crate::reader::{ReaderContext, ReaderExt};
+    use crate::object::{Dict, FromBytes, Stream};
 
     #[test]
     fn display() {
-        let mut reader = Reader::new(b"<< /Length 3 >> stream\nabc\nendstream");
-        let stream = reader
-            .read_indirect::<Stream<'_>>(&ReaderContext::dummy())
-            .unwrap();
+        let stream = Stream::from_bytes(b"<< /Length 3 >> stream\nabc\nendstream").unwrap();
 
         assert_eq!(format!("{stream}"), "Stream (len: 3)");
     }
@@ -407,10 +350,7 @@ mod tests {
     #[test]
     fn stream() {
         let data = b"<< /Length 10 >> stream\nabcdefghij\nendstream";
-        let mut r = Reader::new(data);
-        let stream = r
-            .read_indirect::<Stream<'_>>(&ReaderContext::dummy())
-            .unwrap();
+        let stream = Stream::from_bytes(data).unwrap();
 
         assert_eq!(stream.data, b"abcdefghij");
     }
@@ -418,10 +358,7 @@ mod tests {
     #[test]
     fn stream_fallback() {
         let data = b"<< /Length 999 >> stream\nabcdefghij\nendstream";
-        let mut r = Reader::new(data);
-        let stream = r
-            .read_indirect::<Stream<'_>>(&ReaderContext::dummy())
-            .unwrap();
+        let stream = Stream::from_bytes(data).unwrap();
 
         assert_eq!(stream.data, b"abcdefghij");
     }
@@ -429,10 +366,7 @@ mod tests {
     #[test]
     fn stream_with_external_file() {
         let data = b"<< /Length 3 /F (data.bin) >> stream\nabc\nendstream";
-        let mut r = Reader::new(data);
-        let stream = r
-            .read_indirect::<Stream<'_>>(&ReaderContext::dummy())
-            .unwrap();
+        let stream = Stream::from_bytes(data).unwrap();
 
         assert_eq!(stream.data, b"abc");
         assert!(stream.dict().contains_key(crate::object::dict::keys::F));
@@ -441,10 +375,7 @@ mod tests {
 
     #[test]
     fn inline_filter_abbreviation_still_decodes() {
-        let mut r = Reader::new(b"<< /F /AHx >>");
-        let dict = r
-            .read_with_context::<crate::object::Dict<'_>>(&ReaderContext::dummy())
-            .unwrap();
+        let dict = Dict::from_bytes(b"<< /F /AHx >>").unwrap();
         let stream = Stream::new(b"41>", dict);
 
         assert_eq!(stream.decoded().unwrap().as_ref(), b"A");

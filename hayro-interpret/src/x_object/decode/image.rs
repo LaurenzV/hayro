@@ -29,8 +29,24 @@ struct ImageDecoder<'a, 'b> {
 
 impl<'a, 'b> ImageDecoder<'a, 'b> {
     fn new(obj: &'a ImageXObject<'b>, target_dimension: Option<(u32, u32)>) -> Option<Self> {
+        let dict = obj.stream.dict();
+        let color_key_mask = dict.get::<SmallVec<[u16; 4]>>(MASK);
+        let is_indexed = obj.color_space.as_ref().is_some_and(|cs| cs.is_indexed());
+        let has_equally_sized_mask = dict.get::<u8>(SMASK_IN_DATA) == Some(1)
+            || dict
+                .get::<Stream<'_>>(SMASK)
+                .or_else(|| dict.get::<Stream<'_>>(MASK))
+                .is_some_and(|mask| {
+                    let dict = mask.dict();
+
+                    dict.get::<u32>(WIDTH) == Some(obj.width())
+                        && dict.get::<u32>(HEIGHT) == Some(obj.height())
+                });
+        // Averaging would mix palette indices, color-key samples and pixels hidden by the mask into
+        // visible ones.
+        let target_dimension = target_dimension
+            .filter(|_| !is_indexed && !has_equally_sized_mask && color_key_mask.is_none());
         let ctx = decode_context(obj, target_dimension)?;
-        let color_key_mask = obj.stream.dict().get::<SmallVec<[u16; 4]>>(MASK);
 
         Some(Self {
             obj,

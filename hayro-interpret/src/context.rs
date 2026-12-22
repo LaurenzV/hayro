@@ -8,18 +8,17 @@ use crate::interpret::state::{
     ClipType, CompositingState, PaintState, PaintTarget, State, TextState, TextStateFont,
 };
 use crate::ocg::{OcgConfig, OcgState};
-use crate::util::{BezPathExt, Float64Ext};
+use crate::util::Float64Ext;
 use crate::{
-    ClipPath, Device, DrawProps, FillRule, InterpreterSettings, InterpreterWarning, Paint,
+    ClipPath, Device, DrawProps, FillRule, InterpreterSettings, InterpreterWarning, Paint, Path,
     StrokeProps,
 };
 use hayro_syntax::content::ops::Transform;
-use hayro_syntax::object::Dict;
-use hayro_syntax::object::Name;
+use hayro_syntax::object::{Dict, Name, ObjectIdentifier};
 use hayro_syntax::page::Resources;
 use hayro_syntax::xref::XRef;
-use kurbo::{Affine, BezPath, PathEl, Rect, Shape};
-use smallvec::smallvec;
+use kurbo::{Affine, Rect, Shape};
+use smallvec::{SmallVec, smallvec};
 use std::sync::Arc;
 
 /// A per-page interpretation context that borrows shared data from an [`InterpreterCache`].
@@ -32,7 +31,8 @@ pub struct Context<'a> {
     pub(crate) interpreter_cache: InterpreterCache<'a>,
     pub(crate) xref: &'a XRef,
     pub(crate) ocg_state: OcgState,
-    nesting_depth: u32,
+    active_streams: ActiveStreams,
+    pub(crate) is_uncolored: bool,
     pub(crate) shape_paints: Option<(Paint<'a>, Paint<'a>)>,
     pub(crate) glyph_scratch: Vec<PositionedGlyph<'a>>,
 }
@@ -56,7 +56,7 @@ impl<'a> Context<'a> {
             settings,
             xref,
             ocg_config: Arc::new(ocg_config),
-            depth: 0,
+            active_streams: ActiveStreams::new(),
         };
 
         Self::from_seed(seed, State::new(initial_transform), bbox)
@@ -68,7 +68,7 @@ impl<'a> Context<'a> {
             settings: self.settings.clone(),
             xref: self.xref,
             ocg_config: self.ocg_state.config().clone(),
-            depth: self.nesting_depth.saturating_add(1),
+            active_streams: self.active_streams.clone(),
         }
     }
 
@@ -85,11 +85,11 @@ impl<'a> Context<'a> {
 
     pub(crate) fn push_clip_path(
         &mut self,
-        clip_path: BezPath,
+        path: Path,
         fill: FillRule,
         device: &mut impl Device<'a>,
     ) {
-        if let Some(clip_rect) = path_as_rect(&clip_path) {
+        if let Some(clip_rect) = path.as_rect() {
             let cur_bbox = self.bbox();
 
             if cur_bbox
@@ -104,18 +104,10 @@ impl<'a> Context<'a> {
                 self.stack.push_clip(ClipType::Dummy);
                 return;
             }
-
-            device.push_clip_rect(&clip_rect);
-            self.push_bbox(clip_rect);
-            self.stack.push_clip(ClipType::Real);
-            return;
         }
 
-        let bbox = clip_path.bounding_box();
-        device.push_clip_path(&ClipPath {
-            path: clip_path,
-            fill,
-        });
+        let bbox = path.bounding_box();
+        device.push_clip_path(&ClipPath { path, fill });
         self.push_bbox(bbox);
         self.stack.push_clip(ClipType::Real);
     }
@@ -168,8 +160,6 @@ impl<'a> Context<'a> {
                 if let Some(tf) = transfer_function {
                     pattern.set_transfer_function(tf.clone());
                 }
-
-                pattern.pre_concat_transform(self.root_transform());
 
                 Paint::Pattern(Box::new(pattern))
             } else {
@@ -261,18 +251,20 @@ impl<'a> Context<'a> {
         self.stack.len()
     }
 
-    pub(crate) fn begin_nested_interpretation(&mut self) -> bool {
-        if self.nesting_depth >= MAX_NESTED_INTERPRETATION_DEPTH {
+    pub(crate) fn begin_nested_interpretation(&mut self, stream: ObjectIdentifier) -> bool {
+        if self.active_streams.len() >= MAX_NESTED_INTERPRETATION_DEPTH
+            || self.active_streams.contains(&stream)
+        {
             return false;
         }
 
-        self.nesting_depth += 1;
+        self.active_streams.push(stream);
 
         true
     }
 
     pub(crate) fn end_nested_interpretation(&mut self) {
-        self.nesting_depth = self.nesting_depth.saturating_sub(1);
+        self.active_streams.pop();
     }
 
     pub(crate) fn fallback_font(&self) -> Option<TextStateFont<'a>> {
@@ -304,7 +296,7 @@ impl<'a> Context<'a> {
             settings,
             xref,
             ocg_config,
-            depth,
+            active_streams,
         } = seed;
 
         Self {
@@ -316,7 +308,8 @@ impl<'a> Context<'a> {
             path: CurrentPath::default(),
             interpreter_cache: cache,
             ocg_state: OcgState::new(ocg_config),
-            nesting_depth: depth,
+            active_streams,
+            is_uncolored: false,
             shape_paints: None,
             glyph_scratch: Vec::new(),
         }
@@ -329,7 +322,7 @@ impl<'a> Context<'a> {
         }
     }
 
-    fn root_transform(&self) -> Affine {
+    pub(crate) fn root_transform(&self) -> Affine {
         self.root_transforms
             .last()
             .copied()
@@ -381,51 +374,15 @@ pub(crate) struct NestedContext<'a> {
     settings: InterpreterSettings,
     xref: &'a XRef,
     ocg_config: Arc<OcgConfig>,
-    depth: u32,
+    active_streams: ActiveStreams,
 }
 
 impl<'a> NestedContext<'a> {
-    pub(crate) fn context(&self, state: State<'a>, bbox: Rect) -> Option<Context<'a>> {
-        if self.depth > MAX_NESTED_INTERPRETATION_DEPTH {
-            return None;
-        }
-
-        Some(Context::from_seed(self.clone(), state, bbox))
+    pub(crate) fn context(&self, state: State<'a>, bbox: Rect) -> Context<'a> {
+        Context::from_seed(self.clone(), state, bbox)
     }
 }
 
-pub(crate) fn path_as_rect(path: &BezPath) -> Option<Rect> {
-    let points = match path.elements() {
-        [
-            PathEl::MoveTo(first),
-            PathEl::LineTo(second),
-            PathEl::LineTo(third),
-            PathEl::LineTo(fourth),
-            PathEl::ClosePath,
-        ] => [*first, *second, *third, *fourth, *first],
-        [
-            PathEl::MoveTo(first),
-            PathEl::LineTo(second),
-            PathEl::LineTo(third),
-            PathEl::LineTo(fourth),
-            PathEl::LineTo(last),
-        ] if first.x.is_nearly_equal(last.x) && first.y.is_nearly_equal(last.y) => {
-            [*first, *second, *third, *fourth, *last]
-        }
-        _ => return None,
-    };
+const MAX_NESTED_INTERPRETATION_DEPTH: usize = 50;
 
-    let mut previous_axis = None;
-    for edge in points.windows(2) {
-        let same_x = edge[0].x.is_nearly_equal(edge[1].x);
-        let same_y = edge[0].y.is_nearly_equal(edge[1].y);
-        if same_x == same_y || previous_axis == Some(same_x) {
-            return None;
-        }
-        previous_axis = Some(same_x);
-    }
-
-    Some(path.fast_bounding_box())
-}
-
-const MAX_NESTED_INTERPRETATION_DEPTH: u32 = 50;
+type ActiveStreams = SmallVec<[ObjectIdentifier; 4]>;

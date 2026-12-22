@@ -27,7 +27,7 @@ use hayro_interpret::hayro_syntax::page::Page;
 use hayro_interpret::util::{Float32Ext, TransformExt};
 use hayro_interpret::{
     BlendMode, CacheKey, ClipPath, Context, Device, DrawMode, DrawProps, Image, ImageDrawProps,
-    InterpreterCache, InterpreterSettings, SoftMask, StrokeProps, TransparencyGroup,
+    InterpreterCache, InterpreterSettings, Path, SoftMask, StrokeProps, TransparencyGroup,
     interpret_page,
 };
 use kurbo::{Affine, BezPath, Cap, Join, Rect};
@@ -325,26 +325,23 @@ impl<'a> SvgRenderer<'a> {
 }
 
 impl<'a> Device<'a> for SvgRenderer<'a> {
-    fn draw_path(&mut self, path: &BezPath, props: DrawProps<'a>, draw_mode: &DrawMode) {
+    fn draw_path(&mut self, path: &Path, props: DrawProps<'a>, draw_mode: &DrawMode) {
         self.with_group(props.soft_mask.clone(), props.blend_mode, |r| {
-            Self::draw_path(r, path, props, draw_mode);
-        });
-    }
-
-    fn draw_rect(&mut self, rect: &Rect, props: DrawProps<'a>, draw_mode: &DrawMode) {
-        self.with_group(props.soft_mask.clone(), props.blend_mode, |r| {
-            Self::draw_rect(r, rect, props, draw_mode);
+            match (draw_mode, path.as_rect()) {
+                (DrawMode::Fill(_), Some(rect)) => r.draw_rect(&rect, props, draw_mode),
+                _ => Self::draw_path(r, path, props, draw_mode),
+            }
         });
     }
 
     fn push_clip_path(&mut self, clip_path: &ClipPath) {
-        self.push_clip(clip_path.cache_key(), || {
-            ClipShape::Path(clip_path.path.clone(), clip_path.fill)
-        });
-    }
-
-    fn push_clip_rect(&mut self, rect: &Rect) {
-        self.push_clip(rect.cache_key(), || ClipShape::Rect(*rect));
+        if let Some(rect) = clip_path.path.as_rect() {
+            self.push_clip(rect.cache_key(), || ClipShape::Rect(rect));
+        } else {
+            self.push_clip(clip_path.cache_key(), || {
+                ClipShape::Path((*clip_path.path).clone(), clip_path.fill)
+            });
+        }
     }
 
     fn push_transparency_group(&mut self, group: TransparencyGroup<'a>) {

@@ -239,6 +239,11 @@ fn eph_empty_packets() {
 }
 
 #[test]
+fn tile_cod_without_eph() {
+    check("packets_tile_cod_without_eph", reference("main_r"));
+}
+
+#[test]
 fn invalid_stuff_bit() {
     check(
         "packets_invalid_stuff_bit",
