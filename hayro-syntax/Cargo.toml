@@ -13,7 +13,7 @@ readme = "README.md"
 default = ["std", "images", "brotli"]
 std = ["hayro-ccitt?/std", "hayro-jbig2?/std", "hayro-jpeg2000?/std", "dep:rustc-hash", "zune-jpeg?/std"]
 images = ["dep:zune-jpeg", "dep:hayro-ccitt", "dep:hayro-jbig2", "dep:hayro-jpeg2000"]
-brotli = ["std", "dep:brotli-decompressor"]
+brotli = ["dep:brotli-decompressor"]
 unsafe = [
     "std",
     "dep:zlib-rs",
@@ -31,7 +31,7 @@ miniz_oxide = { workspace = true }
 zlib-rs = { workspace = true, optional = true }
 memchr = { workspace = true, optional = true }
 
-brotli-decompressor = { workspace = true, optional = true, features = ["std"] }
+brotli-decompressor = { workspace = true, optional = true }
 zune-jpeg = { workspace = true, optional = true }
 hayro-ccitt = { workspace = true, optional = true }
 hayro-jbig2 = { workspace = true, optional = true }
