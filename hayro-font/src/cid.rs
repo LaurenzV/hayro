@@ -576,9 +576,10 @@ fn is_variation_selector(c: char) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use super::read_widths;
     use crate::standard_font::StandardFont;
     use crate::{CMapResolverFn, FontCache, FontQuery, FontResolverFn};
-    use hayro_syntax::object::{Dict, FromBytes};
+    use hayro_syntax::object::{Array, Dict, FromBytes};
     use std::sync::{Arc, Mutex};
 
     fn query_for(base_font: &str, ordering: &str) -> String {
@@ -610,5 +611,19 @@ mod tests {
         assert_eq!(query_for("TimesNewRomanPSMT", "GB1"), "TimesRoman");
         assert_eq!(query_for("ArialMT", "Japan1"), "Helvetica");
         assert_eq!(query_for("NotoSans-Regular", "Identity"), "Helvetica");
+    }
+
+    #[test]
+    fn width_ranges() {
+        let array = Array::from_bytes(b"[0 4294967295 500 10 [600 700] 20 30 800 25 40 900]");
+        let widths = read_widths(&array.unwrap()).unwrap();
+        let cids = [0, 9, 10, 11, 12, 20, 24, 25, 40, 41, u32::MAX];
+
+        assert_eq!(
+            cids.map(|cid| widths.get(cid).unwrap()),
+            [
+                500.0, 500.0, 600.0, 700.0, 500.0, 800.0, 800.0, 900.0, 900.0, 500.0, 500.0
+            ]
+        );
     }
 }

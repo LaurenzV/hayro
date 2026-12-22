@@ -170,16 +170,12 @@ mod tests {
     use super::{SimpleEncoding, Widths};
     use hayro_syntax::Pdf;
     use hayro_syntax::object::Dict;
+    use hayro_test_support::PdfBuilder;
 
     fn pdf_with_font(font: &str) -> Pdf {
-        let pdf_bytes = format!(
-            "%PDF-1.4\n\
-1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n\
-2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj\n\
-3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 1 1] /Font << {font} >> >> endobj\n\
-trailer << /Root 1 0 R >>\n%%EOF"
-        );
-        Pdf::new(pdf_bytes.into_bytes()).unwrap()
+        let builder = PdfBuilder::new().page(&format!("/Font << {font} >>"));
+
+        Pdf::new(builder.build()).unwrap()
     }
 
     fn widths(font: &str) -> Widths {
