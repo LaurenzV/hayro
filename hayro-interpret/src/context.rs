@@ -162,8 +162,6 @@ impl<'a> Context<'a> {
                     pattern.set_transfer_function(tf.clone());
                 }
 
-                pattern.pre_concat_transform(self.root_transform());
-
                 Paint::Pattern(Box::new(pattern))
             } else {
                 Paint::Color(Color::new(ColorSpace::device_gray(), smallvec![0.0], 0.0))
@@ -323,7 +321,7 @@ impl<'a> Context<'a> {
         }
     }
 
-    fn root_transform(&self) -> Affine {
+    pub(crate) fn root_transform(&self) -> Affine {
         self.root_transforms
             .last()
             .copied()
