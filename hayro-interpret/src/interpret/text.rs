@@ -161,6 +161,7 @@ fn show_glyph_run<'a>(ctx: &mut Context<'a>, device: &mut impl Device<'a>) {
     let run = GlyphRun {
         glyphs: &ctx.glyph_scratch,
         writing_mode,
+        font_dict: ctx.text_state().font_dict.as_ref(),
     };
 
     if ctx.ocg_state.is_visible() {
