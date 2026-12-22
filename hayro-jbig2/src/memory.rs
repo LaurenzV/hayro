@@ -1,4 +1,5 @@
 use crate::error::{DecodeError, Result, bail};
+use alloc::vec::Vec;
 
 pub(crate) struct MemoryBudget {
     limit: usize,
@@ -30,6 +31,28 @@ impl MemoryBudget {
         }
     }
 
+    pub(crate) fn push<T>(&mut self, values: &mut Vec<T>, value: T) -> Result<()> {
+        if values.len() == values.capacity() {
+            let additional = values.capacity().max(4);
+            let bytes = additional
+                .checked_mul(size_of::<T>())
+                .ok_or(DecodeError::MemoryLimitExceeded)?;
+            self.charge(bytes)?;
+            values
+                .try_reserve_exact(additional)
+                .map_err(|_| DecodeError::MemoryLimitExceeded)?;
+        }
+        values.push(value);
+        Ok(())
+    }
+
+    pub(crate) fn push_retained<T>(&mut self, values: &mut Vec<T>, value: T) -> Result<()> {
+        let capacity = values.capacity();
+        self.push(values, value)?;
+        self.retain((values.capacity() - capacity) * size_of::<T>());
+        Ok(())
+    }
+
     pub(crate) fn release(&mut self, bytes: usize) {
         self.segment = self.segment.saturating_sub(bytes);
     }
@@ -48,6 +71,21 @@ impl MemoryBudget {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_retained_capacity_survives_a_segment() {
+        let mut budget = MemoryBudget::new(Some(12));
+        let mut retained = Vec::new();
+        for n in 0..5_u8 {
+            budget.push_retained(&mut retained, n).unwrap();
+        }
+        let mut scratch = Vec::new();
+        budget.push(&mut scratch, 0_u8).unwrap();
+        assert_eq!(budget.charge(1), Err(DecodeError::MemoryLimitExceeded));
+        budget.end_segment();
+        budget.charge(4).unwrap();
+        assert_eq!(budget.charge(1), Err(DecodeError::MemoryLimitExceeded));
+    }
 
     #[test]
     fn segment_memory_is_released() {

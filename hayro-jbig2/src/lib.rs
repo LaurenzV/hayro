@@ -269,6 +269,7 @@ impl Globals {
         for seg in segments {
             cancel.check()?;
             decode_dictionary_segment(seg, &mut dictionaries, None, &mut state, strict)?;
+            state.budget.end_segment();
         }
 
         Ok(Self { dictionaries })
@@ -526,6 +527,23 @@ struct DecodeState<'a> {
     pub(crate) cancel: Cancel<'a>,
 }
 
+impl DecodeState<'_> {
+    fn reset_contexts(&mut self, count: usize) -> Result<()> {
+        self.contexts.clear();
+        if count > self.contexts.capacity() {
+            let bytes = (count - self.contexts.capacity()) * size_of::<ArithmeticDecoderContext>();
+            self.budget.charge(bytes)?;
+            self.contexts
+                .try_reserve_exact(count)
+                .map_err(|_| DecodeError::MemoryLimitExceeded)?;
+            self.budget.retain(bytes);
+        }
+        self.contexts
+            .resize(count, ArithmeticDecoderContext::default());
+        Ok(())
+    }
+}
+
 struct FilePage<'a> {
     number: u32,
     segments: Vec<Segment<'a>>,
@@ -658,9 +676,16 @@ impl PageState {
         }
     }
 
-    fn store_region(&mut self, segment_number: u32, region: Bitmap, budget: &mut MemoryBudget) {
-        budget.retain(region.memory_size());
-        self.referred_segments.push((segment_number, region));
+    fn store_region(
+        &mut self,
+        segment_number: u32,
+        region: Bitmap,
+        budget: &mut MemoryBudget,
+    ) -> Result<()> {
+        budget.release(size_of::<Bitmap>());
+        budget.retain(region.memory_size() - size_of::<Bitmap>());
+        budget.end_segment();
+        budget.push_retained(&mut self.referred_segments, (segment_number, region))
     }
 
     fn get_referred_segment(&self, segment_number: u32) -> Option<&Bitmap> {
@@ -694,18 +719,6 @@ struct Dictionaries {
 }
 
 impl Dictionaries {
-    fn store_pattern_dictionary(&mut self, segment_number: u32, dictionary: PatternDictionary) {
-        self.pattern_dictionaries.push((segment_number, dictionary));
-    }
-
-    fn store_symbol_dictionary(&mut self, segment_number: u32, dictionary: SymbolDictionary) {
-        self.symbol_dictionaries.push((segment_number, dictionary));
-    }
-
-    fn store_huffman_table(&mut self, segment_number: u32, table: HuffmanTable) {
-        self.huffman_tables.push((segment_number, table));
-    }
-
     fn get_pattern_dictionary<'a>(
         &'a self,
         segment_number: u32,
@@ -738,6 +751,7 @@ impl Dictionaries {
         referred_segments: &[u32],
         globals: Option<&'a Globals>,
         strict: bool,
+        budget: &mut MemoryBudget,
     ) -> Result<(Vec<&'a Arc<Bitmap>>, Vec<&'a HuffmanTable>)> {
         let mut symbols = Vec::new();
         let mut tables = Vec::new();
@@ -748,9 +762,11 @@ impl Dictionaries {
                     bail!(OverflowError::SymbolCount);
                 }
 
-                symbols.extend(dictionary.exported_symbols.iter());
+                for symbol in &dictionary.exported_symbols {
+                    budget.push(&mut symbols, symbol)?;
+                }
             } else if let Some(table) = self.get_huffman_table(num, globals) {
-                tables.push(table);
+                budget.push(&mut tables, table)?;
             } else if strict {
                 bail!(SegmentError::InvalidReference);
             }
@@ -842,7 +858,7 @@ fn decode_segment(
             )?;
 
             if let Some(region) = region {
-                page_state.store_region(seg.header.segment_number, region, state.budget);
+                page_state.store_region(seg.header.segment_number, region, state.budget)?;
             }
 
             if immediate {
@@ -898,8 +914,9 @@ fn decode_region_segment(
                 referred_segments,
                 globals,
                 strict,
+                state.budget,
             )?;
-            let header = text::parse(&mut reader, symbols.len() as u32, strict)?;
+            let header = text::parse(&mut reader, symbols.len() as u32, strict, state.budget)?;
 
             decode_region(
                 page_bitmap,
@@ -1027,13 +1044,18 @@ fn decode_dictionary_segment(
             state
                 .budget
                 .retain(dictionary.patterns.iter().map(Bitmap::memory_size).sum());
-            dictionaries.store_pattern_dictionary(seg.header.segment_number, dictionary);
+            state.budget.end_segment();
+            state.budget.push_retained(
+                &mut dictionaries.pattern_dictionaries,
+                (seg.header.segment_number, dictionary),
+            )?;
         }
         SegmentType::SymbolDictionary => {
             let (input_symbols, referred_tables) = dictionaries.get_symbols_and_tables(
                 &seg.header.referred_to_segments,
                 globals,
                 strict,
+                state.budget,
             )?;
 
             let retained_contexts = seg
@@ -1053,11 +1075,21 @@ fn decode_dictionary_segment(
                 state.budget,
                 state.cancel,
             )?;
-            dictionaries.store_symbol_dictionary(seg.header.segment_number, dictionary);
+            drop(input_symbols);
+            drop(referred_tables);
+            state.budget.end_segment();
+            state.budget.push_retained(
+                &mut dictionaries.symbol_dictionaries,
+                (seg.header.segment_number, dictionary),
+            )?;
         }
         SegmentType::Tables => {
-            let table = HuffmanTable::read_custom(&mut reader, strict)?;
-            dictionaries.store_huffman_table(seg.header.segment_number, table);
+            let table = HuffmanTable::read_custom(&mut reader, strict, state.budget)?;
+            state.budget.retain(table.memory_size());
+            state.budget.push_retained(
+                &mut dictionaries.huffman_tables,
+                (seg.header.segment_number, table),
+            )?;
         }
         SegmentType::Extension if strict => {
             let extension_type = reader.read_u32().ok_or(ParseError::UnexpectedEof)?;

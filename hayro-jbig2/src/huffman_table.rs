@@ -1,5 +1,5 @@
+use crate::memory::MemoryBudget;
 use alloc::borrow::Cow;
-use alloc::vec;
 use alloc::vec::Vec;
 use core::num::NonZeroU32;
 
@@ -12,23 +12,21 @@ include!("huffman_tables_generated.rs");
 pub(crate) struct HuffmanTable(Cow<'static, [HuffmanNode]>);
 
 impl HuffmanTable {
-    pub(crate) fn build(lines: &[TableLine]) -> Result<Self> {
+    pub(crate) fn build(lines: &[TableLine], budget: &mut MemoryBudget) -> Result<Self> {
         let max_prefix_length = lines.iter().map(|l| l.prefix_length).max().unwrap_or(0);
 
-        let mut nodes = vec![HuffmanNode::Intermediate([None; 2])];
+        let mut nodes = Vec::new();
+        budget.push(&mut nodes, HuffmanNode::Intermediate([None; 2]))?;
 
         // Prefix lengths go up to 255, so codes are bit vectors; `None` once a code overflows its length.
-        let mut current_code = Some(Vec::with_capacity(max_prefix_length as usize));
+        let mut current_code = Some([false; u8::MAX as usize]);
 
         for current_length in 1..=max_prefix_length {
-            if let Some(code) = &mut current_code {
-                code.push(false);
-            }
-
             for line in lines {
                 if line.prefix_length == current_length {
                     let code = current_code.as_mut().ok_or(HuffmanError::InvalidCode)?;
-                    insert_code(&mut nodes, code, line)?;
+                    let code = &mut code[..current_length as usize];
+                    insert_code(&mut nodes, code, line, budget)?;
 
                     match code.iter().rposition(|&bit| !bit) {
                         Some(i) => {
@@ -44,7 +42,11 @@ impl HuffmanTable {
         Ok(Self(Cow::Owned(nodes)))
     }
 
-    pub(crate) fn read_custom(reader: &mut Reader<'_>, strict: bool) -> Result<Self> {
+    pub(crate) fn read_custom(
+        reader: &mut Reader<'_>,
+        strict: bool,
+        budget: &mut MemoryBudget,
+    ) -> Result<Self> {
         let flags = reader.read_byte().ok_or(ParseError::UnexpectedEof)?;
 
         if strict && flags & 0x80 != 0 {
@@ -70,11 +72,10 @@ impl HuffmanTable {
                 .read_bits(range_length_bits)
                 .ok_or(HuffmanError::InvalidCode)? as u8;
 
-            lines.push(TableLine::new(
-                current_range_low,
-                prefix_length,
-                range_length,
-            ));
+            budget.push(
+                &mut lines,
+                TableLine::new(current_range_low, prefix_length, range_length),
+            )?;
 
             let range_size = 1_i64
                 .checked_shl(range_length as u32)
@@ -86,31 +87,49 @@ impl HuffmanTable {
                 i32::try_from(next_range_low).map_err(|_| HuffmanError::InvalidCode)?;
         }
 
-        lines.push(TableLine::lower(
-            i64::from(minimum_value) - 1,
-            reader
-                .read_bits(prefix_length_bits)
-                .ok_or(HuffmanError::InvalidCode)? as u8,
-            32,
-        ));
-
-        lines.push(TableLine::new(
-            maximum_value,
-            reader
-                .read_bits(prefix_length_bits)
-                .ok_or(HuffmanError::InvalidCode)? as u8,
-            32,
-        ));
-
-        if has_out_of_band {
-            lines.push(TableLine::oob(
+        budget.push(
+            &mut lines,
+            TableLine::lower(
+                i64::from(minimum_value) - 1,
                 reader
                     .read_bits(prefix_length_bits)
                     .ok_or(HuffmanError::InvalidCode)? as u8,
-            ));
+                32,
+            ),
+        )?;
+
+        budget.push(
+            &mut lines,
+            TableLine::new(
+                maximum_value,
+                reader
+                    .read_bits(prefix_length_bits)
+                    .ok_or(HuffmanError::InvalidCode)? as u8,
+                32,
+            ),
+        )?;
+
+        if has_out_of_band {
+            budget.push(
+                &mut lines,
+                TableLine::oob(
+                    reader
+                        .read_bits(prefix_length_bits)
+                        .ok_or(HuffmanError::InvalidCode)? as u8,
+                ),
+            )?;
         }
 
-        Self::build(&lines)
+        let table = Self::build(&lines, budget)?;
+        budget.release(lines.capacity() * size_of::<TableLine>());
+        Ok(table)
+    }
+
+    pub(crate) fn memory_size(&self) -> usize {
+        match &self.0 {
+            Cow::Borrowed(_) => 0,
+            Cow::Owned(nodes) => nodes.capacity() * size_of::<HuffmanNode>(),
+        }
     }
 
     pub(crate) fn decode(&self, reader: &mut Reader<'_>) -> Result<Option<i32>> {
@@ -243,7 +262,12 @@ struct LeafData {
     is_out_of_band: bool,
 }
 
-fn insert_code(nodes: &mut Vec<HuffmanNode>, code: &[bool], line: &TableLine) -> Result<()> {
+fn insert_code(
+    nodes: &mut Vec<HuffmanNode>,
+    code: &[bool],
+    line: &TableLine,
+    budget: &mut MemoryBudget,
+) -> Result<()> {
     let mut index = 0;
 
     for &bit in code {
@@ -255,8 +279,12 @@ fn insert_code(nodes: &mut Vec<HuffmanNode>, code: &[bool], line: &TableLine) ->
         index = match children[usize::from(bit)] {
             Some(child) => child.get() as usize,
             None => {
-                children[usize::from(bit)] = NonZeroU32::new(new_index as u32);
-                nodes.push(HuffmanNode::Intermediate([None; 2]));
+                let child = u32::try_from(new_index)
+                    .ok()
+                    .and_then(NonZeroU32::new)
+                    .ok_or(HuffmanError::InvalidCode)?;
+                children[usize::from(bit)] = Some(child);
+                budget.push(nodes, HuffmanNode::Intermediate([None; 2]))?;
                 new_index
             }
         };

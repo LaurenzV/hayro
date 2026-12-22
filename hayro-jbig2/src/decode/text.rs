@@ -34,10 +34,7 @@ pub(crate) fn decode(
         .params
         .refinement
         .map_or(0, |refinement| 1 << refinement.template.context_bits());
-    state.contexts.clear();
-    state
-        .contexts
-        .resize(num_gr_contexts, ArithmeticDecoderContext::default());
+    state.reset_contexts(num_gr_contexts)?;
 
     let mut reader;
     let mut decoder;
@@ -56,7 +53,7 @@ pub(crate) fn decode(
         }
         TextRegionCoding::Arithmetic => {
             decoder = ArithmeticDecoder::new(header.data);
-            contexts = TextRegionContexts::new(ceil_log2(symbols.len() as u32));
+            contexts = TextRegionContexts::new(ceil_log2(symbols.len() as u32), state.budget)?;
             TextCoding::Arithmetic {
                 decoder: &mut decoder,
                 contexts: &mut contexts,
@@ -79,6 +76,7 @@ pub(crate) fn parse<'a>(
     reader: &mut Reader<'a>,
     num_symbols: u32,
     strict: bool,
+    budget: &mut MemoryBudget,
 ) -> Result<TextRegionHeader<'a>> {
     let region_info = parse_region_segment_info(reader, strict)?;
 
@@ -121,7 +119,7 @@ pub(crate) fn parse<'a>(
     let coding = match table_flags {
         Some(table_flags) => TextRegionCoding::Huffman {
             table_flags,
-            symbol_ids: decode_symbol_id_huffman_table(reader, num_symbols)?,
+            symbol_ids: decode_symbol_id_huffman_table(reader, num_symbols, budget)?,
         },
         None => TextRegionCoding::Arithmetic,
     };
@@ -548,19 +546,19 @@ pub(crate) struct TextRegionContexts {
 }
 
 impl TextRegionContexts {
-    pub(crate) fn new(symbol_code_length: u32) -> Self {
-        Self {
-            iadt: IntegerDecoder::new(),
-            iafs: IntegerDecoder::new(),
-            iads: IntegerDecoder::new(),
-            iait: IntegerDecoder::new(),
-            iaid: SymbolIdDecoder::new(symbol_code_length),
-            iari: IntegerDecoder::new(),
-            iardw: IntegerDecoder::new(),
-            iardh: IntegerDecoder::new(),
-            iardx: IntegerDecoder::new(),
-            iardy: IntegerDecoder::new(),
-        }
+    pub(crate) fn new(symbol_code_length: u32, budget: &mut MemoryBudget) -> Result<Self> {
+        Ok(Self {
+            iadt: IntegerDecoder::new(budget)?,
+            iafs: IntegerDecoder::new(budget)?,
+            iads: IntegerDecoder::new(budget)?,
+            iait: IntegerDecoder::new(budget)?,
+            iaid: SymbolIdDecoder::new(symbol_code_length, budget)?,
+            iari: IntegerDecoder::new(budget)?,
+            iardw: IntegerDecoder::new(budget)?,
+            iardh: IntegerDecoder::new(budget)?,
+            iardx: IntegerDecoder::new(budget)?,
+            iardy: IntegerDecoder::new(budget)?,
+        })
     }
 
     fn get(&mut self, int: TextInt) -> &mut IntegerDecoder {
@@ -668,55 +666,85 @@ enum SymbolBitmap {
 fn decode_symbol_id_huffman_table(
     reader: &mut Reader<'_>,
     num_symbols: u32,
+    budget: &mut MemoryBudget,
 ) -> Result<HuffmanTable> {
-    let mut runcode_lines: Vec<TableLine> = Vec::with_capacity(35);
-    for runcode_idx in 0..35 {
+    let mut runcode_lines = [const { TableLine::new(0, 0, 0) }; 35];
+    for (idx, line) in runcode_lines.iter_mut().enumerate() {
         let prefix_length = reader.read_bits(4).ok_or(HuffmanError::InvalidCode)? as u8;
-        runcode_lines.push(TableLine::new(runcode_idx, prefix_length, 0));
+        *line = TableLine::new(idx as i32, prefix_length, 0);
     }
 
-    let runcode_table = HuffmanTable::build(&runcode_lines)?;
-    let mut symbol_code_lengths = Vec::with_capacity(num_symbols as usize);
-
-    while symbol_code_lengths.len() < num_symbols as usize {
-        let runcode = runcode_table.decode_no_oob(reader)? as u32;
-
-        match runcode {
-            0..=31 => {
-                symbol_code_lengths.push(runcode as u8);
-            }
+    let runcode_table = HuffmanTable::build(&runcode_lines, budget)?;
+    let num_symbols = num_symbols as usize;
+    budget.charge(num_symbols)?;
+    let mut symbol_code_lengths = Vec::with_capacity(num_symbols);
+    while symbol_code_lengths.len() < num_symbols {
+        let runcode = runcode_table.decode_no_oob(reader)?;
+        let (length, repeat) = match runcode {
+            0..=31 => (runcode as u8, 1),
             32 => {
-                let extra_bits = reader.read_bits(2).ok_or(HuffmanError::InvalidCode)? as usize;
-                let repeat = extra_bits + 3;
-                let previous_length = *symbol_code_lengths
+                let previous = *symbol_code_lengths
                     .last()
                     .ok_or(HuffmanError::InvalidCode)?;
-                symbol_code_lengths.extend(iter::repeat_n(previous_length, repeat));
+                (
+                    previous,
+                    reader.read_bits(2).ok_or(HuffmanError::InvalidCode)? as usize + 3,
+                )
             }
-            33 => {
-                let extra_bits = reader.read_bits(3).ok_or(HuffmanError::InvalidCode)? as usize;
-                let repeat = extra_bits + 3;
-                symbol_code_lengths.extend(iter::repeat_n(0, repeat));
-            }
-            34 => {
-                let extra_bits = reader.read_bits(7).ok_or(HuffmanError::InvalidCode)? as usize;
-                let repeat = extra_bits + 11;
-                symbol_code_lengths.extend(iter::repeat_n(0, repeat));
-            }
+            33 => (
+                0,
+                reader.read_bits(3).ok_or(HuffmanError::InvalidCode)? as usize + 3,
+            ),
+            34 => (
+                0,
+                reader.read_bits(7).ok_or(HuffmanError::InvalidCode)? as usize + 11,
+            ),
             _ => bail!(HuffmanError::InvalidCode),
+        };
+        if repeat > num_symbols - symbol_code_lengths.len() {
+            bail!(HuffmanError::InvalidCode);
         }
+        symbol_code_lengths.extend(iter::repeat_n(length, repeat));
     }
-
-    if symbol_code_lengths.len() != num_symbols as usize {
-        bail!(HuffmanError::InvalidCode);
-    }
-
     reader.align();
+    budget.release(runcode_table.memory_size());
+    drop(runcode_table);
 
-    let symbol_lines: Vec<TableLine> = symbol_code_lengths
-        .iter()
+    let line_bytes = num_symbols * size_of::<TableLine>();
+    budget.charge(line_bytes)?;
+    let symbol_lines: Vec<_> = symbol_code_lengths
+        .into_iter()
         .enumerate()
-        .map(|(symbol_idx, &prefix_length)| TableLine::new(symbol_idx as i32, prefix_length, 0))
+        .map(|(idx, prefix_length)| TableLine::new(idx as i32, prefix_length, 0))
         .collect();
-    HuffmanTable::build(&symbol_lines)
+    budget.release(num_symbols);
+    let table = HuffmanTable::build(&symbol_lines, budget)?;
+    budget.release(line_bytes);
+    Ok(table)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::DecodeError;
+
+    #[test]
+    fn text_symbol_id_table() {
+        let mut data = [0; 34];
+        data[3] = 1;
+        let num_symbols = 128;
+        let decode = |budget: &mut MemoryBudget| {
+            decode_symbol_id_huffman_table(&mut Reader::new(&data), num_symbols, budget)
+        };
+        let line_bytes = size_of::<TableLine>() * num_symbols as usize;
+        let peak = line_bytes + decode(&mut MemoryBudget::new(None)).unwrap().memory_size();
+        assert_eq!(
+            decode(&mut MemoryBudget::new(Some(peak - 1))).err(),
+            Some(DecodeError::MemoryLimitExceeded)
+        );
+        let mut budget = MemoryBudget::new(Some(peak));
+        let table = decode(&mut budget).unwrap();
+        budget.charge(peak - table.memory_size()).unwrap();
+        assert_eq!(budget.charge(1), Err(DecodeError::MemoryLimitExceeded));
+    }
 }

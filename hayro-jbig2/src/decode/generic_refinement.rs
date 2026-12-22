@@ -29,9 +29,7 @@ pub(crate) fn decode(
 
     let mut decoder = ArithmeticDecoder::new(data);
     let num_context_bits = header.refinement.template.context_bits();
-    ctx.contexts.clear();
-    ctx.contexts
-        .resize(1 << num_context_bits, ArithmeticDecoderContext::default());
+    ctx.reset_contexts(1 << num_context_bits)?;
 
     decode_bitmap(
         &mut decoder,

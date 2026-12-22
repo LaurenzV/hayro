@@ -1,7 +1,7 @@
 use alloc::vec::Vec;
 
 use crate::DecodeState;
-use crate::arithmetic_decoder::{ArithmeticDecoder, ArithmeticDecoderContext};
+use crate::arithmetic_decoder::ArithmeticDecoder;
 use crate::bitmap::{Bitmap, MAX_DIMENSION};
 use crate::cancel::{Cancel, row_mask};
 use crate::decode::Template;
@@ -99,11 +99,7 @@ fn decode_arithmetic(
 
     let mut decoder = ArithmeticDecoder::new(data);
     let cancel = ctx.cancel;
-    ctx.contexts.clear();
-    ctx.contexts.resize(
-        1 << template.context_bits(),
-        ArithmeticDecoderContext::default(),
-    );
+    ctx.reset_contexts(1 << template.context_bits())?;
 
     if skip_mask.is_none() {
         return decode_bitplanes(

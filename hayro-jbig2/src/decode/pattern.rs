@@ -1,6 +1,6 @@
 use super::{AdaptiveTemplatePixel, Template, generic};
 use crate::DecodeState;
-use crate::arithmetic_decoder::{ArithmeticDecoder, ArithmeticDecoderContext};
+use crate::arithmetic_decoder::ArithmeticDecoder;
 use crate::bitmap::{Bitmap, WORD_BITS, Word};
 use crate::cancel::{WORD_WORK, WorkCounter};
 use crate::error::{FormatError, OverflowError, ParseError, Result, bail};
@@ -39,11 +39,7 @@ pub(crate) fn decode(
         };
 
         let mut decoder = ArithmeticDecoder::new(header.data);
-        scratch.contexts.clear();
-        scratch.contexts.resize(
-            1 << header.template.context_bits(),
-            ArithmeticDecoderContext::default(),
-        );
+        scratch.reset_contexts(1 << header.template.context_bits())?;
 
         generic::decode_bitmap_arithmetic_coding(
             &mut collective_bitmap,
@@ -56,7 +52,15 @@ pub(crate) fn decode(
         )?;
     }
 
-    let mut patterns = Vec::with_capacity(num_patterns as usize);
+    let count = num_patterns as usize;
+    let bytes = count
+        .checked_mul(size_of::<Bitmap>())
+        .ok_or(crate::DecodeError::MemoryLimitExceeded)?;
+    scratch.budget.charge(bytes)?;
+    let mut patterns = Vec::new();
+    patterns
+        .try_reserve_exact(count)
+        .map_err(|_| crate::DecodeError::MemoryLimitExceeded)?;
 
     let src_stride = collective_bitmap.stride;
 
@@ -69,6 +73,7 @@ pub(crate) fn decode(
         work.add(pattern_work, scratch.cancel)?;
 
         let start_x = gray * pattern_width;
+        scratch.budget.release(size_of::<Bitmap>());
         let mut pattern = Bitmap::new(pattern_width, pattern_height, scratch.budget)?;
 
         let src_word_idx = start_x / WORD_BITS;
