@@ -16,10 +16,11 @@ fn decompress(data: &[u8]) -> Option<Vec<u8>> {
     let mut consumed = 0;
     let mut out = Vec::new();
     let mut written = 0;
+    let initial = data.len().clamp(512, 32 * 1024);
 
     // TODO: Limit the size of the output, as tiny streams can decompress to gigabytes.
     loop {
-        out.resize((out.len() * 2).max(INITIAL_SIZE), 0);
+        out.resize((out.len() * 2).max(initial), 0);
 
         let result = BrotliDecompressStream(
             &mut available_in,
@@ -70,5 +71,3 @@ impl<T> SliceWrapperMut<T> for Buffer<T> {
         &mut self.0
     }
 }
-
-const INITIAL_SIZE: usize = 32 * 1024;
