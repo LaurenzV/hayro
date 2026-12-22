@@ -376,6 +376,7 @@ impl<'a> Resources<'a> {
 }
 
 pub(crate) mod cached {
+    use crate::object::dict::keys::PAGES;
     use crate::page::Pages;
     use crate::xref::XRef;
     use core::ops::Deref;
@@ -405,8 +406,8 @@ pub(crate) mod cached {
             let xref_reference: &'static XRef = unsafe { core::mem::transmute(xref.deref()) };
 
             let pages = xref_reference
-                .get(xref.trailer_data().pages_ref)
-                .and_then(|p| Pages::new(&p, xref_reference))
+                .root()
+                .and_then(|root| Pages::new(&root.get(PAGES)?, xref_reference))
                 .or_else(|| Pages::new_brute_force(xref_reference))?;
 
             Some(Self { pages, _xref: xref })

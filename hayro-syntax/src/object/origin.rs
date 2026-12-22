@@ -32,15 +32,6 @@ impl<'a> Origin<'a> {
     }
 
     #[inline]
-    pub(crate) fn with_id(mut self, new_id: ObjectIdentifier) -> Self {
-        if let Self::File { id, .. } = &mut self {
-            *id = Some(new_id);
-        }
-
-        self
-    }
-
-    #[inline]
     pub(crate) fn id(self) -> Option<ObjectIdentifier> {
         match self {
             Self::File { id, .. } => id,

@@ -2,7 +2,6 @@
 
 use crate::PdfData;
 use crate::crypto::{DecryptionError, DecryptionTarget, Decryptor};
-use crate::data::Data;
 use crate::metadata::Metadata;
 use crate::object::dict::keys::{
     AUTHOR, CATALOG, CREATION_DATE, CREATOR, ENCRYPT, FIRST, ID, INDEX, INFO, KEYWORDS, LENGTH,
@@ -11,12 +10,11 @@ use crate::object::dict::keys::{
 };
 use crate::object::stream::skip_stream_start;
 use crate::object::{
-    self, Array, DateTime, Dict, FromObject, MaybeRef, Name, Object, ObjectIdentifier, Origin,
-    Stream,
+    self, Array, DateTime, Dict, FromObject, Name, Object, ObjectIdentifier, Origin, Stream,
 };
-use crate::pdf::PdfVersion;
+use crate::pdf::{LoadPdfError, PdfVersion};
 use crate::reader::Reader;
-use crate::sync::{Arc, FxHashMap, RwLock, RwLockExt};
+use crate::sync::{FxHashMap, FxHashSet, OnceLock};
 use crate::trivia::is_white_space_character;
 use crate::util::{find_needle, findr_needle};
 use alloc::boxed::Box;
@@ -24,7 +22,8 @@ use alloc::collections::BTreeSet;
 use alloc::vec;
 use alloc::vec::Vec;
 use core::cmp::max;
-use core::ops::{Deref, Range};
+use core::fmt::{Debug, Formatter};
+use core::ops::Range;
 
 const XREF_ENTRY_LEN: usize = 20;
 
@@ -34,8 +33,15 @@ const MAX_XREF_CHAIN_DEPTH: usize = 256;
 const MAX_OBJECT_STREAM_DEPTH: u8 = 32;
 
 /// An xref table.
-#[derive(Debug, Clone)]
-pub struct XRef(Arc<Repr>);
+pub struct XRef {
+    data: PdfData,
+    table: Table,
+    // Built from the objects in the file once an entry of `table` turns out to be wrong.
+    repaired: OnceLock<Table>,
+    decryptor: Option<Decryptor>,
+    trailer_offset: Option<usize>,
+    root_id: ObjectIdentifier,
+}
 
 impl XRef {
     /// Return the object with the given identifier.
@@ -45,37 +51,57 @@ impl XRef {
 
     /// Return the object ID of the root dictionary.
     pub fn root_id(&self) -> ObjectIdentifier {
-        self.trailer_data().root_ref
+        self.root_id
     }
 
     /// Whether the PDF has optional content groups.
     pub fn has_optional_content_groups(&self) -> bool {
-        self.0.has_ocgs
+        self.root()
+            .is_some_and(|root| root.get::<Dict<'_>>(OCPROPERTIES).is_some())
+    }
+
+    pub(crate) fn new(data: &PdfData, password: &[u8]) -> Result<Self, LoadPdfError> {
+        match Self::read(data, password) {
+            Err(LoadPdfError::Invalid) => {
+                let mut xref = Self::with_table(data, Table::default());
+                xref.rebuild(password)?;
+                xref.check_root()?;
+
+                Ok(xref)
+            }
+            result => result,
+        }
     }
 
     pub(crate) fn len(&self) -> usize {
-        self.0.map.get().xref_map.len()
+        self.current_table().entries.len()
     }
 
-    pub(crate) fn trailer_data(&self) -> &TrailerData {
-        &self.0.trailer_data
+    pub(crate) fn root(&self) -> Option<Dict<'_>> {
+        self.get(self.root_id)
     }
 
-    pub(crate) fn metadata(&self) -> &Metadata {
-        &self.0.metadata
+    pub(crate) fn version(&self) -> Option<PdfVersion> {
+        PdfVersion::from_bytes(&self.root()?.get::<Name<'_>>(VERSION)?)
+    }
+
+    pub(crate) fn metadata(&self) -> Metadata {
+        self.trailer()
+            .and_then(|trailer| trailer.get::<Dict<'_>>(INFO))
+            .map(|info| parse_metadata(&info))
+            .unwrap_or_default()
     }
 
     pub(crate) fn objects(&self) -> impl IntoIterator<Item = Object<'_>> + '_ {
-        let locked = self.0.map.get();
-        let mut elements = locked
-            .xref_map
+        let entries = &self.current_table().entries;
+        let mut elements = entries
             .iter()
             .map(|(id, e)| {
                 let offset = match e {
                     EntryType::Normal(o) => (*o, 0),
                     EntryType::ObjStream(id, index) => {
                         if let Some(EntryType::Normal(offset)) =
-                            locked.xref_map.get(&ObjectIdentifier::new(*id, 0))
+                            entries.get(&ObjectIdentifier::new(*id, 0))
                         {
                             (*offset, *index)
                         } else {
@@ -95,7 +121,7 @@ impl XRef {
 
     #[inline]
     pub(crate) fn is_encrypted(&self) -> bool {
-        self.0.decryptor.is_some()
+        self.decryptor.is_some()
     }
 
     #[inline]
@@ -105,7 +131,7 @@ impl XRef {
         data: &[u8],
         target: DecryptionTarget<'_>,
     ) -> Option<Vec<u8>> {
-        self.0.decryptor.as_ref()?.decrypt(id, data, target)
+        self.decryptor.as_ref()?.decrypt(id, data, target)
     }
 
     pub(crate) fn load<'a>(
@@ -114,242 +140,277 @@ impl XRef {
         object_stream_depth: u8,
         read: ReadObject<'a>,
     ) -> Option<Object<'a>> {
-        let repr = &self.0;
-
-        // The flag must describe the map this entry came from.
-        let (entry, was_repaired) = {
-            let locked = repr.map.get();
-            (*locked.xref_map.get(&id)?, locked.repaired)
-        };
-
-        match entry {
-            EntryType::Normal(offset) => {
-                let origin = Origin::File {
-                    xref: self,
-                    id: Some(id),
-                    in_object_stream: false,
-                    object_stream_depth,
-                };
-                let mut r = Reader::new_with(repr.data.get().as_ref(), offset);
-                // Some producers point the offset at the EOL before the object.
-                r.skip_white_spaces_and_comments();
-
-                if ObjectIdentifier::read_header(&mut r) == Some(id) {
-                    r.skip_white_spaces_and_comments();
-
-                    if let Some(object) = read(&mut r, origin) {
-                        return Some(object);
-                    }
-                }
-            }
-            EntryType::ObjStream(obj_stream_number, index) => {
-                let obj_stream_id = ObjectIdentifier::new(obj_stream_number, 0);
-
-                if object_stream_depth >= MAX_OBJECT_STREAM_DEPTH
-                    || !matches!(
-                        repr.map.get().xref_map.get(&obj_stream_id),
-                        Some(EntryType::Normal(_))
-                    )
-                {
-                    return None;
-                }
-
-                let object_stream = repr.data.object_stream(
-                    obj_stream_id,
-                    self,
-                    was_repaired,
-                    object_stream_depth + 1,
-                )?;
-
-                if object_stream.obj_number(index) == Some(id.obj_number) {
-                    let origin = Origin::File {
-                        xref: self,
-                        id: Some(id),
-                        in_object_stream: true,
-                        object_stream_depth,
-                    };
-
-                    return object_stream.get(index, origin);
-                }
-            }
+        if self.repaired.get().is_none()
+            && let Ok(object) = self.load_from(&self.table, id, object_stream_depth, read)
+        {
+            return object;
         }
 
-        if was_repaired {
-            return None;
-        }
-
-        self.repair();
-        self.load(id, object_stream_depth, read)
+        self.load_from(self.repair(), id, object_stream_depth, read)
+            .ok()?
     }
 
-    fn new(
-        data: PdfData,
-        xref_map: XrefMap,
-        input: XRefInput<'_>,
-        repaired: bool,
-        password: &[u8],
-    ) -> Result<Self, XRefError> {
-        // The trailer can only be resolved once the xref exists.
-        let trailer_data = TrailerData::dummy();
+    fn read(data: &PdfData, password: &[u8]) -> Result<Self, LoadPdfError> {
+        let mut table = Table::default();
+        let trailer_offset = find_last_xref_pos(data.as_ref())
+            .and_then(|pos| populate_xref_impl(data.as_ref(), pos, &mut table))
+            .ok_or(LoadPdfError::Invalid)?;
 
-        let mut xref = Self(Arc::new(Repr {
-            data: Arc::new(Data::new(data)),
-            map: Arc::new(RwLock::new(MapRepr { xref_map, repaired })),
-            decryptor: None,
-            has_ocgs: false,
-            metadata: Arc::new(Metadata::default()),
-            trailer_data,
-            password: password.to_vec(),
-        }));
+        let mut xref = Self::with_table(data, table);
+        xref.trailer_offset = Some(trailer_offset);
+        xref.set_up_decryption(password)?;
+        xref.root_id = xref
+            .trailer()
+            .and_then(|trailer| trailer.get_ref(ROOT))
+            .ok_or(LoadPdfError::Invalid)?
+            .into();
 
-        // Read the trailer twice so the catalog can be in an encrypted object stream.
-
-        let mut decryptor = {
-            match input {
-                XRefInput::TrailerDictData(trailer_dict_data) => {
-                    let mut r = Reader::new(trailer_dict_data);
-
-                    let trailer_dict =
-                        Dict::read(&mut r, Origin::file(&xref)).ok_or(XRefError::Unknown)?;
-
-                    get_decryptor(&trailer_dict, password)?
-                }
-                XRefInput::RootRef(_) => None,
-            }
-        };
-
-        let repr = Arc::make_mut(&mut xref.0);
-        repr.decryptor = decryptor.clone().map(Arc::new);
-        // Object streams loaded before decryption was set up are unusable.
-        repr.data = Arc::new(Data::new(repr.data.get().clone()));
-
-        let (trailer_data, has_ocgs, metadata) = match input {
-            XRefInput::TrailerDictData(trailer_dict_data) => {
-                let mut r = Reader::new(trailer_dict_data);
-
-                let trailer_dict =
-                    Dict::read(&mut r, Origin::file(&xref)).ok_or(XRefError::Unknown)?;
-
-                let root_ref = trailer_dict.get_ref(ROOT).ok_or(XRefError::Unknown)?;
-                let root = trailer_dict
-                    .get::<Dict<'_>>(ROOT)
-                    .ok_or(XRefError::Unknown)?;
-                let metadata = trailer_dict
-                    .get::<Dict<'_>>(INFO)
-                    .map(|d| parse_metadata(&d))
-                    .unwrap_or_default();
-                let pages_ref = root.get_ref(PAGES).ok_or(XRefError::Unknown)?;
-                let has_ocgs = root.get::<Dict<'_>>(OCPROPERTIES).is_some();
-
-                if let Some(decryptor) = &mut decryptor
-                    && let Some(metadata_ref) = root.get_ref(METADATA)
-                {
-                    decryptor.set_metadata_id(metadata_ref.into());
-                }
-
-                let version = root
-                    .get::<Name<'_>>(VERSION)
-                    .and_then(|v| PdfVersion::from_bytes(v.deref()));
-
-                let td = TrailerData {
-                    pages_ref: pages_ref.into(),
-                    root_ref: root_ref.into(),
-                    version,
-                };
-
-                (td, has_ocgs, metadata)
-            }
-            XRefInput::RootRef(root_ref) => {
-                let root = xref.get::<Dict<'_>>(root_ref).ok_or(XRefError::Unknown)?;
-                let pages_ref = root.get_ref(PAGES).ok_or(XRefError::Unknown)?;
-
-                let td = TrailerData {
-                    pages_ref: pages_ref.into(),
-                    root_ref,
-                    version: None,
-                };
-
-                (td, false, Metadata::default())
-            }
-        };
-
-        let repr = Arc::make_mut(&mut xref.0);
-        repr.trailer_data = trailer_data;
-        repr.decryptor = decryptor.map(Arc::new);
-        repr.has_ocgs = has_ocgs;
-        repr.metadata = Arc::new(metadata);
+        xref.check_root()?;
 
         Ok(xref)
     }
 
-    fn repair(&self) {
-        let r = &self.0;
-        let mut locked = r.map.put();
-        if locked.repaired {
-            return;
+    fn rebuild(&mut self, password: &[u8]) -> Result<(), LoadPdfError> {
+        let scan = Scan::new(self.data.as_ref());
+        self.index(&scan);
+        let mut found_root = self.find_root(&scan);
+
+        if self.trailer_offset.is_none() {
+            self.trailer_offset = scan.trailer_offsets.iter().copied().rfind(|offset| {
+                self.trailer_at(*offset)
+                    .is_some_and(|trailer| trailer.contains_key(ENCRYPT))
+            });
         }
 
-        let (xref_map, _) = fallback_xref_map(r.data.get(), &r.password);
-        locked.xref_map = xref_map;
-        locked.repaired = true;
+        if self
+            .trailer()
+            .is_some_and(|trailer| trailer.contains_key(ENCRYPT))
+        {
+            self.set_up_decryption(password)?;
+            // More object streams can be read now.
+            self.index(&scan);
+            found_root |= self.find_root(&scan);
+        }
+
+        found_root.then_some(()).ok_or(LoadPdfError::Invalid)
     }
-}
 
-pub(crate) fn root_xref(data: PdfData, password: &[u8]) -> Result<XRef, XRefError> {
-    let mut xref_map = FxHashMap::default();
-    let xref_pos = find_last_xref_pos(data.as_ref()).ok_or(XRefError::Unknown)?;
-    let trailer =
-        populate_xref_impl(data.as_ref(), xref_pos, &mut xref_map).ok_or(XRefError::Unknown)?;
+    fn index(&mut self, scan: &Scan) {
+        self.repaired = OnceLock::from(Table {
+            entries: scan.entries.clone(),
+            object_streams: FxHashMap::default(),
+        });
 
-    XRef::new(
-        data.clone(),
-        xref_map,
-        XRefInput::TrailerDictData(trailer),
-        false,
-        password,
-    )
-}
+        let mut visited = FxHashSet::default();
+        let object_streams = scan
+            .object_streams
+            .iter()
+            .rev()
+            .filter(|id| visited.insert(**id))
+            .filter_map(|id| Some((id, ObjectStream::new(&self.get(*id)?)?.members)))
+            .collect::<Vec<_>>();
 
-pub(crate) fn fallback(data: PdfData, password: &[u8]) -> Option<XRef> {
-    let (xref_map, xref_input) = fallback_xref_map(&data, password);
+        if let Some(table) = self.repaired.get_mut() {
+            // Later object streams take precedence, but not over uncompressed objects.
+            for (stream_id, members) in object_streams {
+                for (index, (obj_number, range)) in members.iter().enumerate().rev() {
+                    let id = ObjectIdentifier::new(*obj_number, 0);
 
-    if let Some(xref_input) = xref_input {
-        XRef::new(data.clone(), xref_map, xref_input, true, password).ok()
-    } else {
-        None
+                    if range.is_some() && !table.entries.contains_key(&id) {
+                        let entry = EntryType::ObjStream(stream_id.obj_number, index as u32);
+                        table.insert(id, entry);
+                    }
+                }
+            }
+        }
     }
-}
 
-#[derive(Debug, Copy, Clone)]
-pub(crate) enum XRefError {
-    Unknown,
-    Encryption(DecryptionError),
-}
+    fn find_root(&mut self, scan: &Scan) -> bool {
+        let mut visited = FxHashSet::default();
+        let trailer = scan.trailer_offsets.iter().rev().find_map(|offset| {
+            let root_id = self.trailer_at(*offset)?.get_ref(ROOT)?.into();
 
-#[derive(Debug, Copy, Clone)]
-pub(crate) struct TrailerData {
-    pub(crate) pages_ref: ObjectIdentifier,
-    pub(crate) root_ref: ObjectIdentifier,
-    pub(crate) version: Option<PdfVersion>,
-}
+            if !visited.insert(root_id) {
+                return None;
+            }
 
-impl TrailerData {
-    fn dummy() -> Self {
+            let root = self.get::<Dict<'_>>(root_id)?;
+
+            root.contains_key(PAGES).then_some((*offset, root_id))
+        });
+
+        if let Some((trailer_offset, root_id)) = trailer {
+            self.trailer_offset = Some(trailer_offset);
+            self.root_id = root_id;
+        } else if let Some(root_id) = scan.root_id {
+            self.root_id = root_id;
+        } else {
+            return false;
+        }
+
+        true
+    }
+
+    fn with_table(data: &PdfData, table: Table) -> Self {
         Self {
-            pages_ref: ObjectIdentifier::new(0, 0),
-            root_ref: ObjectIdentifier::new(0, 0),
-            version: None,
+            data: data.clone(),
+            table,
+            repaired: OnceLock::new(),
+            decryptor: None,
+            trailer_offset: None,
+            root_id: ObjectIdentifier::new(0, 0),
         }
+    }
+
+    fn set_up_decryption(&mut self, password: &[u8]) -> Result<(), DecryptionError> {
+        self.decryptor = match self.trailer() {
+            Some(trailer) => get_decryptor(&trailer, password)?,
+            None => None,
+        };
+
+        if self.decryptor.is_some() {
+            // Object streams loaded before decryption was set up are unusable.
+            self.table.clear_object_streams();
+            self.repaired.take();
+        }
+
+        Ok(())
+    }
+
+    fn check_root(&mut self) -> Result<(), LoadPdfError> {
+        let root = self.root().ok_or(LoadPdfError::Invalid)?;
+        root.get_ref(PAGES).ok_or(LoadPdfError::Invalid)?;
+        let metadata_ref = root.get_ref(METADATA);
+
+        if let Some(decryptor) = &mut self.decryptor
+            && let Some(metadata_ref) = metadata_ref
+        {
+            decryptor.set_metadata_id(metadata_ref.into());
+        }
+
+        Ok(())
+    }
+
+    fn trailer(&self) -> Option<Dict<'_>> {
+        self.trailer_at(self.trailer_offset?)
+    }
+
+    fn trailer_at(&self, offset: usize) -> Option<Dict<'_>> {
+        let mut r = Reader::new_with(self.data.as_ref(), offset);
+
+        Dict::read(&mut r, Origin::file(self))
+    }
+
+    fn current_table(&self) -> &Table {
+        self.repaired.get().unwrap_or(&self.table)
+    }
+
+    fn repair(&self) -> &Table {
+        self.repaired.get_or_init(|| {
+            let mut xref = Self::with_table(&self.data, Table::default());
+            xref.decryptor = self.decryptor.clone();
+            xref.index(&Scan::new(self.data.as_ref()));
+
+            xref.repaired.into_inner().unwrap_or_default()
+        })
+    }
+
+    fn load_from<'a>(
+        &'a self,
+        table: &'a Table,
+        id: ObjectIdentifier,
+        object_stream_depth: u8,
+        read: ReadObject<'a>,
+    ) -> Result<Option<Object<'a>>, WrongEntry> {
+        let Some(entry) = table.entries.get(&id) else {
+            return Ok(None);
+        };
+
+        let origin = Origin::File {
+            xref: self,
+            id: Some(id),
+            in_object_stream: matches!(entry, EntryType::ObjStream(..)),
+            object_stream_depth,
+        };
+
+        match *entry {
+            EntryType::Normal(offset) => {
+                let mut r = Reader::new_with(self.data.as_ref(), offset);
+                // Some producers point the offset at the EOL before the object.
+                r.skip_white_spaces_and_comments();
+
+                if ObjectIdentifier::read_header(&mut r) != Some(id) {
+                    return Err(WrongEntry);
+                }
+
+                r.skip_white_spaces_and_comments();
+
+                Ok(read(&mut r, origin))
+            }
+            EntryType::ObjStream(obj_stream_number, index) => {
+                let Some(object_stream) =
+                    self.object_stream(table, obj_stream_number, object_stream_depth)?
+                else {
+                    return Ok(None);
+                };
+
+                if object_stream.obj_number(index) != Some(id.obj_number) {
+                    return Err(WrongEntry);
+                }
+
+                Ok(object_stream.get(index, origin))
+            }
+        }
+    }
+
+    fn object_stream<'a>(
+        &'a self,
+        table: &'a Table,
+        obj_number: u32,
+        depth: u8,
+    ) -> Result<Option<&'a ObjectStream>, WrongEntry> {
+        let Some(cached) = table.object_streams.get(&obj_number) else {
+            return Ok(None);
+        };
+
+        if cached.get().is_none() {
+            let id = ObjectIdentifier::new(obj_number, 0);
+
+            if depth >= MAX_OBJECT_STREAM_DEPTH
+                || !matches!(table.entries.get(&id), Some(EntryType::Normal(_)))
+            {
+                return Ok(None);
+            }
+
+            // Not in `get_or_init`, because this can load the same object stream again.
+            let object_stream = self
+                .load_from(table, id, depth + 1, Object::read_indirect)?
+                .and_then(|object| ObjectStream::new(&object.cast()?));
+
+            let _ = cached.set(object_stream);
+        }
+
+        Ok(cached.get().and_then(Option::as_ref))
     }
 }
 
-pub(crate) struct ObjectStream {
+impl Debug for XRef {
+    fn fmt(&self, f: &mut Formatter<'_>) -> core::fmt::Result {
+        write!(f, "XRef {{ ... }}")
+    }
+}
+
+pub(crate) type ReadObject<'a> = fn(&mut Reader<'a>, Origin<'a>) -> Option<Object<'a>>;
+
+struct WrongEntry;
+
+struct ObjectStream {
     data: Vec<u8>,
     members: Vec<(u32, Option<Range<usize>>)>,
 }
 
 impl ObjectStream {
-    pub(crate) fn new(stream: &Stream<'_>) -> Option<Self> {
+    fn new(stream: &Stream<'_>) -> Option<Self> {
         let data = stream.decoded_data().ok()?.into_owned();
         let members = Self::read_members(stream, &data).unwrap_or_default();
 
@@ -404,37 +465,107 @@ impl ObjectStream {
     }
 }
 
-pub(crate) type ReadObject<'a> = fn(&mut Reader<'a>, Origin<'a>) -> Option<Object<'a>>;
-
-type XrefMap = FxHashMap<ObjectIdentifier, EntryType>;
-
-#[derive(Debug, Copy, Clone)]
-enum XRefInput<'a> {
-    TrailerDictData(&'a [u8]),
-    RootRef(ObjectIdentifier),
+#[derive(Default)]
+struct Table {
+    entries: FxHashMap<ObjectIdentifier, EntryType>,
+    // One slot for each object stream that `entries` refers to.
+    object_streams: FxHashMap<u32, OnceLock<Option<ObjectStream>>>,
 }
 
-#[derive(Debug, Clone)]
-struct Repr {
-    data: Arc<Data>,
-    map: Arc<RwLock<MapRepr>>,
-    metadata: Arc<Metadata>,
-    decryptor: Option<Arc<Decryptor>>,
-    has_ocgs: bool,
-    password: Vec<u8>,
-    trailer_data: TrailerData,
-}
+impl Table {
+    fn insert(&mut self, id: ObjectIdentifier, entry: EntryType) {
+        if let EntryType::ObjStream(obj_stream_number, _) = entry {
+            self.object_streams.entry(obj_stream_number).or_default();
+        }
 
-#[derive(Debug)]
-struct MapRepr {
-    xref_map: XrefMap,
-    repaired: bool,
+        self.entries.insert(id, entry);
+    }
+
+    fn clear_object_streams(&mut self) {
+        for object_stream in self.object_streams.values_mut() {
+            object_stream.take();
+        }
+    }
 }
 
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]
 enum EntryType {
     Normal(usize),
     ObjStream(u32, u32),
+}
+
+#[derive(Default)]
+struct Scan {
+    entries: FxHashMap<ObjectIdentifier, EntryType>,
+    trailer_offsets: Vec<usize>,
+    object_streams: Vec<ObjectIdentifier>,
+    root_id: Option<ObjectIdentifier>,
+}
+
+impl Scan {
+    fn new(data: &[u8]) -> Self {
+        let mut scan = Self::default();
+        let mut r = Reader::new(data);
+        let mut last_id = None;
+        let mut more_stream_ends = true;
+
+        while let Some(first) = r.peek_byte() {
+            let offset = r.offset();
+
+            if first.is_ascii_digit()
+                && let Some(id) = ObjectIdentifier::read_header(&mut r)
+            {
+                let mut body = r.clone();
+                body.skip_white_spaces_and_comments();
+
+                if Object::skip(&mut body, true).is_some() {
+                    scan.entries.insert(id, EntryType::Normal(offset));
+                    last_id = Some(id);
+                }
+            } else if first == b'<'
+                && let Some(dict) = r.attempt(|r| Dict::read(r, Origin::Detached))
+            {
+                if dict.contains_key(ROOT) {
+                    scan.trailer_offsets.push(offset);
+                }
+
+                let dict_type = dict.get::<Name<'_>>(TYPE);
+
+                if dict_type.as_deref() == Some(CATALOG) {
+                    scan.root_id = last_id;
+                }
+
+                let mut stream_data = r.clone();
+
+                if skip_stream_start(&mut stream_data).is_none() {
+                    continue;
+                }
+
+                if dict_type.as_deref() == Some(OBJ_STM) {
+                    scan.object_streams.extend(last_id);
+                }
+
+                // Stream data can contain `<<` by chance, which would be read as a dict.
+                let end = stream_end_from_length(&stream_data, &dict).or_else(|| {
+                    let end = more_stream_ends.then(|| find_stream_end(&stream_data))?;
+                    more_stream_ends = end.is_some();
+                    end
+                });
+
+                if let Some(end) = end {
+                    r.jump(end);
+                }
+            } else {
+                r.forward_while(|b| !is_white_space_character(b));
+
+                if r.offset() == offset {
+                    r.forward();
+                }
+            }
+        }
+
+        scan
+    }
 }
 
 fn find_last_xref_pos(data: &[u8]) -> Option<usize> {
@@ -447,7 +578,10 @@ fn find_last_xref_pos(data: &[u8]) -> Option<usize> {
     finder.read_integer()
 }
 
-fn get_decryptor(trailer_dict: &Dict<'_>, password: &[u8]) -> Result<Option<Decryptor>, XRefError> {
+fn get_decryptor(
+    trailer_dict: &Dict<'_>,
+    password: &[u8],
+) -> Result<Option<Decryptor>, DecryptionError> {
     let Some(encryption_dict) = trailer_dict.get::<Dict<'_>>(ENCRYPT) else {
         return Ok(None);
     };
@@ -458,9 +592,7 @@ fn get_decryptor(trailer_dict: &Dict<'_>, password: &[u8]) -> Result<Option<Decr
         .map(|id| id.to_vec())
         .unwrap_or_default();
 
-    Decryptor::new(&encryption_dict, &id, password)
-        .map(Some)
-        .map_err(XRefError::Encryption)
+    Decryptor::new(&encryption_dict, &id, password).map(Some)
 }
 
 fn parse_metadata(info_dict: &Dict<'_>) -> Metadata {
@@ -492,194 +624,6 @@ fn parse_metadata(info_dict: &Dict<'_>) -> Metadata {
     }
 }
 
-fn fallback_xref_map<'a>(data: &'a PdfData, password: &[u8]) -> (XrefMap, Option<XRefInput<'a>>) {
-    fallback_xref_map_inner(data, Origin::Detached, true, password)
-}
-
-fn fallback_xref_map_inner<'a>(
-    data: &'a PdfData,
-    mut origin: Origin<'a>,
-    recurse: bool,
-    password: &[u8],
-) -> (XrefMap, Option<XRefInput<'a>>) {
-    let mut xref_map = FxHashMap::default();
-    let mut trailer_dicts = vec![];
-    let mut root_ref = None;
-
-    let mut r = Reader::new(data.as_ref());
-
-    let mut last_obj_num = None;
-    let mut more_stream_ends = true;
-
-    loop {
-        let cur_pos = r.offset();
-
-        let mut old_r = r.clone();
-
-        if r.peek_byte().is_some_and(|b: u8| b.is_ascii_digit()) {
-            if let Some(obj_id) = ObjectIdentifier::read_header(&mut r) {
-                let mut cloned = r.clone();
-                cloned.skip_white_spaces_and_comments();
-                if Object::skip(&mut cloned, true).is_some() {
-                    xref_map.insert(obj_id, EntryType::Normal(cur_pos));
-                    last_obj_num = Some(obj_id);
-                    origin = origin.with_id(obj_id);
-                }
-            } else {
-                r.forward_while(|b| !is_white_space_character(b));
-            }
-        } else {
-            if r.peek_tag(b"<<").is_some()
-                && let Some(dict) = r.attempt(|r| Dict::read(r, origin))
-            {
-                let mut stream_data = r.clone();
-                let followed_by_stream = skip_stream_start(&mut stream_data).is_some();
-
-                if dict.contains_key(ROOT) {
-                    trailer_dicts.push(dict.clone());
-                }
-
-                let dict_type = dict.get::<Name<'_>>(TYPE);
-
-                if dict_type.as_deref() == Some(CATALOG) {
-                    root_ref = last_obj_num;
-                }
-
-                if followed_by_stream
-                    && dict_type.as_deref() == Some(OBJ_STM)
-                    && let Some(stream) = Object::read_indirect(&mut old_r, origin)
-                        .and_then(Object::cast::<Stream<'_>>)
-                    && let Some(last_obj_num) = last_obj_num
-                    && let Some(obj_stream) = ObjectStream::new(&stream)
-                {
-                    for (idx, (obj_num, range)) in obj_stream.members.iter().enumerate() {
-                        if range.is_none() {
-                            continue;
-                        }
-
-                        let id = ObjectIdentifier::new(*obj_num, 0);
-
-                        if xref_map
-                            .get(&id)
-                            .is_none_or(|e| !matches!(e, &EntryType::Normal(_)))
-                        {
-                            xref_map.insert(
-                                id,
-                                EntryType::ObjStream(last_obj_num.obj_number, idx as u32),
-                            );
-                        }
-                    }
-                }
-
-                // Stream data can contain `<<` by chance, which would be probed as a dict.
-                if followed_by_stream {
-                    let end = stream_end_from_length(&stream_data, &dict).or_else(|| {
-                        let end = more_stream_ends.then(|| find_stream_end(&stream_data))?;
-                        more_stream_ends = end.is_some();
-                        end
-                    });
-
-                    if let Some(end) = end {
-                        r.jump(end);
-                    }
-                }
-            } else {
-                let old_pos = r.offset;
-                r.forward_while(|b| !is_white_space_character(b));
-                if r.offset == old_pos {
-                    r.read_byte();
-                }
-            }
-        }
-
-        if r.at_end() {
-            break;
-        }
-    }
-
-    let mut trailer_dict = None;
-
-    for dict in trailer_dicts {
-        let Some(root) = dict.get_raw(ROOT) else {
-            continue;
-        };
-
-        let has_catalog = match root {
-            MaybeRef::Ref(r) => match xref_map.get(&r.into()) {
-                Some(EntryType::Normal(offset)) => {
-                    read_indirect_at(data, *offset, origin).is_some_and(is_catalog)
-                }
-                Some(EntryType::ObjStream(obj_num, idx)) => {
-                    if let Some(EntryType::Normal(offset)) =
-                        xref_map.get(&ObjectIdentifier::new(*obj_num, 0))
-                        && let Some(stream) = read_indirect_at(data, *offset, origin)
-                            .and_then(Object::cast::<Stream<'_>>)
-                        && let Some(object_stream) = ObjectStream::new(&stream)
-                    {
-                        object_stream.get(*idx, origin).is_some_and(is_catalog)
-                    } else {
-                        false
-                    }
-                }
-                None => false,
-            },
-            MaybeRef::NotRef(object) => is_catalog(object),
-        };
-
-        if has_catalog {
-            trailer_dict = Some(dict);
-        }
-    }
-
-    let has_encryption = trailer_dict
-        .as_ref()
-        .is_some_and(|t| t.contains_key(ENCRYPT));
-
-    if has_encryption && recurse {
-        // Redo with a decrypting context to find objects in encrypted object streams.
-        if let Ok(xref) = XRef::new(
-            data.clone(),
-            xref_map.clone(),
-            XRefInput::TrailerDictData(trailer_dict.as_ref().map(|d| d.data()).unwrap()),
-            true,
-            password,
-        ) {
-            let (patched_map, _) =
-                fallback_xref_map_inner(data, Origin::file(&xref), false, password);
-            xref_map = patched_map;
-        }
-    }
-
-    if let Some(trailer_dict_data) = trailer_dict.map(|d| d.data()) {
-        (
-            xref_map,
-            Some(XRefInput::TrailerDictData(trailer_dict_data)),
-        )
-    } else if let Some(root_ref) = root_ref {
-        (xref_map, Some(XRefInput::RootRef(root_ref)))
-    } else {
-        (xref_map, None)
-    }
-}
-
-fn is_catalog(object: Object<'_>) -> bool {
-    object
-        .cast::<Dict<'_>>()
-        .is_some_and(|dict| dict.contains_key(PAGES))
-}
-
-fn read_indirect_at<'a>(
-    data: &'a PdfData,
-    offset: usize,
-    origin: Origin<'a>,
-) -> Option<Object<'a>> {
-    let mut r = Reader::new_with(data.as_ref(), offset);
-    let id = ObjectIdentifier::read_header(&mut r)?;
-    r.skip_white_spaces_and_comments();
-
-    Object::read_indirect(&mut r, origin.with_id(id))
-}
-
 fn stream_end_from_length(data: &Reader<'_>, dict: &Dict<'_>) -> Option<usize> {
     let mut r = data.clone();
     r.read_bytes(dict.get::<u32>(LENGTH)? as usize)?;
@@ -705,17 +649,17 @@ fn find_stream_end(data: &Reader<'_>) -> Option<usize> {
     }
 }
 
-fn populate_xref_impl<'a>(data: &'a [u8], pos: usize, xref_map: &mut XrefMap) -> Option<&'a [u8]> {
+fn populate_xref_impl(data: &[u8], pos: usize, table: &mut Table) -> Option<usize> {
     let mut visited = BTreeSet::new();
-    populate_xref_impl_inner(data, pos, xref_map, &mut visited)
+    populate_xref_impl_inner(data, pos, table, &mut visited)
 }
 
-fn populate_xref_impl_inner<'a>(
-    data: &'a [u8],
+fn populate_xref_impl_inner(
+    data: &[u8],
     pos: usize,
-    xref_map: &mut XrefMap,
+    table: &mut Table,
     visited: &mut BTreeSet<usize>,
-) -> Option<&'a [u8]> {
+) -> Option<usize> {
     if !visited.insert(pos) {
         return None;
     }
@@ -730,26 +674,27 @@ fn populate_xref_impl_inner<'a>(
     reader.skip_white_spaces_and_comments();
 
     if ObjectIdentifier::read_header(&mut reader.clone()).is_some() {
-        populate_from_xref_stream(data, &mut reader, xref_map, Some(visited))
+        populate_from_xref_stream(data, &mut reader, table, Some(visited))
     } else {
-        populate_from_xref_table(data, &mut reader, xref_map, visited)
+        populate_from_xref_table(data, &mut reader, table, visited)
     }
 }
 
 fn populate_from_xref_stream<'a>(
     data: &'a [u8],
     reader: &mut Reader<'a>,
-    insert_map: &mut XrefMap,
+    table: &mut Table,
     visited: Option<&mut BTreeSet<usize>>,
-) -> Option<&'a [u8]> {
+) -> Option<usize> {
     ObjectIdentifier::read_header(reader)?;
     reader.skip_white_spaces_and_comments();
+    let trailer_offset = reader.offset();
     let stream = Object::read_indirect(reader, Origin::Detached)?.cast::<Stream<'_>>()?;
 
     if let Some(visited) = visited
         && let Some(prev) = stream.dict().get::<i32>(PREV)
     {
-        populate_xref_impl_inner(data, prev as usize, insert_map, visited)?;
+        populate_xref_impl_inner(data, prev as usize, table, visited)?;
     }
 
     let size = stream.dict().get::<u32>(SIZE)?;
@@ -774,22 +719,14 @@ fn populate_from_xref_stream<'a>(
                 f1_len,
                 f2_len,
                 f3_len,
-                insert_map,
+                table,
             )?;
         }
     } else {
-        xref_stream_subsection(
-            &mut xref_reader,
-            0,
-            size,
-            f1_len,
-            f2_len,
-            f3_len,
-            insert_map,
-        )?;
+        xref_stream_subsection(&mut xref_reader, 0, size, f1_len, f2_len, f3_len, table)?;
     }
 
-    Some(stream.dict().data())
+    Some(trailer_offset)
 }
 
 fn xref_stream_subsection<'a>(
@@ -799,7 +736,7 @@ fn xref_stream_subsection<'a>(
     f1_len: u8,
     f2_len: u8,
     f3_len: u8,
-    insert_map: &mut XrefMap,
+    table: &mut Table,
 ) -> Option<()> {
     for i in 0..num_elements {
         let f_type = if f1_len == 0 {
@@ -830,7 +767,7 @@ fn xref_stream_subsection<'a>(
                     0
                 };
 
-                insert_map.insert(
+                table.insert(
                     ObjectIdentifier::new(obj_number, gen_number as i32),
                     EntryType::Normal(offset as usize),
                 );
@@ -848,7 +785,7 @@ fn xref_stream_subsection<'a>(
                     0
                 };
 
-                insert_map.insert(
+                table.insert(
                     ObjectIdentifier::new(obj_number, gen_number),
                     EntryType::ObjStream(obj_stream_number, index),
                 );
@@ -885,10 +822,10 @@ fn xref_stream_num(data: &[u8]) -> Option<u32> {
 fn populate_from_xref_table<'a>(
     data: &'a [u8],
     reader: &mut Reader<'a>,
-    insert_map: &mut XrefMap,
+    table: &mut Table,
     visited: &mut BTreeSet<usize>,
-) -> Option<&'a [u8]> {
-    let trailer = read_xref_table_trailer(&mut reader.clone())?;
+) -> Option<usize> {
+    let (trailer_offset, trailer) = read_xref_table_trailer(&mut reader.clone())?;
 
     reader.skip_white_spaces();
     reader.forward_tag(b"xref")?;
@@ -897,14 +834,14 @@ fn populate_from_xref_table<'a>(
     let mut max_obj = 0;
 
     if let Some(prev) = trailer.get::<i32>(PREV) {
-        populate_xref_impl_inner(data, prev as usize, insert_map, visited)?;
+        populate_xref_impl_inner(data, prev as usize, table, visited)?;
     }
 
     // In hybrid files, `XRefStm` entries override `Prev` ones.
     if let Some(xref_stm) = trailer.get::<i32>(XREF_STM) {
         let mut stm_reader = Reader::new_with(data, xref_stm as usize);
         stm_reader.skip_white_spaces_and_comments();
-        populate_from_xref_stream(data, &mut stm_reader, insert_map, None)?;
+        populate_from_xref_stream(data, &mut stm_reader, table, None)?;
     }
 
     while let Some(header) = SubsectionHeader::read(reader) {
@@ -920,7 +857,7 @@ fn populate_from_xref_table<'a>(
 
             // Entries beyond `Size` are not ignored.
             if entry.used {
-                insert_map.insert(
+                table.insert(
                     ObjectIdentifier::new(obj_number, entry.gen_number),
                     EntryType::Normal(entry.offset),
                 );
@@ -928,7 +865,7 @@ fn populate_from_xref_table<'a>(
         }
     }
 
-    Some(trailer.data())
+    Some(trailer_offset)
 }
 
 struct SubsectionHeader {
@@ -988,7 +925,7 @@ impl XRefEntry {
     }
 }
 
-fn read_xref_table_trailer<'a>(reader: &mut Reader<'a>) -> Option<Dict<'a>> {
+fn read_xref_table_trailer<'a>(reader: &mut Reader<'a>) -> Option<(usize, Dict<'a>)> {
     reader.skip_white_spaces();
     reader.forward_tag(b"xref")?;
     reader.skip_white_spaces();
@@ -1002,7 +939,7 @@ fn read_xref_table_trailer<'a>(reader: &mut Reader<'a>) -> Option<Dict<'a>> {
     reader.forward_tag(b"trailer")?;
     reader.skip_white_spaces();
 
-    Dict::read(reader, Origin::Detached)
+    Some((reader.offset(), Dict::read(reader, Origin::Detached)?))
 }
 
 #[cfg(test)]
@@ -1048,21 +985,20 @@ mod tests {
 
     fn xref_from_objects(objects: &[(u32, &str)], compressed: &[(u32, u32, u32)]) -> XRef {
         let mut data = vec![];
-        let mut map = XrefMap::default();
+        let mut table = Table::default();
 
         for (number, body) in objects {
             let offset = EntryType::Normal(data.len());
-            map.insert(ObjectIdentifier::new(*number, 0), offset);
+            table.insert(ObjectIdentifier::new(*number, 0), offset);
             data.extend_from_slice(format!("{number} 0 obj\n{body}\nendobj\n").as_bytes());
         }
 
         for (number, stream, index) in compressed {
             let entry = EntryType::ObjStream(*stream, *index);
-            map.insert(ObjectIdentifier::new(*number, 0), entry);
+            table.insert(ObjectIdentifier::new(*number, 0), entry);
         }
 
-        let root = XRefInput::RootRef(ObjectIdentifier::new(1, 0));
-        XRef::new(data.into(), map, root, true, b"").unwrap()
+        XRef::with_table(&data.into(), table)
     }
 
     #[test]
@@ -1111,6 +1047,49 @@ mod tests {
     }
 
     #[test]
+    fn object_stream_with_wrong_offset() {
+        let mut xref = xref_from_objects(
+            &[
+                (1, "<< /Pages 2 0 R >>"),
+                (
+                    3,
+                    "<< /Type /ObjStm /N 1 /First 4 /Length 6 >>\nstream\n4 0 42\nendstream",
+                ),
+                (4, "43"),
+            ],
+            &[(4, 3, 0)],
+        );
+        xref.table
+            .insert(ObjectIdentifier::new(3, 0), EntryType::Normal(0));
+
+        for _ in 0..2 {
+            assert_eq!(xref.get::<u32>(ObjectIdentifier::new(4, 0)), Some(43));
+        }
+    }
+
+    #[test]
+    fn repair_keeps_encrypted_object_streams() {
+        let mut data = std::fs::read("../tests/pdfs/custom/catalog-in-objstm-aes.pdf").unwrap();
+        let prev = find_last_xref_pos(&data).unwrap();
+        data.extend_from_slice(b"\n99 0 obj\n42\nendobj\n");
+        let pos = data.len();
+        let id = "<88bad8704b2349d48623acdb343d1f89>";
+        data.extend_from_slice(
+            format!(
+                "xref\n99 1\n0000000000 00000 n \ntrailer\n\
+                 << /Size 100 /Root 1 0 R /Encrypt 2 0 R /ID [{id}{id}] /Prev {prev} >>\n\
+                 trailer\n<< /Root 1 0 R /Encrypt << /Filter /Unknown /V 9 >> >>\n\
+                 startxref\n{pos}\n%%EOF"
+            )
+            .as_bytes(),
+        );
+
+        let xref = XRef::new(&data.into(), b"").unwrap();
+        assert_eq!(xref.get::<u32>(ObjectIdentifier::new(99, 0)), Some(42));
+        assert!(xref.root().is_some());
+    }
+
+    #[test]
     fn circular_prev_chain() {
         let mut pdf = b"%PDF-1.0\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n".to_vec();
         let expected_xref_pos = pdf.len();
@@ -1125,9 +1104,9 @@ mod tests {
             .as_bytes(),
         );
 
-        let mut xref_map = FxHashMap::default();
+        let mut table = Table::default();
         let xref_pos = find_last_xref_pos(pdf.as_ref()).unwrap();
-        assert!(populate_xref_impl(pdf.as_ref(), xref_pos, &mut xref_map).is_none());
+        assert!(populate_xref_impl(pdf.as_ref(), xref_pos, &mut table).is_none());
     }
 
     #[test]
@@ -1144,7 +1123,7 @@ mod tests {
             )
             .as_bytes(),
         );
-        let table = data.len();
+        let pos = data.len();
         data.extend_from_slice(
             format!(
                 "xref\n3 1\n0000000033 00000 n \ntrailer\n\
@@ -1153,11 +1132,20 @@ mod tests {
             .as_bytes(),
         );
 
-        let mut map = XrefMap::default();
-        assert!(populate_xref_impl(&data, table, &mut map).is_some());
-        assert_eq!(map[&ObjectIdentifier::new(1, 0)], EntryType::Normal(11));
-        assert_eq!(map[&ObjectIdentifier::new(2, 0)], EntryType::Normal(22));
-        assert_eq!(map[&ObjectIdentifier::new(3, 0)], EntryType::Normal(33));
+        let mut table = Table::default();
+        assert!(populate_xref_impl(&data, pos, &mut table).is_some());
+        assert_eq!(
+            table.entries[&ObjectIdentifier::new(1, 0)],
+            EntryType::Normal(11)
+        );
+        assert_eq!(
+            table.entries[&ObjectIdentifier::new(2, 0)],
+            EntryType::Normal(22)
+        );
+        assert_eq!(
+            table.entries[&ObjectIdentifier::new(3, 0)],
+            EntryType::Normal(33)
+        );
     }
 
     #[test]
@@ -1169,7 +1157,7 @@ mod tests {
         data.extend_from_slice(
             b"xref\n2 1\n0000000012 00000 n \ntrailer\n<< /Size 4 /XRefStm 0 >>\n",
         );
-        let table = data.len();
+        let pos = data.len();
         data.extend_from_slice(
             format!(
                 "xref\n4 1\n0000000034 00000 n \ntrailer\n\
@@ -1178,11 +1166,20 @@ mod tests {
             .as_bytes(),
         );
 
-        let mut map = XrefMap::default();
-        assert!(populate_xref_impl(&data, table, &mut map).is_some());
-        assert_eq!(map[&ObjectIdentifier::new(1, 0)], EntryType::Normal(21));
-        assert_eq!(map[&ObjectIdentifier::new(2, 0)], EntryType::Normal(12));
-        assert_eq!(map[&ObjectIdentifier::new(4, 0)], EntryType::Normal(34));
+        let mut table = Table::default();
+        assert!(populate_xref_impl(&data, pos, &mut table).is_some());
+        assert_eq!(
+            table.entries[&ObjectIdentifier::new(1, 0)],
+            EntryType::Normal(21)
+        );
+        assert_eq!(
+            table.entries[&ObjectIdentifier::new(2, 0)],
+            EntryType::Normal(12)
+        );
+        assert_eq!(
+            table.entries[&ObjectIdentifier::new(4, 0)],
+            EntryType::Normal(34)
+        );
     }
 
     #[test]
@@ -1194,31 +1191,25 @@ mod tests {
             ("3", "endobj"),
             ("3", "endstream"),
         ] {
-            let data = PdfData::from(
-                format!(
-                    "1 0 obj\n<< /Length {length} >>\nstream\n<<)\n{end}\n\
-                     2 0 obj\n<< /Length 3 >>\nstream\n>>\x7f\nendstream\nendobj\n\
-                     3 0 obj\nnull\nendobj\n"
-                )
-                .into_bytes(),
+            let data = format!(
+                "1 0 obj\n<< /Length {length} >>\nstream\n<<)\n{end}\n\
+                 2 0 obj\n<< /Length 3 >>\nstream\n>>\x7f\nendstream\nendobj\n\
+                 3 0 obj\nnull\nendobj\n"
             );
 
-            let (xref_map, _) = fallback_xref_map(&data, b"");
-            assert!(xref_map.contains_key(&ObjectIdentifier::new(2, 0)));
-            assert!(xref_map.contains_key(&ObjectIdentifier::new(3, 0)));
+            let entries = Scan::new(data.as_ref()).entries;
+            assert!(entries.contains_key(&ObjectIdentifier::new(2, 0)));
+            assert!(entries.contains_key(&ObjectIdentifier::new(3, 0)));
         }
     }
 
     #[test]
     fn fallback_ignores_objects_in_stream_data() {
-        let data = PdfData::from(
-            b"1 0 obj\n42\nendobj\n\
-              2 0 obj\n<< /Length 17 >>\nstream\n1 0 obj\n43\nendobj\nendstream\nendobj\n"
-                .to_vec(),
-        );
+        let data = b"1 0 obj\n42\nendobj\n\
+            2 0 obj\n<< /Length 17 >>\nstream\n1 0 obj\n43\nendobj\nendstream\nendobj\n";
 
-        let (xref_map, _) = fallback_xref_map(&data, b"");
-        assert_eq!(xref_map[&ObjectIdentifier::new(1, 0)], EntryType::Normal(0));
+        let entries = Scan::new(data).entries;
+        assert_eq!(entries[&ObjectIdentifier::new(1, 0)], EntryType::Normal(0));
     }
 
     #[test]
@@ -1248,17 +1239,21 @@ mod tests {
             .as_bytes(),
         );
 
-        let xref = root_xref(pdf.into(), b"").unwrap();
+        let xref = XRef::new(&pdf.into(), b"").unwrap();
         assert_eq!(xref.get::<i32>(ObjectIdentifier::new(2, 0)), Some(1));
     }
 
     #[test]
     fn xref_stream_subsection_rejects_overflowing_object_number() {
         let data = [1, 0, 1, 0];
-        let mut xref_map = FxHashMap::default();
+        let mut table = Table::default();
         let result =
-            xref_stream_subsection(&mut Reader::new(&data), u32::MAX, 2, 1, 1, 0, &mut xref_map);
+            xref_stream_subsection(&mut Reader::new(&data), u32::MAX, 2, 1, 1, 0, &mut table);
         assert!(result.is_none());
-        assert!(xref_map.contains_key(&ObjectIdentifier::new(u32::MAX, 0)));
+        assert!(
+            table
+                .entries
+                .contains_key(&ObjectIdentifier::new(u32::MAX, 0))
+        );
     }
 }

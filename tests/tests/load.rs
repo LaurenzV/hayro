@@ -131,7 +131,7 @@ fn metadata_in_object_stream() {
         producer: None,
     };
 
-    assert_eq!(pdf.metadata(), &expected);
+    assert_eq!(pdf.metadata(), expected);
 }
 
 fn concurrent_object_stream_resolution() {
