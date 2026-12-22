@@ -643,6 +643,7 @@ dependencies = [
  "hayro-font",
  "hayro-postscript",
  "hayro-syntax",
+ "hayro-test-support",
  "image",
  "kurbo",
  "moxcms 0.9.3",
@@ -707,6 +708,10 @@ dependencies = [
  "zlib-rs",
  "zune-jpeg",
 ]
+
+[[package]]
+name = "hayro-test-support"
+version = "0.0.0"
 
 [[package]]
 name = "hayro-tests"

@@ -607,29 +607,18 @@ mod tests {
     use crate::cache::Cache;
     use hayro_syntax::Pdf;
     use hayro_syntax::object::{Object, ObjectIdentifier};
+    use hayro_test_support::PdfBuilder;
 
-    fn indexed_chain(len: usize) -> Pdf {
-        let mut data = b"%PDF-1.7\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n\
-2 0 obj\n<< /Type /Pages /Kids [] /Count 0 >>\nendobj\n"
-            .to_vec();
+    fn color_space_of_chain(len: u32) -> Option<ColorSpace> {
+        let last = 10 + len - 1;
+        let pdf = (10..last)
+            .fold(PdfBuilder::new(), |pdf, number| {
+                pdf.object(number, format!("[/Indexed {} 0 R 0 <00>]", number + 1))
+            })
+            .object(last, "/DeviceGray")
+            .build();
 
-        for i in 0..len {
-            let num = 10 + i;
-            let body = if i + 1 == len {
-                "/DeviceGray".to_string()
-            } else {
-                format!("[/Indexed {} 0 R 0 <00>]", num + 1)
-            };
-            data.extend(format!("{num} 0 obj\n{body}\nendobj\n").as_bytes());
-        }
-
-        data.extend(b"trailer\n<< /Root 1 0 R >>\n%%EOF\n");
-
-        Pdf::new(data).unwrap()
-    }
-
-    fn color_space_of_chain(len: usize) -> Option<ColorSpace> {
-        let pdf = indexed_chain(len);
+        let pdf = Pdf::new(pdf).unwrap();
         let object = pdf
             .xref()
             .get::<Object<'_>>(ObjectIdentifier::new(10, 0))
@@ -640,8 +629,8 @@ mod tests {
 
     #[test]
     fn color_space_nesting_bound() {
-        assert!(color_space_of_chain(MAX_COLOR_SPACE_DEPTH as usize).is_some());
-        assert!(color_space_of_chain(MAX_COLOR_SPACE_DEPTH as usize + 1).is_none());
+        assert!(color_space_of_chain(u32::from(MAX_COLOR_SPACE_DEPTH)).is_some());
+        assert!(color_space_of_chain(u32::from(MAX_COLOR_SPACE_DEPTH) + 1).is_none());
     }
 
     #[test]

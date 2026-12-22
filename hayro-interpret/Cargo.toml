@@ -22,6 +22,7 @@ bitflags = { workspace = true }
 rustc-hash = { workspace = true }
 
 [dev-dependencies]
+hayro-test-support = { workspace = true }
 image = { workspace = true, features = ["png"] }
 
 [features]
