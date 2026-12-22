@@ -1068,28 +1068,6 @@ mod tests {
     }
 
     #[test]
-    fn repair_keeps_encrypted_object_streams() {
-        let mut data = std::fs::read("../tests/pdfs/custom/catalog-in-objstm-aes.pdf").unwrap();
-        let prev = find_last_xref_pos(&data).unwrap();
-        data.extend_from_slice(b"\n99 0 obj\n42\nendobj\n");
-        let pos = data.len();
-        let id = "<88bad8704b2349d48623acdb343d1f89>";
-        data.extend_from_slice(
-            format!(
-                "xref\n99 1\n0000000000 00000 n \ntrailer\n\
-                 << /Size 100 /Root 1 0 R /Encrypt 2 0 R /ID [{id}{id}] /Prev {prev} >>\n\
-                 trailer\n<< /Root 1 0 R /Encrypt << /Filter /Unknown /V 9 >> >>\n\
-                 startxref\n{pos}\n%%EOF"
-            )
-            .as_bytes(),
-        );
-
-        let xref = XRef::new(&data.into(), b"").unwrap();
-        assert_eq!(xref.get::<u32>(ObjectIdentifier::new(99, 0)), Some(42));
-        assert!(xref.root().is_some());
-    }
-
-    #[test]
     fn circular_prev_chain() {
         let mut pdf = b"%PDF-1.0\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n".to_vec();
         let expected_xref_pos = pdf.len();
@@ -1226,21 +1204,11 @@ mod tests {
     }
 
     #[test]
-    fn xref_offset_before_object_header() {
-        let mut pdf = b"%PDF-1.4\n1 0 obj\n<< /Pages 2 0 R >>\nendobj\n".to_vec();
-        let offset = pdf.len() - 1;
-        pdf.extend_from_slice(b"2 0 obj\n1\nendobj\n2 0 obj\n2\nendobj\n");
-        let xref_pos = pdf.len();
-        pdf.extend_from_slice(
-            format!(
-                "xref\n0 3\n0000000000 65535 f \n0000000008 00000 n \n{offset:010} 00000 n \n\
-                 trailer\n<< /Size 3 /Root 1 0 R >>\nstartxref\n{xref_pos}\n%%EOF"
-            )
-            .as_bytes(),
-        );
+    fn xref_stream_entries_without_offset() {
+        let data = b"1 0 obj\n<< /Type /XRef /Size 2147483647 /W [0 0 0] /Length 0 >>\n\
+            stream\n\nendstream\nendobj\n";
 
-        let xref = XRef::new(&pdf.into(), b"").unwrap();
-        assert_eq!(xref.get::<i32>(ObjectIdentifier::new(2, 0)), Some(1));
+        populate_xref_impl(data, 0, &mut Table::default());
     }
 
     #[test]

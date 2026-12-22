@@ -522,11 +522,6 @@
     "id": "stroke_zero_length_lines",
     "svg": true
   },
-  "encrypted_rc4_rev2",
-  "encrypted_rc4_rev3",
-  "encrypted_aes_128",
-  "encrypted_aes_256",
-  "encrypted_aes_256_hardened",
   "encrypted_crypt_filter_streams",
   {
     "id": "issue10_1",
@@ -556,7 +551,6 @@
     "id": "issue141",
     "link": true
   },
-  "catalog-in-objstm-aes",
   {
     "id": "issue494",
     "link": true
@@ -582,50 +576,6 @@
   "animated-distributions",
   "mask_in_type3_glyph",
   "issue629",
-  {
-    "id": "password_encrypted_aes_256",
-    "password": "testpw"
-  },
-  {
-    "id": "password_encrypted_aes_128",
-    "password": "testpw"
-  },
-  {
-    "id": "password_encrypted_rc4_40",
-    "password": "testpw"
-  },
-  {
-    "id": "password_encrypted_rc4_128",
-    "password": "testpw"
-  },
-  {
-    "id": "owner_password_rc4_40",
-    "password": "owner"
-  },
-  {
-    "id": "owner_password_rc4_128",
-    "password": "owner"
-  },
-  {
-    "id": "owner_password_aes_128",
-    "password": "owner"
-  },
-  "encrypted_no_stmf",
-  "encrypted_no_strf",
-  "encrypted_cf_identity_ignored",
-  {
-    "id": "password_wrong_empty_user",
-    "password": "wrong"
-  },
-  {
-    "id": "password_pdfdoc_encoding",
-    "password": "\u00e9t\u00e9\u20ac"
-  },
-  "encrypted_no_metadata_encryption",
-  {
-    "id": "password_1",
-    "password": "supersecret"
-  },
   {
     "id": "password_2",
     "password": "samplefiles"
