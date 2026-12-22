@@ -53,7 +53,6 @@ const INVALID_PDFS: &[&str] = &[
     "issue577",
     "issue578",
     "issue61",
-    "issue63",
     "issue645",
     "issue675",
     "issue676",

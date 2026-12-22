@@ -67,6 +67,9 @@ mod paint;
 mod path;
 mod tiling;
 
+// `vello_cpu` rounds target sizes up to a multiple of 128 pixels, which must still fit into a `u16`.
+const MAX_TARGET_SIZE: u16 = u16::MAX / 128 * 128;
+
 /// Render a page to a pixmap with the given settings.
 pub fn render<'a>(
     page: &'a Page<'a>,
@@ -77,8 +80,8 @@ pub fn render<'a>(
 ) -> Pixmap {
     let (width, height) = page.render_dimensions();
     let mut ctx = RenderContext::new(
-        (width * pixmap_settings.x_scale) as u16,
-        (height * pixmap_settings.y_scale) as u16,
+        ((width * pixmap_settings.x_scale) as u16).min(MAX_TARGET_SIZE),
+        ((height * pixmap_settings.y_scale) as u16).min(MAX_TARGET_SIZE),
     );
     let transform = Affine::scale_non_uniform(
         pixmap_settings.x_scale as f64,
@@ -267,6 +270,7 @@ impl<'r> Renderer<'r> {
         height: u16,
         draw: impl FnOnce(&mut Renderer<'_>),
     ) -> Pixmap {
+        let (width, height) = (width.min(MAX_TARGET_SIZE), height.min(MAX_TARGET_SIZE));
         let settings = vello_cpu::RenderSettings {
             num_threads: 0,
             ..*self.ctx.render_settings()
