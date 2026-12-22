@@ -4,6 +4,7 @@
   "TextClippingModeChanges",
   "annotation_checkbox",
   "annotation_no_view",
+  "annotation_optional_content",
   "annotation_bbox_offset",
   "annotation_after_unmatched_restore",
   "object_stream_wrong_index",

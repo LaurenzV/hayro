@@ -9,7 +9,7 @@ use crate::interpret::state::handle_gs;
 use crate::interpret::text::TextRenderingMode;
 use crate::pattern::Pattern;
 use crate::util::RectExt;
-use crate::x_object::{FormXObject, ImageXObject, XObject};
+use crate::x_object::{FormXObject, ImageXObject, XObject, with_optional_content};
 use crate::{InterpreterWarning, RenderContent};
 use hayro_syntax::content::TypedIter;
 use hayro_syntax::content::ops::TypedInstruction;
@@ -42,7 +42,9 @@ pub fn interpret_page<'a>(
         && let Some(annot_arr) = page.raw().get::<Array<'_>>(ANNOTS)
     {
         for annot in annot_arr.filter_iter::<Dict<'_>>() {
-            interpret_annotation(&annot, resources, context, device);
+            with_optional_content(&annot, context, |context| {
+                interpret_annotation(&annot, resources, context, device);
+            });
         }
     }
 }
