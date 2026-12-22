@@ -390,7 +390,9 @@ impl ProgramLoader<'_> {
         let key = hash128(&("font program", stream.cache_key()));
 
         self.cache.get_or_insert_with(key, || {
-            FontProgram::new(Arc::new(stream.decoded_data().ok()?.into_owned()), 0)
+            let data = stream.decoded_data().ok()?;
+            let raw_hash = hash128(&(data.as_ref(), 0_u32));
+            self.intern(raw_hash, 0, || Arc::new(Box::<[u8]>::from(data)))
         })
     }
 
@@ -399,8 +401,20 @@ impl ProgramLoader<'_> {
 
         self.cache.get_or_insert_with(key, || {
             let (data, index) = (self.font_resolver)(query)?;
-            FontProgram::new(data, index)
+            let raw_hash = hash128(&(data.as_ref().as_ref(), index));
+            self.intern(raw_hash, index, || data)
         })
+    }
+
+    fn intern(
+        &self,
+        raw_hash: u128,
+        index: u32,
+        data: impl FnOnce() -> FontData,
+    ) -> Option<FontProgram> {
+        let key = hash128(&("font program bytes", raw_hash));
+        self.cache
+            .get_or_insert_with(key, || FontProgram::new(data(), index, raw_hash))
     }
 }
 
