@@ -89,6 +89,8 @@ pub struct Type3Glyph<'a> {
     pub(crate) glyph: hayro_font::Type3Glyph<'a>,
     pub(crate) state: State<'a>,
     pub(crate) stroke_paint: Paint<'a>,
+    pub(crate) in_uncolored: bool,
+    pub(crate) in_shape_glyph: bool,
     pub(crate) bbox: Rect,
     pub(crate) parent_resources: Resources<'a>,
     pub(crate) nested: NestedContext<'a>,
@@ -128,6 +130,8 @@ impl CacheKey for Type3Glyph<'_> {
             self.glyph.cache_key(),
             self.bbox.cache_key(),
             self.stroke_paint.cache_key(),
+            self.in_uncolored,
+            self.in_shape_glyph,
         ))
     }
 }
@@ -149,6 +153,8 @@ pub(crate) fn get_glyph<'a>(
         FontGlyph::Outline(outline) => Glyph::Outline(outline),
         FontGlyph::Type3(glyph) => Glyph::Type3(Box::new(Type3Glyph {
             stroke_paint: ctx.get_paint(PaintTarget::Stroke),
+            in_uncolored: ctx.is_uncolored,
+            in_shape_glyph: ctx.shape_paints.is_some(),
             glyph,
             state: ctx.snapshot(),
             bbox: ctx.bbox(),
