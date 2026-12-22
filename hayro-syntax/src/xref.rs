@@ -558,6 +558,7 @@ fn fallback_xref_map_inner<'a>(
                         }
 
                         let id = ObjectIdentifier::new(*obj_num, 0);
+
                         if xref_map
                             .get(&id)
                             .is_none_or(|e| !matches!(e, &EntryType::Normal(_)))
@@ -673,10 +674,10 @@ fn read_indirect_at<'a>(
     origin: Origin<'a>,
 ) -> Option<Object<'a>> {
     let mut r = Reader::new_with(data.as_ref(), offset);
-    ObjectIdentifier::read_header(&mut r)?;
+    let id = ObjectIdentifier::read_header(&mut r)?;
     r.skip_white_spaces_and_comments();
 
-    Object::read_indirect(&mut r, origin)
+    Object::read_indirect(&mut r, origin.with_id(id))
 }
 
 fn stream_end_from_length(data: &Reader<'_>, dict: &Dict<'_>) -> Option<usize> {

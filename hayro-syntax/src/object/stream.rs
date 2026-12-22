@@ -125,7 +125,6 @@ impl<'a> Stream<'a> {
         Self { dict, data }
     }
 
-    /// Read the data after the `stream` keyword.
     pub(super) fn read(r: &mut Reader<'a>, dict: Dict<'a>) -> Option<Self> {
         // The length can't be a stream, and trying to read one could recurse endlessly.
         let length = dict

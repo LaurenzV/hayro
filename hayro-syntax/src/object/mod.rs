@@ -60,7 +60,7 @@ impl<'a> Object<'a> {
         T::from_object(self)
     }
 
-    /// Read an object that can't be a stream, such as the item of an array.
+    // Only indirect objects can be streams, so this reads just the dictionary of one.
     #[inline]
     pub(crate) fn read(r: &mut Reader<'a>, origin: Origin<'a>) -> Option<Self> {
         r.attempt(|r| match r.peek_byte()? {
@@ -77,7 +77,6 @@ impl<'a> Object<'a> {
         })
     }
 
-    /// Read the value of an indirect object, which can be a stream.
     pub(crate) fn read_indirect(r: &mut Reader<'a>, origin: Origin<'a>) -> Option<Self> {
         let object = Self::read(r, origin)?;
 
@@ -176,7 +175,6 @@ impl ObjectIdentifier {
         }
     }
 
-    /// Read the header of an indirect object (`1 0 obj`).
     pub(crate) fn read_header(r: &mut Reader<'_>) -> Option<Self> {
         r.attempt(|r| {
             let obj_number = r.read_integer()?;

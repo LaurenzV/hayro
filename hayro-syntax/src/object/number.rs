@@ -161,6 +161,7 @@ pub(super) fn skip(r: &mut Reader<'_>) -> Option<()> {
         }
         b'0'..=b'9' | b'-' => {
             r.forward_while_1(is_digit_or_minus)?;
+
             if let Some(()) = r.forward_tag(b".") {
                 r.forward_while(is_digit_or_minus);
             }

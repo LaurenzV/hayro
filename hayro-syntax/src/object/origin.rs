@@ -58,7 +58,6 @@ impl<'a> Origin<'a> {
         self.resolve_with(object, Object::read_indirect)
     }
 
-    /// Resolve an object that can't be a stream.
     pub(crate) fn resolve_direct(self, object: MaybeRef<Object<'a>>) -> Option<Object<'a>> {
         self.resolve_with(object, Object::read)
     }

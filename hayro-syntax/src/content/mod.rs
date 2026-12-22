@@ -132,12 +132,14 @@ impl<'a> Operator<'a> {
     fn read(r: &mut Reader<'a>) -> Option<Self> {
         let start = r.offset();
         let mut escaped = false;
+
         while let Some(b) = r.peek_byte().filter(|b| is_regular_character(*b)) {
             escaped |= b == b'#';
             r.forward();
         }
 
         let data = r.range(start..r.offset())?;
+
         if data.is_empty() {
             return None;
         }

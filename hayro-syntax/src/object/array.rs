@@ -23,13 +23,13 @@ impl<'a> Array<'a> {
     /// Returns an iterator over the resolved items, ending at the first that isn't a `T`.
     pub fn iter<T: FromObject<'a>>(&self) -> impl Iterator<Item = T> + use<'a, T> {
         let mut iter = self.raw_iter();
-        core::iter::from_fn(move || iter.next_as())
+        core::iter::from_fn(move || iter.next_as()).fuse()
     }
 
     /// Returns an iterator over the items in pairs, ending at the first that isn't a `T`.
     pub fn pairs<T: FromObject<'a>>(&self) -> impl Iterator<Item = (T, T)> + use<'a, T> {
         let mut iter = self.raw_iter();
-        core::iter::from_fn(move || Some((iter.next_as()?, iter.next_as()?)))
+        core::iter::from_fn(move || Some((iter.next_as()?, iter.next_as()?))).fuse()
     }
 
     /// Returns an iterator over the entries that resolve to `T`, skipping all others.
@@ -149,6 +149,20 @@ mod tests {
 
     fn array_ref_impl(data: &[u8]) -> Option<Vec<MaybeRef<Object<'_>>>> {
         Array::from_bytes(data).map(|a| a.raw_iter().collect::<Vec<_>>())
+    }
+
+    #[test]
+    fn iterators_end_at_first_mismatch() {
+        let array = Array::from_bytes(b"[1 /x 2 3]").unwrap();
+
+        let mut items = array.iter::<i32>();
+        assert_eq!(items.next(), Some(1));
+        assert_eq!(items.next(), None);
+        assert_eq!(items.next(), None);
+
+        let mut pairs = array.pairs::<i32>();
+        assert_eq!(pairs.next(), None);
+        assert_eq!(pairs.next(), None);
     }
 
     #[test]

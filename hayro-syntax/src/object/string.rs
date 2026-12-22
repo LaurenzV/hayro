@@ -88,6 +88,14 @@ impl core::fmt::Display for String<'_> {
     }
 }
 
+pub(super) fn skip(r: &mut Reader<'_>) -> Option<()> {
+    match r.peek_byte()? {
+        b'<' => skip_hex(r),
+        b'(' => skip_literal(r),
+        _ => None,
+    }
+}
+
 #[derive(Clone)]
 enum StringInner<'a> {
     Borrowed(&'a [u8]),
@@ -106,14 +114,6 @@ impl AsRef<[u8]> for StringInner<'_> {
 impl From<Vec<u8>> for StringInner<'_> {
     fn from(value: Vec<u8>) -> Self {
         Self::Owned(SmallVec::from_vec(value))
-    }
-}
-
-pub(super) fn skip(r: &mut Reader<'_>) -> Option<()> {
-    match r.peek_byte()? {
-        b'<' => skip_hex(r),
-        b'(' => skip_literal(r),
-        _ => None,
     }
 }
 

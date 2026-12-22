@@ -47,7 +47,13 @@ impl<'a> Dict<'a> {
 
     /// Get the object reference linked to a key.
     pub fn get_ref(&self, key: impl AsRef<[u8]>) -> Option<ObjRef> {
-        self.get_raw(key)?.as_obj_ref()
+        let offset = self.offset(key.as_ref())?;
+
+        if !self.origin().has_refs() {
+            return None;
+        }
+
+        ObjRef::read(&mut Reader::new(&self.data()[offset..]))
     }
 
     /// Return the unresolved value of a key.
@@ -87,11 +93,29 @@ impl<'a> Dict<'a> {
         Self::read_entries(r, origin, start, b">>")
     }
 
-    /// Read the dictionary of an inline image, whose entries end with `ID`.
     pub(crate) fn read_inline(r: &mut Reader<'a>) -> Option<Self> {
         let start = r.offset();
 
         Self::read_entries(r, Origin::Content, start, b"ID")
+    }
+
+    pub(super) fn skip(r: &mut Reader<'_>, refs: bool, depth: usize) -> Option<()> {
+        if depth >= super::MAX_OBJECT_NESTING_DEPTH {
+            return None;
+        }
+
+        r.forward_tag(b"<<")?;
+
+        loop {
+            r.skip_white_spaces_and_comments();
+
+            if r.forward_tag(b">>").is_some() {
+                return Some(());
+            }
+
+            // In case there is garbage in-between, be lenient and just try to skip it.
+            Object::skip_nested(r, refs, depth + 1)?;
+        }
     }
 
     fn read_entries(
@@ -135,25 +159,6 @@ impl<'a> Dict<'a> {
             offsets,
             origin,
         }))))
-    }
-
-    pub(super) fn skip(r: &mut Reader<'_>, refs: bool, depth: usize) -> Option<()> {
-        if depth >= super::MAX_OBJECT_NESTING_DEPTH {
-            return None;
-        }
-
-        r.forward_tag(b"<<")?;
-
-        loop {
-            r.skip_white_spaces_and_comments();
-
-            if r.forward_tag(b">>").is_some() {
-                return Some(());
-            }
-
-            // In case there is garbage in-between, be lenient and just try to skip it.
-            Object::skip_nested(r, refs, depth + 1)?;
-        }
     }
 
     fn get_object(&self, key: &[u8]) -> Option<Object<'a>> {
