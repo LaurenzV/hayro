@@ -13,7 +13,6 @@ readme = "README.md"
 default = ["std", "images", "brotli"]
 std = ["hayro-ccitt?/std", "hayro-jbig2?/std", "hayro-jpeg2000?/std", "dep:rustc-hash", "zune-jpeg?/std"]
 images = ["dep:zune-jpeg", "dep:hayro-ccitt", "dep:hayro-jbig2", "dep:hayro-jpeg2000"]
-# Support the `BrotliDecode` filter. Adds about ~200KB to the binary, mostly for the static dictionary.
 brotli = ["std", "dep:brotli-decompressor"]
 unsafe = [
     "std",
