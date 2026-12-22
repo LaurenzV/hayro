@@ -216,12 +216,14 @@ fn write_without_crypt_filters() {
 
 fn nested_xobject_names() {
     let source = load_pdf("pdfs/custom/write_resource_names.pdf");
+
     for (extract, is_xobject) in [
         (extract_pages_to_pdf as Extract, false),
         (extract_pages_as_xobject_to_pdf, true),
     ] {
         let pdf = Pdf::new(extract(&source, &[0])).unwrap();
         let objects = &pdf.pages()[0].resources().x_objects;
+
         let forms = if is_xobject {
             objects
                 .get::<Stream>("O1")
@@ -247,12 +249,14 @@ fn nested_xobject_names() {
                     .count(),
                 1
             );
+
             let children = form
                 .dict()
                 .get::<Dict>("Resources")
                 .unwrap()
                 .get::<Dict>("XObject")
                 .unwrap();
+
             for name in ["Ref", "Metadata"] {
                 let child = children.get::<Stream>(name).unwrap();
                 assert_eq!(child.decoded().unwrap().as_ref(), b"0 0 10 10 re f");

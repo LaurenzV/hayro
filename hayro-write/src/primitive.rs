@@ -121,30 +121,21 @@ fn write_stream(stream: &Stream<'_>, chunk: &mut Chunk, id: Ref, ctx: &mut Extra
     let mut obj = chunk.stream(id, &data);
     let dict = stream.dict();
 
-    let crypt = stream.filters().first() == Some(&Filter::Crypt);
+    let has_crypt = stream.filters().first() == Some(&Filter::Crypt);
+
     for (name, val) in dict.entries() {
-        if matches!(
-            name.as_ref(),
-            LENGTH
-                | METADATA
-                | STRUCT_PARENT
-                | OC
-                | AF
-                | PT_DATA
-                | REF
-                | LAST_MODIFIED
-                | PIECE_INFO
-                | STRUCT_PARENTS
-                | OPI
-        ) || (crypt && matches!(name.as_ref(), FILTER | DECODE_PARMS | DP))
+        let name = name.deref();
+
+        if IGNORED_STREAM_KEYS.contains(&name)
+            || (has_crypt && [FILTER, DECODE_PARMS, DP].contains(&name))
         {
             continue;
         }
 
-        val.write_direct(obj.insert(pdf_writer::Name(&name)), ctx);
+        val.write_direct(obj.insert(pdf_writer::Name(name)), ctx);
     }
 
-    if !crypt {
+    if !has_crypt {
         return;
     }
 
@@ -163,3 +154,17 @@ fn write_stream(stream: &Stream<'_>, chunk: &mut Chunk, id: Ref, ctx: &mut Extra
         }
     }
 }
+
+const IGNORED_STREAM_KEYS: &[&[u8]] = &[
+    LENGTH,
+    METADATA,
+    STRUCT_PARENT,
+    OC,
+    AF,
+    PT_DATA,
+    REF,
+    LAST_MODIFIED,
+    PIECE_INFO,
+    STRUCT_PARENTS,
+    OPI,
+];
