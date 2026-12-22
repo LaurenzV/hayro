@@ -57,6 +57,17 @@ impl<'a> Stream<'a> {
         self.filters_and_params().filters
     }
 
+    /// Return the decode parameters in filter order, with empty dictionaries for missing entries.
+    pub fn filter_params(&self) -> SmallVec<[Dict<'a>; 2]> {
+        self.filters_and_params().params
+    }
+
+    /// Return the decrypted stream data after applying up to `count` filters.
+    pub fn partially_decoded(&self, count: usize) -> Result<Cow<'a, [u8]>, DecodeFailure> {
+        self.apply_filters(count, &ImageDecodeParams::default())
+            .map(|r| r.data)
+    }
+
     /// Return the decoded data of the stream.
     pub fn decoded(&self) -> Result<Cow<'a, [u8]>, DecodeFailure> {
         self.decoded_image(&ImageDecodeParams::default())
@@ -85,6 +96,14 @@ impl<'a> Stream<'a> {
         &self,
         image_params: &ImageDecodeParams,
     ) -> Result<FilterResult<'a>, DecodeFailure> {
+        self.apply_filters(usize::MAX, image_params)
+    }
+
+    fn apply_filters(
+        &self,
+        count: usize,
+        image_params: &ImageDecodeParams,
+    ) -> Result<FilterResult<'a>, DecodeFailure> {
         if matches!(
             self.dict.get::<Object<'_>>(F),
             Some(Object::String(_) | Object::Dict(_))
@@ -102,6 +121,7 @@ impl<'a> Stream<'a> {
             .iter()
             .zip(filters_and_params.params.iter())
             .enumerate()
+            .take(count)
         {
             if i == 0 && *filter == Filter::Crypt {
                 continue;
@@ -365,6 +385,22 @@ mod tests {
         assert_eq!(stream.data, b"abc");
         assert!(stream.dict().contains_key(crate::object::dict::keys::F));
         assert!(stream.decoded().is_err());
+    }
+
+    #[test]
+    fn partial_decoding() {
+        let mut r =
+            Reader::new(b"<< /Filter [/AHx /DCT] /DecodeParms [null << /ColorTransform 0 >>] >>");
+        let dict = r
+            .read_with_context::<crate::object::Dict<'_>>(&ReaderContext::dummy())
+            .unwrap();
+        let stream = Stream::new(b"FFD8>", dict);
+
+        let params = stream.filter_params();
+        assert!(params[0].is_empty());
+        assert_eq!(params[1].get::<i32>(b"ColorTransform"), Some(0));
+        assert_eq!(stream.partially_decoded(0).unwrap(), stream.raw_data());
+        assert_eq!(stream.partially_decoded(1).unwrap().as_ref(), b"\xff\xd8");
     }
 
     #[test]
