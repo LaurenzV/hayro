@@ -44,7 +44,7 @@ fn tile_cod_on() {
 fn tile_cod_subsampled() {
     check(
         "mct_tile_cod_subsampled",
-        reference("main_rgba_sub_2x2_2x2_2x2_1x1_at_5_3"),
+        reference("main_rgb_sub_2x2_2x2_2x2"),
     );
 }
 
