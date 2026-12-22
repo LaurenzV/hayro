@@ -56,6 +56,8 @@ pub(crate) fn decode(
         out_colorspace = ColorSpace::RGB;
     }
 
+    // If the scale doesn't divide the size evenly, the last column and row of the reduced image
+    // include padding from outside the image, which can show up as a faint line.
     let scale = image_params
         .target_dimension
         .and_then(|target| scale_for_target(&decoder, target));
@@ -66,25 +68,6 @@ pub(crate) fn decode(
             .jpeg_set_scale(scale),
     );
     let mut decoded = decoder.decode().ok()?;
-    let (mut width, mut height) = decoder.output_dimensions()?;
-
-    // The last column and row of a reduced image can include padding from outside the image.
-    if let Some(scale) = scale {
-        let (full_width, full_height) = decoder.dimensions()?;
-        let cropped_width = full_width / scale.denominator();
-        let num_components = decoded.len() / (width * height);
-        let (row_len, cropped_row_len) = (width * num_components, cropped_width * num_components);
-
-        width = cropped_width;
-        height = full_height / scale.denominator();
-
-        for row in 1..height {
-            let start = row * row_len;
-            decoded.copy_within(start..start + cropped_row_len, row * cropped_row_len);
-        }
-
-        decoded.truncate(height * cropped_row_len);
-    }
 
     if out_colorspace == ColorSpace::YCCK {
         // See <https://github.com/mozilla/pdf.js/blob/69595a29192b7704733404a42a2ebb537601117b/src/core/jpg.js#L1331>
@@ -98,6 +81,9 @@ pub(crate) fn decode(
         }
     }
 
+    let (width, height) = decoder.output_dimensions()?;
+    let (width, height) = (width as u32, height as u32);
+
     let image_data = ImageData {
         alpha: None,
         color_space: match out_colorspace {
@@ -108,8 +94,8 @@ pub(crate) fn decode(
             _ => None,
         },
         bits_per_component: 8,
-        width: width as u32,
-        height: height as u32,
+        width,
+        height,
     };
 
     Some(FilterResult {
