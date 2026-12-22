@@ -704,6 +704,7 @@ name = "hayro-syntax"
 version = "0.10.0"
 dependencies = [
  "aes",
+ "brotli-decompressor",
  "cbc",
  "hayro-ccitt",
  "hayro-jbig2",

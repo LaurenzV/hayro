@@ -10,7 +10,7 @@ repository = { workspace = true }
 license = { workspace = true }
 
 [dependencies]
-hayro-syntax = { workspace = true, features = ["std"] }
+hayro-syntax = { workspace = true, features = ["std", "brotli"] }
 pdf-writer = { workspace = true }
 flate2 = { workspace = true }
 rustc-hash = { workspace = true }

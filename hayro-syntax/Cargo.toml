@@ -10,9 +10,11 @@ license = { workspace = true }
 readme = "README.md"
 
 [features]
-default = ["std", "images"]
+default = ["std", "images", "brotli"]
 std = ["hayro-ccitt?/std", "hayro-jbig2?/std", "hayro-jpeg2000?/std", "dep:rustc-hash", "zune-jpeg?/std"]
 images = ["dep:zune-jpeg", "dep:hayro-ccitt", "dep:hayro-jbig2", "dep:hayro-jpeg2000"]
+# Support the `BrotliDecode` filter. Adds about ~200KB to the binary, mostly for the static dictionary.
+brotli = ["std", "dep:brotli-decompressor"]
 unsafe = [
     "std",
     "dep:zlib-rs",
@@ -30,6 +32,7 @@ miniz_oxide = { workspace = true }
 zlib-rs = { workspace = true, optional = true }
 memchr = { workspace = true, optional = true }
 
+brotli-decompressor = { workspace = true, optional = true, features = ["std"] }
 zune-jpeg = { workspace = true, optional = true }
 hayro-ccitt = { workspace = true, optional = true }
 hayro-jbig2 = { workspace = true, optional = true }

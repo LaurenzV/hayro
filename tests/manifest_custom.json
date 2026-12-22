@@ -31,6 +31,7 @@
     "id": "fill_degenerate",
     "svg": true
   },
+  "filter_brotli",
   "filter_flate_1bit",
   "filter_tiff_predictor_gray",
   "font_cid_1",

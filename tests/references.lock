@@ -181,6 +181,7 @@ raster/custom/encrypted_rc4_rev2.png c13d6a5f4ed788159324264b34e45b40
 raster/custom/encrypted_rc4_rev3.png c13d6a5f4ed788159324264b34e45b40
 raster/custom/fill_degenerate.png 5f6d94988c113a2b0cd68f2be8fd89a1
 raster/custom/fillrule_evenodd.png 212d19aded390965411a1559b869d431
+raster/custom/filter_brotli.png 4c98694d5ea359cbb330f14863add232
 raster/custom/filter_flate_1bit.png 6281cd2fb988f9262b831c591bf36201
 raster/custom/filter_tiff_predictor_gray.png da10eec1a96673fc7cfec4393e1582ec
 raster/custom/fireworks.png 761812d0f4c6462585952d63d9a06ed0
