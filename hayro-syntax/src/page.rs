@@ -43,7 +43,7 @@ impl<'a> Pages<'a> {
         let mut pages = vec![];
 
         for object in xref.objects() {
-            if let Some(dict) = object.into_dict()
+            if let Some(dict) = object.cast::<Dict<'_>>()
                 && let Some(page) = Page::new(&dict, &PagesContext::new(), xref, true)
             {
                 pages.push(page);
@@ -470,7 +470,7 @@ fn resolve_pages<'a>(
 
                 xref.get::<Dict<'a>>(id.into())
             }
-            MaybeRef::NotRef(object) => object.into_dict(),
+            MaybeRef::NotRef(object) => object.cast::<Dict<'_>>(),
         };
 
         let Some(dict) = dict else {

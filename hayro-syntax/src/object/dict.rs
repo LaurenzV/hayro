@@ -1,11 +1,7 @@
 //! Dictionaries.
 
-use crate::object::macros::object;
-use crate::object::r#ref::{MaybeRef, ObjRef};
-use crate::object::{Name, ObjectIdentifier};
-use crate::object::{Object, ObjectLike};
+use crate::object::{FromObject, MaybeRef, Name, ObjRef, Object, ObjectIdentifier, Origin};
 use crate::reader::Reader;
-use crate::reader::{Origin, Readable, ReaderExt, Skippable};
 use crate::sync::Arc;
 use alloc::format;
 use alloc::vec::Vec;
@@ -14,21 +10,18 @@ use core::fmt::{Debug, Display, Formatter};
 const MAX_UNSORTED_LEN: usize = 16;
 
 /// A PDF dictionary.
-#[derive(Clone)]
-pub struct Dict<'a>(Inner<'a>);
+#[derive(Clone, Default)]
+pub struct Dict<'a>(Option<Arc<Repr<'a>>>);
 
 impl<'a> Dict<'a> {
     /// Create a new empty dictionary.
     pub fn empty() -> Self {
-        Self(Inner::Empty)
+        Self::default()
     }
 
     /// Get the raw bytes underlying to the dictionary.
     pub fn data(&self) -> &'a [u8] {
-        match &self.0 {
-            Inner::Empty => &[],
-            Inner::Some(repr) => repr.data,
-        }
+        self.0.as_ref().map_or(&[], |repr| repr.data)
     }
 
     /// Returns the number of entries in the dictionary.
@@ -47,22 +40,26 @@ impl<'a> Dict<'a> {
     }
 
     /// Return the value of a key, resolving references.
-    #[allow(
-        private_bounds,
-        reason = "users shouldn't be able to implement `ObjectLike` for custom objects."
-    )]
-    pub fn get<T>(&self, key: impl AsRef<[u8]>) -> Option<T>
-    where
-        T: ObjectLike<'a>,
-    {
-        self.get_raw::<T>(key.as_ref())?.resolve(self.origin())
+    #[inline]
+    pub fn get<T: FromObject<'a>>(&self, key: impl AsRef<[u8]>) -> Option<T> {
+        self.get_object(key.as_ref())?.cast()
     }
 
     /// Get the object reference linked to a key.
     pub fn get_ref(&self, key: impl AsRef<[u8]>) -> Option<ObjRef> {
         let offset = self.offset(key.as_ref())?;
 
-        Reader::new(&self.data()[offset..]).read_with_context::<ObjRef>(self.origin())
+        if !self.origin().has_refs() {
+            return None;
+        }
+
+        ObjRef::read(&mut Reader::new(&self.data()[offset..]))
+    }
+
+    /// Return the unresolved value of a key.
+    pub fn get_raw(&self, key: impl AsRef<[u8]>) -> Option<MaybeRef<Object<'a>>> {
+        let offset = self.offset(key.as_ref())?;
+        self.read_at(offset)
     }
 
     /// Returns an iterator over all keys in the dictionary, in no particular order.
@@ -72,12 +69,12 @@ impl<'a> Dict<'a> {
 
     /// An iterator over all entries in the dictionary, sorted by key.
     pub fn entries(&self) -> impl Iterator<Item = (Name<'a>, MaybeRef<Object<'a>>)> + '_ {
-        let mut sorted_keys = self.keys().collect::<Vec<_>>();
-        sorted_keys.sort_by(|n1, n2| n1.as_ref().cmp(n2.as_ref()));
-        sorted_keys.dedup_by(|n1, n2| n1.as_ref() == n2.as_ref());
-        sorted_keys
+        let mut entries = self.offsets().iter().collect::<Vec<_>>();
+        entries.sort_by_key(|(name, _)| name.as_ref());
+        entries.dedup_by_key(|(name, _)| name.as_ref());
+        entries
             .into_iter()
-            .filter_map(|k| self.get_raw(k.as_ref()).map(|obj| (k, obj)))
+            .filter_map(|(name, offset)| Some((name.clone(), self.read_at(*offset)?)))
     }
 
     /// Return the object identifier of the dict, if it's an indirect object.
@@ -85,29 +82,95 @@ impl<'a> Dict<'a> {
         self.origin().id()
     }
 
-    /// Return the raw entry for a specific key.
-    #[allow(private_bounds)]
-    pub fn get_raw<T>(&self, key: impl AsRef<[u8]>) -> Option<MaybeRef<T>>
-    where
-        T: Readable<'a>,
-    {
-        let offset = self.offset(key.as_ref())?;
-
-        Reader::new(&self.data()[offset..]).read_with_context::<MaybeRef<T>>(self.origin())
+    pub(crate) fn origin(&self) -> Origin<'a> {
+        self.0.as_ref().map_or(Origin::Detached, |repr| repr.origin)
     }
 
-    pub(crate) fn origin(&self) -> Origin<'a> {
-        match &self.0 {
-            Inner::Empty => Origin::Content,
-            Inner::Some(repr) => repr.origin,
+    pub(crate) fn read(r: &mut Reader<'a>, origin: Origin<'a>) -> Option<Self> {
+        let start = r.offset();
+        r.forward_tag(b"<<")?;
+
+        Self::read_entries(r, origin, start, b">>")
+    }
+
+    pub(crate) fn read_inline(r: &mut Reader<'a>) -> Option<Self> {
+        let start = r.offset();
+
+        Self::read_entries(r, Origin::Content, start, b"ID")
+    }
+
+    pub(super) fn skip(r: &mut Reader<'_>, refs: bool, depth: usize) -> Option<()> {
+        if depth >= super::MAX_OBJECT_NESTING_DEPTH {
+            return None;
         }
+
+        r.forward_tag(b"<<")?;
+
+        loop {
+            r.skip_white_spaces_and_comments();
+
+            if r.forward_tag(b">>").is_some() {
+                return Some(());
+            }
+
+            // In case there is garbage in-between, be lenient and just try to skip it.
+            Object::skip_nested(r, refs, depth + 1)?;
+        }
+    }
+
+    fn read_entries(
+        r: &mut Reader<'a>,
+        origin: Origin<'a>,
+        start: usize,
+        end_tag: &[u8],
+    ) -> Option<Self> {
+        let refs = origin.has_refs();
+        let mut offsets = Vec::with_capacity(8);
+
+        loop {
+            r.skip_white_spaces_and_comments();
+
+            if r.forward_tag(end_tag).is_some() {
+                break;
+            }
+
+            let Some(name) = r.attempt(Name::read) else {
+                if end_tag != b">>" {
+                    return None;
+                }
+
+                // Lenient: skip garbage between entries (not in inline dicts).
+                Object::skip_nested(r, refs, 1)?;
+                continue;
+            };
+
+            r.skip_white_spaces_and_comments();
+            offsets.push((name, r.offset() - start));
+            Object::skip_nested(r, refs, 1)?;
+        }
+
+        if offsets.len() > MAX_UNSORTED_LEN {
+            offsets.sort_by(|(a, _), (b, _)| a.as_ref().cmp(b.as_ref()));
+            offsets.dedup_by(|(a, _), (b, _)| a.as_ref() == b.as_ref());
+        }
+
+        Some(Self(Some(Arc::new(Repr {
+            data: r.range(start..r.offset())?,
+            offsets,
+            origin,
+        }))))
+    }
+
+    fn get_object(&self, key: &[u8]) -> Option<Object<'a>> {
+        self.origin().resolve(self.get_raw(key)?)
+    }
+
+    fn read_at(&self, offset: usize) -> Option<MaybeRef<Object<'a>>> {
+        MaybeRef::read(&mut Reader::new(&self.data()[offset..]), self.origin())
     }
 
     fn offsets(&self) -> &[(Name<'a>, usize)] {
-        match &self.0 {
-            Inner::Empty => &[],
-            Inner::Some(repr) => &repr.offsets,
-        }
+        self.0.as_ref().map_or(&[], |repr| &repr.offsets)
     }
 
     fn offset(&self, key: &[u8]) -> Option<usize> {
@@ -125,12 +188,6 @@ impl<'a> Dict<'a> {
 
             Some(offsets[idx].1)
         }
-    }
-}
-
-impl Default for Dict<'_> {
-    fn default() -> Self {
-        Self::empty()
     }
 }
 
@@ -156,62 +213,18 @@ impl Debug for Dict<'_> {
 impl Display for Dict<'_> {
     fn fmt(&self, f: &mut Formatter<'_>) -> core::fmt::Result {
         f.write_str("<<")?;
+
         for (key, value) in self.entries() {
-            f.write_str(" ")?;
-            Display::fmt(&key, f)?;
-            f.write_str(" ")?;
-            Display::fmt(&value, f)?;
+            write!(f, " {key} {value}")?;
         }
+
         if !self.is_empty() {
             f.write_str(" ")?;
         }
+
         f.write_str(">>")
     }
 }
-
-impl Skippable for Dict<'_> {
-    fn skip(r: &mut Reader<'_>, is_content_stream: bool) -> Option<()> {
-        Self::skip_with_depth(r, is_content_stream, 0)
-    }
-
-    fn skip_with_depth(r: &mut Reader<'_>, is_content_stream: bool, depth: usize) -> Option<()> {
-        if depth >= super::MAX_OBJECT_NESTING_DEPTH {
-            return None;
-        }
-
-        r.forward_tag(b"<<")?;
-
-        loop {
-            r.skip_white_spaces_and_comments();
-
-            if let Some(()) = r.forward_tag(b">>") {
-                break Some(());
-            } else {
-                let Some(_) = r.skip::<Name<'_>>(is_content_stream) else {
-                    // In case there is garbage in-between, be lenient and just try to skip it.
-                    r.skip_with_depth::<Object<'_>>(is_content_stream, depth + 1)?;
-                    continue;
-                };
-
-                r.skip_white_spaces_and_comments();
-
-                if is_content_stream {
-                    r.skip_with_depth::<Object<'_>>(is_content_stream, depth + 1)?;
-                } else {
-                    r.skip_with_depth::<MaybeRef<Object<'_>>>(is_content_stream, depth + 1)?;
-                }
-            }
-        }
-    }
-}
-
-impl<'a> Readable<'a> for Dict<'a> {
-    fn read(r: &mut Reader<'a>, origin: Origin<'a>) -> Option<Self> {
-        read_inner(r, origin, Some(b"<<"), b">>")
-    }
-}
-
-object!(Dict<'a>, Dict);
 
 /// A collection of possible keys in a PDF dictionary. Copied and adapted from `PDFBox`.
 #[allow(missing_docs)]
@@ -841,166 +854,23 @@ pub mod keys {
     key!(ZA_DB, b"ZaDb");
 }
 
-pub(crate) struct InlineImageDict<'a>(Dict<'a>);
-
-impl<'a> InlineImageDict<'a> {
-    pub(crate) fn get_dict(&self) -> &Dict<'a> {
-        &self.0
-    }
-}
-
-impl<'a> Readable<'a> for InlineImageDict<'a> {
-    fn read(r: &mut Reader<'a>, origin: Origin<'a>) -> Option<Self> {
-        Some(Self(read_inner(r, origin, None, b"ID")?))
-    }
-}
-
-pub(crate) fn probe_dict<'a>(
-    r: &mut Reader<'a>,
-    origin: Origin<'a>,
-    start_tag: Option<&[u8]>,
-    end_tag: &[u8],
-) -> Option<DictProbe<'a>> {
-    let mut has_root = false;
-    let mut has_type = false;
-
-    let data = parse_dict_with(
-        r,
-        origin,
-        start_tag,
-        end_tag,
-        #[inline]
-        |name, _, _value_reader| {
-            if name.as_ref() == keys::ROOT {
-                has_root = true;
-            } else if name.as_ref() == keys::TYPE {
-                has_type = true;
-            }
-
-            Some(())
-        },
-    )?;
-
-    Some(DictProbe {
-        data,
-        has_root,
-        has_type,
-    })
-}
-
-pub(crate) struct DictProbe<'a> {
-    pub(crate) data: &'a [u8],
-    pub(crate) has_root: bool,
-    pub(crate) has_type: bool,
-}
-
-#[derive(Clone)]
-enum Inner<'a> {
-    Empty,
-    Some(Arc<Repr<'a>>),
-}
-
 struct Repr<'a> {
     data: &'a [u8],
     offsets: Vec<(Name<'a>, usize)>,
     origin: Origin<'a>,
 }
 
-fn read_inner<'a>(
-    r: &mut Reader<'a>,
-    origin: Origin<'a>,
-    start_tag: Option<&[u8]>,
-    end_tag: &[u8],
-) -> Option<Dict<'a>> {
-    let mut offsets = Vec::with_capacity(8);
-
-    let data = parse_dict_with(
-        r,
-        origin,
-        start_tag,
-        end_tag,
-        #[inline]
-        |name, offset, _| {
-            offsets.push((name, offset));
-            Some(())
-        },
-    )?;
-
-    if offsets.len() > MAX_UNSORTED_LEN {
-        offsets.sort_by(|(a, _), (b, _)| a.as_ref().cmp(b.as_ref()));
-        offsets.dedup_by(|(a, _), (b, _)| a.as_ref() == b.as_ref());
-    }
-
-    Some(Dict(Inner::Some(Arc::new(Repr {
-        data,
-        offsets,
-        origin,
-    }))))
-}
-
-fn parse_dict_with<'a, F>(
-    r: &mut Reader<'a>,
-    origin: Origin<'a>,
-    start_tag: Option<&[u8]>,
-    end_tag: &[u8],
-    mut on_entry: F,
-) -> Option<&'a [u8]>
-where
-    F: FnMut(Name<'a>, usize, &Reader<'a>) -> Option<()>,
-{
-    let depth = usize::from(start_tag.is_some());
-    let dict_data = r.tail()?;
-    let start_offset = r.offset();
-
-    if let Some(start_tag) = start_tag {
-        r.forward_tag(start_tag)?;
-    }
-
-    loop {
-        r.skip_white_spaces_and_comments();
-
-        if let Some(()) = r.peek_tag(end_tag) {
-            r.forward_tag(end_tag)?;
-            let end_offset = r.offset() - start_offset;
-
-            break Some(&dict_data[..end_offset]);
-        } else {
-            let Some(name) = r.read_without_context::<Name<'_>>() else {
-                if start_tag.is_some() {
-                    // Lenient: skip garbage between entries (not in inline dicts).
-                    r.skip_with_depth::<Object<'_>>(origin.in_content_stream(), depth)?;
-                    continue;
-                } else {
-                    return None;
-                }
-            };
-            r.skip_white_spaces_and_comments();
-
-            let offset = r.offset() - start_offset;
-            // Null entries are kept: checking for them would resolve references before decryption is set up.
-            on_entry(name, offset, r)?;
-
-            if origin.in_content_stream() {
-                r.skip_with_depth::<Object<'_>>(origin.in_content_stream(), depth)?;
-            } else {
-                r.skip_with_depth::<MaybeRef<Object<'_>>>(origin.in_content_stream(), depth)?;
-            }
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
+    use crate::object::dict::Dict;
     use crate::object::dict::keys::{COLORSPACE, EXT_G_STATE, FONT, PROC_SET};
-    use crate::object::dict::{Dict, InlineImageDict};
     use crate::object::string;
     use crate::object::{FromBytes, Number};
     use crate::object::{Name, ObjRef};
     use crate::reader::Reader;
-    use crate::reader::{Origin, ReaderExt};
 
     fn dict_impl(data: &[u8]) -> Option<Dict<'_>> {
-        Reader::new(data).read_with_context::<Dict<'_>>(Origin::Detached)
+        Dict::from_bytes(data)
     }
 
     #[test]
@@ -1052,9 +922,7 @@ mod tests {
                 >>
 >>";
 
-        let dict = Reader::new(data.as_bytes())
-            .read_with_context::<Dict<'_>>(Origin::Detached)
-            .unwrap();
+        let dict = Dict::from_bytes(data.as_bytes()).unwrap();
         assert_eq!(dict.len(), 6);
         assert!(dict.get::<Name<'_>>(Name::new_unescaped(b"Type")).is_some());
         assert!(
@@ -1099,11 +967,9 @@ mod tests {
     fn inline_dict() {
         let dict_data = b"/W 17 /H 17 /CS /RGB /BPC 8 /F [ /A85 /LZW ] ID ";
 
-        let dict = Reader::new(&dict_data[..])
-            .read_with_context::<InlineImageDict<'_>>(Origin::Detached)
-            .unwrap();
+        let dict = Dict::read_inline(&mut Reader::new(dict_data)).unwrap();
 
-        assert_eq!(dict.get_dict().len(), 5);
+        assert_eq!(dict.len(), 5);
     }
 
     #[test]

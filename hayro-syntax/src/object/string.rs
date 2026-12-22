@@ -1,9 +1,7 @@
 use crate::crypto::DecryptionTarget;
 use crate::filter::ascii_hex;
-use crate::object::Object;
-use crate::object::macros::object;
+use crate::object::Origin;
 use crate::reader::Reader;
-use crate::reader::{Origin, Readable, ReaderExt, Skippable};
 use crate::trivia::is_white_space_character;
 use alloc::vec::Vec;
 use core::borrow::Borrow;
@@ -19,6 +17,22 @@ impl<'a> String<'a> {
     /// Returns the string data as a byte slice.
     pub fn as_bytes(&self) -> &[u8] {
         self.as_ref()
+    }
+
+    pub(crate) fn read(r: &mut Reader<'a>, origin: Origin<'a>) -> Option<Self> {
+        let decoded = match r.peek_byte()? {
+            b'<' => StringInner::Owned(read_hex(r)?),
+            b'(' => read_literal(r)?,
+            _ => return None,
+        };
+
+        let decrypted = if origin.is_encrypted() {
+            origin.decrypt(decoded.as_ref(), DecryptionTarget::String)
+        } else {
+            None
+        };
+
+        Some(Self(decrypted.map_or(decoded, StringInner::from)))
     }
 }
 
@@ -74,33 +88,11 @@ impl core::fmt::Display for String<'_> {
     }
 }
 
-object!(String<'a>, String);
-
-impl Skippable for String<'_> {
-    fn skip(r: &mut Reader<'_>, _: bool) -> Option<()> {
-        match r.peek_byte()? {
-            b'<' => skip_hex(r),
-            b'(' => skip_literal(r),
-            _ => None,
-        }
-    }
-}
-
-impl<'a> Readable<'a> for String<'a> {
-    fn read(r: &mut Reader<'a>, origin: Origin<'a>) -> Option<Self> {
-        let decoded = match r.peek_byte()? {
-            b'<' => StringInner::Owned(read_hex(r)?),
-            b'(' => read_literal(r)?,
-            _ => return None,
-        };
-
-        let decrypted = if origin.is_encrypted() {
-            origin.decrypt(decoded.as_ref(), DecryptionTarget::String)
-        } else {
-            None
-        };
-
-        Some(Self(decrypted.map_or(decoded, StringInner::from)))
+pub(super) fn skip(r: &mut Reader<'_>) -> Option<()> {
+    match r.peek_byte()? {
+        b'<' => skip_hex(r),
+        b'(' => skip_literal(r),
+        _ => None,
     }
 }
 
@@ -244,18 +236,12 @@ fn is_octal_digit(byte: u8) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use crate::object::String;
-    use crate::reader::Reader;
-    use crate::reader::ReaderExt;
+    use crate::object::{FromBytes, String};
 
     #[test]
     fn display() {
-        let normal = Reader::new(b"(Hello)")
-            .read_without_context::<String<'_>>()
-            .unwrap();
-        let binary = Reader::new(b"<00FF>")
-            .read_without_context::<String<'_>>()
-            .unwrap();
+        let normal = String::from_bytes(b"(Hello)").unwrap();
+        let binary = String::from_bytes(b"<00FF>").unwrap();
 
         assert_eq!(format!("{normal}"), "\"Hello\"");
         assert_eq!(format!("{binary}"), "[0, 255]");
@@ -263,22 +249,13 @@ mod tests {
 
     #[test]
     fn hex_string_empty() {
-        assert_eq!(
-            Reader::new(b"<>")
-                .read_without_context::<String<'_>>()
-                .unwrap()
-                .as_bytes(),
-            b""
-        );
+        assert_eq!(String::from_bytes(b"<>").unwrap().as_bytes(), b"");
     }
 
     #[test]
     fn hex_string_1() {
         assert_eq!(
-            Reader::new(b"<00010203>")
-                .read_without_context::<String<'_>>()
-                .unwrap()
-                .as_bytes(),
+            String::from_bytes(b"<00010203>").unwrap().as_bytes(),
             &[0x00, 0x01, 0x02, 0x03]
         );
     }
@@ -286,10 +263,7 @@ mod tests {
     #[test]
     fn hex_string_2() {
         assert_eq!(
-            Reader::new(b"<000102034>")
-                .read_without_context::<String<'_>>()
-                .unwrap()
-                .as_bytes(),
+            String::from_bytes(b"<000102034>").unwrap().as_bytes(),
             &[0x00, 0x01, 0x02, 0x03, 0x40]
         );
     }
@@ -297,10 +271,7 @@ mod tests {
     #[test]
     fn hex_string_trailing_1() {
         assert_eq!(
-            Reader::new(b"<000102034>dfgfg4")
-                .read_without_context::<String<'_>>()
-                .unwrap()
-                .as_bytes(),
+            String::from_bytes(b"<000102034>dfgfg4").unwrap().as_bytes(),
             &[0x00, 0x01, 0x02, 0x03, 0x40]
         );
     }
@@ -308,10 +279,7 @@ mod tests {
     #[test]
     fn hex_string_trailing_2() {
         assert_eq!(
-            Reader::new(b"<1  3 4>dfgfg4")
-                .read_without_context::<String<'_>>()
-                .unwrap()
-                .as_bytes(),
+            String::from_bytes(b"<1  3 4>dfgfg4").unwrap().as_bytes(),
             &[0x13, 0x40]
         );
     }
@@ -319,70 +287,43 @@ mod tests {
     #[test]
     fn hex_string_trailing_3() {
         assert_eq!(
-            Reader::new(b"<1>dfgfg4")
-                .read_without_context::<String<'_>>()
-                .unwrap()
-                .as_bytes(),
+            String::from_bytes(b"<1>dfgfg4").unwrap().as_bytes(),
             &[0x10]
         );
     }
 
     #[test]
     fn hex_string_invalid_1() {
-        assert!(
-            Reader::new(b"<")
-                .read_without_context::<String<'_>>()
-                .is_none()
-        );
+        assert!(String::from_bytes(b"<").is_none());
     }
 
     #[test]
     fn hex_string_invalid_2() {
-        assert!(
-            Reader::new(b"34AD")
-                .read_without_context::<String<'_>>()
-                .is_none()
-        );
+        assert!(String::from_bytes(b"34AD").is_none());
     }
 
     #[test]
     fn literal_string_empty() {
-        assert_eq!(
-            Reader::new(b"()")
-                .read_without_context::<String<'_>>()
-                .unwrap()
-                .as_bytes(),
-            b""
-        );
+        assert_eq!(String::from_bytes(b"()").unwrap().as_bytes(), b"");
     }
 
     #[test]
     fn literal_string_1() {
         assert_eq!(
-            Reader::new(b"(Hi there.)")
-                .read_without_context::<String<'_>>()
-                .unwrap()
-                .as_bytes(),
+            String::from_bytes(b"(Hi there.)").unwrap().as_bytes(),
             b"Hi there."
         );
     }
 
     #[test]
     fn literal_string_2() {
-        assert!(
-            Reader::new(b"(Hi \\777)")
-                .read_without_context::<String<'_>>()
-                .is_some()
-        );
+        assert!(String::from_bytes(b"(Hi \\777)").is_some());
     }
 
     #[test]
     fn literal_string_3() {
         assert_eq!(
-            Reader::new(b"(Hi ) there.)")
-                .read_without_context::<String<'_>>()
-                .unwrap()
-                .as_bytes(),
+            String::from_bytes(b"(Hi ) there.)").unwrap().as_bytes(),
             b"Hi "
         );
     }
@@ -390,32 +331,20 @@ mod tests {
     #[test]
     fn literal_string_4() {
         assert_eq!(
-            Reader::new(b"(Hi (()) there)")
-                .read_without_context::<String<'_>>()
-                .unwrap()
-                .as_bytes(),
+            String::from_bytes(b"(Hi (()) there)").unwrap().as_bytes(),
             b"Hi (()) there"
         );
     }
 
     #[test]
     fn literal_string_5() {
-        assert_eq!(
-            Reader::new(b"(Hi \\()")
-                .read_without_context::<String<'_>>()
-                .unwrap()
-                .as_bytes(),
-            b"Hi ("
-        );
+        assert_eq!(String::from_bytes(b"(Hi \\()").unwrap().as_bytes(), b"Hi (");
     }
 
     #[test]
     fn literal_string_6() {
         assert_eq!(
-            Reader::new(b"(Hi \\\nthere)")
-                .read_without_context::<String<'_>>()
-                .unwrap()
-                .as_bytes(),
+            String::from_bytes(b"(Hi \\\nthere)").unwrap().as_bytes(),
             b"Hi there"
         );
     }
@@ -423,78 +352,42 @@ mod tests {
     #[test]
     fn literal_string_7() {
         assert_eq!(
-            Reader::new(b"(Hi \\05354)")
-                .read_without_context::<String<'_>>()
-                .unwrap()
-                .as_bytes(),
+            String::from_bytes(b"(Hi \\05354)").unwrap().as_bytes(),
             b"Hi +54"
         );
     }
 
     #[test]
     fn literal_string_8() {
-        assert_eq!(
-            Reader::new(b"(\\3)")
-                .read_without_context::<String<'_>>()
-                .unwrap()
-                .as_bytes(),
-            b"\x03"
-        );
+        assert_eq!(String::from_bytes(b"(\\3)").unwrap().as_bytes(), b"\x03");
     }
 
     #[test]
     fn literal_string_9() {
-        assert_eq!(
-            Reader::new(b"(\\36)")
-                .read_without_context::<String<'_>>()
-                .unwrap()
-                .as_bytes(),
-            b"\x1e"
-        );
+        assert_eq!(String::from_bytes(b"(\\36)").unwrap().as_bytes(), b"\x1e");
     }
 
     #[test]
     fn literal_string_10() {
         assert_eq!(
-            Reader::new(b"(\\36ab)")
-                .read_without_context::<String<'_>>()
-                .unwrap()
-                .as_bytes(),
+            String::from_bytes(b"(\\36ab)").unwrap().as_bytes(),
             b"\x1eab"
         );
     }
 
     #[test]
     fn literal_string_11() {
-        assert_eq!(
-            Reader::new(b"(\\00Y)")
-                .read_without_context::<String<'_>>()
-                .unwrap()
-                .as_bytes(),
-            b"\0Y"
-        );
+        assert_eq!(String::from_bytes(b"(\\00Y)").unwrap().as_bytes(), b"\0Y");
     }
 
     #[test]
     fn literal_string_12() {
-        assert_eq!(
-            Reader::new(b"(\\0Y)")
-                .read_without_context::<String<'_>>()
-                .unwrap()
-                .as_bytes(),
-            b"\0Y"
-        );
+        assert_eq!(String::from_bytes(b"(\\0Y)").unwrap().as_bytes(), b"\0Y");
     }
 
     #[test]
     fn literal_string_eol() {
-        let read = |data: &[u8]| {
-            Reader::new(data)
-                .read_without_context::<String<'_>>()
-                .unwrap()
-                .as_bytes()
-                .to_vec()
-        };
+        let read = |data: &[u8]| String::from_bytes(data).unwrap().as_bytes().to_vec();
 
         assert_eq!(read(b"(a\n\nb)"), b"a\n\nb");
         assert_eq!(read(b"(a\r\n\r\nb)"), b"a\n\nb");
@@ -506,10 +399,7 @@ mod tests {
     #[test]
     fn literal_string_octal_overflow() {
         assert_eq!(
-            Reader::new(b"(\\777\\400)")
-                .read_without_context::<String<'_>>()
-                .unwrap()
-                .as_bytes(),
+            String::from_bytes(b"(\\777\\400)").unwrap().as_bytes(),
             b"\xFF\x00"
         );
     }
@@ -517,10 +407,7 @@ mod tests {
     #[test]
     fn literal_string_trailing() {
         assert_eq!(
-            Reader::new(b"(Hi there.)abcde")
-                .read_without_context::<String<'_>>()
-                .unwrap()
-                .as_bytes(),
+            String::from_bytes(b"(Hi there.)abcde").unwrap().as_bytes(),
             b"Hi there."
         );
     }
@@ -528,10 +415,7 @@ mod tests {
     #[test]
     fn literal_string_invalid() {
         assert_eq!(
-            Reader::new(b"(Hi \\778)")
-                .read_without_context::<String<'_>>()
-                .unwrap()
-                .as_bytes(),
+            String::from_bytes(b"(Hi \\778)").unwrap().as_bytes(),
             b"Hi \x3F8"
         );
     }
@@ -539,10 +423,7 @@ mod tests {
     #[test]
     fn string_1() {
         assert_eq!(
-            Reader::new(b"(Hi there.)")
-                .read_without_context::<String<'_>>()
-                .unwrap()
-                .as_bytes(),
+            String::from_bytes(b"(Hi there.)").unwrap().as_bytes(),
             b"Hi there."
         );
     }
@@ -550,10 +431,7 @@ mod tests {
     #[test]
     fn string_2() {
         assert_eq!(
-            Reader::new(b"<00010203>")
-                .read_without_context::<String<'_>>()
-                .unwrap()
-                .as_bytes(),
+            String::from_bytes(b"<00010203>").unwrap().as_bytes(),
             &[0x00, 0x01, 0x02, 0x03]
         );
     }

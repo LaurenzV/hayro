@@ -5,12 +5,10 @@ pub mod ops;
 
 use crate::content::ops::TypedInstruction;
 use crate::object;
-use crate::object::dict::InlineImageDict;
 use crate::object::name::Name;
 use crate::object::skip_stray_token;
-use crate::object::{Array, Number, Object, Stream};
+use crate::object::{Array, Dict, Number, Object, Origin, Stream};
 use crate::reader::Reader;
-use crate::reader::{Origin, Readable, ReaderExt};
 use crate::trivia::{is_regular_character, is_white_space_character};
 use crate::util::find_needle;
 use alloc::vec::Vec;
@@ -130,6 +128,32 @@ impl<'b, 'a> Instruction<'b, 'a> {
 #[derive(Clone, PartialEq)]
 pub struct Operator<'a>(Name<'a>);
 
+impl<'a> Operator<'a> {
+    fn read(r: &mut Reader<'a>) -> Option<Self> {
+        let start = r.offset();
+        let mut escaped = false;
+
+        while let Some(b) = r.peek_byte().filter(|b| is_regular_character(*b)) {
+            escaped |= b == b'#';
+            r.forward();
+        }
+
+        let data = r.range(start..r.offset())?;
+
+        if data.is_empty() {
+            return None;
+        }
+
+        let name = if escaped {
+            Name::new_escaped(data)?
+        } else {
+            Name::new_unescaped(data)
+        };
+
+        Some(Self(name))
+    }
+}
+
 impl Debug for Operator<'_> {
     fn fmt(&self, f: &mut Formatter<'_>) -> core::fmt::Result {
         write!(f, "{}", self.0.as_str())
@@ -147,30 +171,6 @@ impl Deref for Operator<'_> {
 
     fn deref(&self) -> &Self::Target {
         self.0.as_ref()
-    }
-}
-
-impl<'a> Readable<'a> for Operator<'a> {
-    fn read(r: &mut Reader<'a>, _: Origin<'a>) -> Option<Self> {
-        let start = r.offset();
-        let mut escaped = false;
-        while let Some(b) = r.peek_byte().filter(|b| is_regular_character(*b)) {
-            escaped |= b == b'#';
-            r.forward();
-        }
-
-        let data = r.range(start..r.offset())?;
-        if data.is_empty() {
-            return None;
-        }
-
-        let name = if escaped {
-            Name::new_escaped(data)?
-        } else {
-            Name::new_unescaped(data)
-        };
-
-        Some(Self(name))
     }
 }
 
@@ -318,7 +318,7 @@ fn read_instruction<'a>(
             }
             _ => {
                 *r = cur;
-                let Some(operator) = r.read_without_context::<Operator<'a>>() else {
+                let Some(operator) = Operator::read(r) else {
                     if skip_stray_token(r).is_some() {
                         cur = r.clone();
                         continue;
@@ -340,9 +340,9 @@ fn read_instruction<'a>(
 
 fn read_operand<'a>(r: &mut Reader<'a>, stack: &mut Stack<'a>) -> Option<()> {
     // A number glued to regular characters acts as an unknown operator; skip it (issue 994).
-    if let Some(object) = r.read_without_context::<Object<'a>>() {
+    if let Some(object) = Object::read(r, Origin::Content) {
         stack.push(object)
-    } else if r.read_without_context::<Operator<'a>>().is_some() {
+    } else if Operator::read(r).is_some() {
         stack.clear();
         Some(())
     } else {
@@ -355,10 +355,7 @@ fn read_inline_image<'a>(
     stack: &mut Stack<'a>,
     state: &mut InlineImageState,
 ) -> Option<()> {
-    let dict = r
-        .read_without_context::<InlineImageDict<'_>>()?
-        .get_dict()
-        .clone();
+    let dict = Dict::read_inline(r)?;
 
     // One whitespace after "ID", which ASCIIHexDecode and ASCII85Decode don't need.
     let _ = r.read_white_space();

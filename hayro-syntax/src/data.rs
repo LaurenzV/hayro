@@ -1,5 +1,4 @@
-use crate::object::ObjectIdentifier;
-use crate::object::Stream;
+use crate::object::{Object, ObjectIdentifier, Stream};
 use crate::sync::FxHashMap;
 use crate::sync::{Arc, Mutex, MutexExt};
 use crate::util::SegmentList;
@@ -87,7 +86,8 @@ impl Data {
 
         // Decoding may resolve other objects, so do it without holding the cache lock.
         let object_stream = xref
-            .load::<Stream<'_>>(id, depth)
+            .load(id, depth, Object::read_indirect)
+            .and_then(Object::cast::<Stream<'_>>)
             .and_then(|stream| ObjectStream::new(&stream));
 
         let mut locked = self.map.get();

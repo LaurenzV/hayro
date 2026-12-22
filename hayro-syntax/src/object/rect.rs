@@ -1,8 +1,4 @@
-use crate::object::Array;
-use crate::object::{Object, ObjectLike};
-use crate::reader::{Origin, Readable, ReaderExt};
-
-use crate::reader::Reader;
+use crate::object::{Array, FromObject, Object};
 
 /// A rectangle.
 #[derive(Copy, Clone, Debug)]
@@ -50,32 +46,11 @@ impl Rect {
     }
 }
 
-impl<'a> Readable<'a> for Rect {
-    fn read(r: &mut Reader<'a>, origin: Origin<'a>) -> Option<Self> {
-        let arr = r.read::<Array<'_>>(origin)?;
-        from_arr(&arr)
+impl<'a> FromObject<'a> for Rect {
+    fn from_object(object: Object<'a>) -> Option<Self> {
+        let mut iter = Array::from_object(object)?.iter::<f32>().map(f64::from);
+        let (x0, y0, x1, y1) = (iter.next()?, iter.next()?, iter.next()?, iter.next()?);
+
+        Some(Self::new(x0.min(x1), y0.min(y1), x1.max(x0), y1.max(y0)))
     }
-}
-
-impl TryFrom<Object<'_>> for Rect {
-    type Error = ();
-
-    fn try_from(value: Object<'_>) -> Result<Self, Self::Error> {
-        match value {
-            Object::Array(arr) => from_arr(&arr).ok_or(()),
-            _ => Err(()),
-        }
-    }
-}
-
-impl ObjectLike<'_> for Rect {}
-
-fn from_arr(array: &Array<'_>) -> Option<Rect> {
-    let mut iter = array.iter::<f32>();
-    let x0 = iter.next()? as f64;
-    let y0 = iter.next()? as f64;
-    let x1 = iter.next()? as f64;
-    let y1 = iter.next()? as f64;
-
-    Some(Rect::new(x0.min(x1), y0.min(y1), x1.max(x0), y1.max(y0)))
 }

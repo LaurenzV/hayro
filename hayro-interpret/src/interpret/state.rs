@@ -306,8 +306,8 @@ fn handle_gs_single<'a>(
         FONT => {
             let arr = dict.get::<Array<'_>>(FONT)?;
             let mut iter = arr.iter::<Object<'_>>();
-            let font_dict = iter.next()?.into_dict()?;
-            let size = iter.next()?.into_number()?.as_f32();
+            let font_dict = iter.next()?.cast::<Dict<'_>>()?;
+            let size = iter.next()?.cast::<Number>()?.as_f32();
 
             let font = context.resolve_font(&font_dict);
             context.text_state_mut().font_size = size;
@@ -316,8 +316,8 @@ fn handle_gs_single<'a>(
         D => {
             let arr = dict.get::<Array<'_>>(D)?;
             let mut iter = arr.iter::<Object<'_>>();
-            let dash_array = iter.next()?.into_array()?;
-            let dash_phase = iter.next()?.into_number()?.as_f32();
+            let dash_array = iter.next()?.cast::<Array<'_>>()?;
+            let dash_phase = iter.next()?.cast::<Number>()?.as_f32();
 
             context.stroke_props_mut().dash_offset = dash_phase;
             context.stroke_props_mut().dash_array = convert_dash_array(&dash_array);

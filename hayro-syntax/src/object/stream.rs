@@ -5,10 +5,8 @@ use crate::filter::Filter;
 use crate::object::Dict;
 use crate::object::Name;
 use crate::object::dict::keys::{DECODE_PARMS, DP, F, FILTER, IDENTITY, LENGTH, NAME, TYPE, XREF};
-use crate::object::{Array, ObjectIdentifier};
-use crate::object::{Object, ObjectLike, ObjectRefLike};
+use crate::object::{Array, Object, ObjectIdentifier};
 use crate::reader::Reader;
-use crate::reader::{Origin, Readable, ReaderExt};
 use crate::trivia::is_white_space_character;
 use crate::util::find_needle;
 use alloc::borrow::Cow;
@@ -127,6 +125,18 @@ impl<'a> Stream<'a> {
         Self { dict, data }
     }
 
+    pub(super) fn read(r: &mut Reader<'a>, dict: Dict<'a>) -> Option<Self> {
+        // The length can't be a stream, and trying to read one could recurse endlessly.
+        let length = dict
+            .get_raw(LENGTH)
+            .and_then(|length| dict.origin().resolve_direct(length)?.cast::<u32>());
+        let data = length
+            .and_then(|length| r.attempt(|r| read_data(r, length as usize)))
+            .or_else(|| find_data(r))?;
+
+        Some(Self { dict, data })
+    }
+
     fn crypt_filter(&self) -> Option<Name<'a>> {
         let FiltersAndParams { filters, params } = self.filters_and_params();
 
@@ -172,7 +182,7 @@ impl<'a> Stream<'a> {
                 let params = params
                     .as_mut()
                     .and_then(|p| p.next())
-                    .and_then(|p| p.into_dict())
+                    .and_then(|p| p.cast::<Dict<'_>>())
                     .unwrap_or_default();
 
                 if let Some(filter) = filter {
@@ -204,43 +214,6 @@ impl Debug for Stream<'_> {
 impl Display for Stream<'_> {
     fn fmt(&self, f: &mut Formatter<'_>) -> core::fmt::Result {
         write!(f, "Stream (len: {})", self.data.len())
-    }
-}
-
-impl<'a> Readable<'a> for Stream<'a> {
-    fn read(_: &mut Reader<'a>, _: Origin<'a>) -> Option<Self> {
-        None
-    }
-
-    fn read_indirect(r: &mut Reader<'a>, origin: Origin<'a>) -> Option<Self> {
-        let dict = r.read_with_context::<Dict<'_>>(origin)?;
-        let offset = r.offset();
-        parse_proper(r, &dict).or_else(|| {
-            r.jump(offset);
-            parse_fallback(r, &dict)
-        })
-    }
-}
-
-impl<'a> TryFrom<Object<'a>> for Stream<'a> {
-    type Error = ();
-
-    fn try_from(value: Object<'a>) -> Result<Self, Self::Error> {
-        match value {
-            Object::Stream(s) => Ok(s),
-            _ => Err(()),
-        }
-    }
-}
-
-impl<'a> ObjectLike<'a> for Stream<'a> {}
-
-impl<'a> ObjectRefLike<'a> for Stream<'a> {
-    fn cast_ref<'b>(obj: &'b Object<'a>) -> Option<&'b Self> {
-        match obj {
-            Object::Stream(stream) => Some(stream),
-            _ => None,
-        }
     }
 }
 
@@ -325,32 +298,22 @@ struct FiltersAndParams<'a> {
     params: SmallVec<[Dict<'a>; 2]>,
 }
 
-fn parse_proper<'a>(r: &mut Reader<'a>, dict: &Dict<'a>) -> Option<Stream<'a>> {
-    let length = dict.get::<u32>(LENGTH)?;
-
-    skip_stream_start(r)?;
-    let data = r.read_bytes(length as usize)?;
+fn read_data<'a>(r: &mut Reader<'a>, length: usize) -> Option<&'a [u8]> {
+    let data = r.read_bytes(length)?;
     r.skip_white_spaces();
     r.forward_tag(b"endstream")?;
 
-    Some(Stream::new(data, dict.clone()))
+    Some(data)
 }
 
-fn parse_fallback<'a>(r: &mut Reader<'a>, dict: &Dict<'a>) -> Option<Stream<'a>> {
-    skip_stream_start(r)?;
-
+fn find_data<'a>(r: &mut Reader<'a>) -> Option<&'a [u8]> {
     // TODO: This search can take quadratic time in total when many streams with a wrong length
     // have no `endstream` after them, or only a distant one.
     let tail = r.tail()?;
-    let endstream_offset = find_needle(tail, b"endstream")?;
-    let data_end = trim_trailing_ascii_whitespace(&tail[..endstream_offset]);
-    let data = tail.get(..data_end)?;
+    let end = find_needle(tail, b"endstream")?;
+    r.skip_bytes(end + b"endstream".len())?;
 
-    r.read_bytes(endstream_offset)?;
-    r.skip_white_spaces();
-    r.forward_tag(b"endstream")?;
-
-    Some(Stream::new(data, dict.clone()))
+    Some(&tail[..trim_trailing_ascii_whitespace(&tail[..end])])
 }
 
 fn trim_trailing_ascii_whitespace(data: &[u8]) -> usize {
@@ -369,16 +332,11 @@ fn trim_trailing_ascii_whitespace(data: &[u8]) -> usize {
 
 #[cfg(test)]
 mod tests {
-    use crate::object::Stream;
-    use crate::reader::Reader;
-    use crate::reader::{Origin, ReaderExt};
+    use crate::object::{Dict, FromBytes, Stream};
 
     #[test]
     fn display() {
-        let mut reader = Reader::new(b"<< /Length 3 >> stream\nabc\nendstream");
-        let stream = reader
-            .read_indirect::<Stream<'_>>(Origin::Detached)
-            .unwrap();
+        let stream = Stream::from_bytes(b"<< /Length 3 >> stream\nabc\nendstream").unwrap();
 
         assert_eq!(format!("{stream}"), "Stream (len: 3)");
     }
@@ -386,8 +344,7 @@ mod tests {
     #[test]
     fn stream() {
         let data = b"<< /Length 10 >> stream\nabcdefghij\nendstream";
-        let mut r = Reader::new(data);
-        let stream = r.read_indirect::<Stream<'_>>(Origin::Detached).unwrap();
+        let stream = Stream::from_bytes(data).unwrap();
 
         assert_eq!(stream.data, b"abcdefghij");
     }
@@ -395,8 +352,7 @@ mod tests {
     #[test]
     fn stream_fallback() {
         let data = b"<< /Length 999 >> stream\nabcdefghij\nendstream";
-        let mut r = Reader::new(data);
-        let stream = r.read_indirect::<Stream<'_>>(Origin::Detached).unwrap();
+        let stream = Stream::from_bytes(data).unwrap();
 
         assert_eq!(stream.data, b"abcdefghij");
     }
@@ -404,8 +360,7 @@ mod tests {
     #[test]
     fn stream_with_external_file() {
         let data = b"<< /Length 3 /F (data.bin) >> stream\nabc\nendstream";
-        let mut r = Reader::new(data);
-        let stream = r.read_indirect::<Stream<'_>>(Origin::Detached).unwrap();
+        let stream = Stream::from_bytes(data).unwrap();
 
         assert_eq!(stream.data, b"abc");
         assert!(stream.dict().contains_key(crate::object::dict::keys::F));
@@ -414,10 +369,7 @@ mod tests {
 
     #[test]
     fn inline_filter_abbreviation_still_decodes() {
-        let mut r = Reader::new(b"<< /F /AHx >>");
-        let dict = r
-            .read_with_context::<crate::object::Dict<'_>>(Origin::Detached)
-            .unwrap();
+        let dict = Dict::from_bytes(b"<< /F /AHx >>").unwrap();
         let stream = Stream::new(b"41>", dict);
 
         assert_eq!(stream.decoded().unwrap().as_ref(), b"A");

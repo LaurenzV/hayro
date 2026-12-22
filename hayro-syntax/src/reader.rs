@@ -1,111 +1,202 @@
-use crate::crypto::DecryptionTarget;
-use crate::object::{ObjRef, ObjectIdentifier, ObjectLike};
-use crate::trivia::{is_white_space_character, skip_comment};
-use crate::xref::XRef;
-use alloc::vec::Vec;
+use crate::trivia::{is_eol_character, is_regular_character, is_white_space_character};
+use core::ops::Range;
 
-pub use crate::byte_reader::Reader;
-
-/// Extension trait for the `Reader` struct.
-pub trait ReaderExt<'a> {
-    fn read<T: Readable<'a>>(&mut self, origin: Origin<'a>) -> Option<T>;
-    fn read_with_context<T: Readable<'a>>(&mut self, origin: Origin<'a>) -> Option<T>;
-    fn read_without_context<T: Readable<'a>>(&mut self) -> Option<T>;
-    fn read_indirect<T: Readable<'a>>(&mut self, origin: Origin<'a>) -> Option<T>;
-    fn skip<T: Skippable>(&mut self, is_content_stream: bool) -> Option<&'a [u8]>;
-    fn skip_with_depth<T: Skippable>(
-        &mut self,
-        is_content_stream: bool,
-        depth: usize,
-    ) -> Option<&'a [u8]>;
-    fn skip_white_spaces(&mut self);
-    fn read_white_space(&mut self) -> Option<()>;
-    fn read_eol(&mut self) -> Option<()>;
-    fn skip_white_spaces_and_comments(&mut self);
+#[derive(Clone, Debug)]
+pub(crate) struct Reader<'a> {
+    pub(crate) data: &'a [u8],
+    pub(crate) offset: usize,
 }
 
-impl<'a> ReaderExt<'a> for Reader<'a> {
+impl<'a> Reader<'a> {
     #[inline]
-    fn read<T: Readable<'a>>(&mut self, origin: Origin<'a>) -> Option<T> {
-        let old_offset = self.offset;
+    pub(crate) fn new(data: &'a [u8]) -> Self {
+        Self { data, offset: 0 }
+    }
 
-        T::read(self, origin).or_else(|| {
-            self.offset = old_offset;
+    #[inline]
+    pub(crate) fn new_with(data: &'a [u8], offset: usize) -> Self {
+        Self { data, offset }
+    }
 
+    #[inline]
+    pub(crate) fn at_end(&self) -> bool {
+        self.offset >= self.data.len()
+    }
+
+    #[inline]
+    pub(crate) fn jump_to_end(&mut self) {
+        self.offset = self.data.len();
+    }
+
+    #[inline]
+    pub(crate) fn jump(&mut self, offset: usize) {
+        self.offset = offset;
+    }
+
+    #[inline]
+    pub(crate) fn tail(&mut self) -> Option<&'a [u8]> {
+        self.data.get(self.offset..)
+    }
+
+    #[inline]
+    pub(crate) fn range(&self, range: Range<usize>) -> Option<&'a [u8]> {
+        self.data.get(range)
+    }
+
+    #[inline]
+    pub(crate) fn offset(&self) -> usize {
+        self.offset
+    }
+
+    #[inline]
+    pub(crate) fn read_bytes(&mut self, len: usize) -> Option<&'a [u8]> {
+        let v = self.peek_bytes(len)?;
+        self.offset += len;
+
+        Some(v)
+    }
+
+    #[inline]
+    pub(crate) fn read_byte(&mut self) -> Option<u8> {
+        let v = self.peek_byte()?;
+        self.offset += 1;
+
+        Some(v)
+    }
+
+    #[inline]
+    pub(crate) fn skip_bytes(&mut self, len: usize) -> Option<()> {
+        self.read_bytes(len).map(|_| {})
+    }
+
+    #[inline]
+    pub(crate) fn peek_bytes(&self, len: usize) -> Option<&'a [u8]> {
+        self.offset
+            .checked_add(len)
+            .and_then(|end| self.data.get(self.offset..end))
+    }
+
+    #[inline]
+    pub(crate) fn peek_byte(&self) -> Option<u8> {
+        self.data.get(self.offset).copied()
+    }
+
+    #[inline]
+    pub(crate) fn eat(&mut self, f: impl Fn(u8) -> bool) -> Option<u8> {
+        let val = self.peek_byte()?;
+
+        if f(val) {
+            self.forward();
+            Some(val)
+        } else {
             None
-        })
+        }
     }
 
     #[inline]
-    fn read_with_context<T: Readable<'a>>(&mut self, origin: Origin<'a>) -> Option<T> {
-        self.read::<T>(origin)
+    pub(crate) fn forward(&mut self) {
+        self.offset += 1;
     }
 
     #[inline]
-    fn read_without_context<T: Readable<'a>>(&mut self) -> Option<T> {
-        self.read::<T>(Origin::Content)
-    }
+    pub(crate) fn forward_if(&mut self, f: impl Fn(u8) -> bool) -> Option<()> {
+        if f(self.peek_byte()?) {
+            self.forward();
 
-    #[inline]
-    fn read_indirect<T: Readable<'a>>(&mut self, origin: Origin<'a>) -> Option<T> {
-        let old_offset = self.offset;
-
-        T::read_indirect(self, origin).or_else(|| {
-            self.offset = old_offset;
-
+            Some(())
+        } else {
             None
-        })
+        }
     }
 
     #[inline]
-    fn skip<T: Skippable>(&mut self, is_content_stream: bool) -> Option<&'a [u8]> {
-        self.skip_with_depth::<T>(is_content_stream, 0)
+    pub(crate) fn forward_while_1(&mut self, f: impl Fn(u8) -> bool) -> Option<()> {
+        self.eat(&f)?;
+        self.forward_while(f);
+        Some(())
     }
 
     #[inline]
-    fn skip_with_depth<T: Skippable>(
-        &mut self,
-        is_content_stream: bool,
-        depth: usize,
-    ) -> Option<&'a [u8]> {
-        let old_offset = self.offset;
+    pub(crate) fn forward_tag(&mut self, tag: &[u8]) -> Option<()> {
+        self.peek_tag(tag)?;
+        self.offset += tag.len();
 
-        T::skip_with_depth(self, is_content_stream, depth).or_else(|| {
-            self.offset = old_offset;
-            None
-        })?;
-
-        self.data.get(old_offset..self.offset)
+        Some(())
     }
 
     #[inline]
-    fn skip_white_spaces(&mut self) {
+    pub(crate) fn forward_while(&mut self, f: impl Fn(u8) -> bool) {
         while let Some(b) = self.peek_byte() {
-            if is_white_space_character(b) {
+            if f(b) {
                 self.forward();
             } else {
-                return;
+                break;
             }
         }
     }
 
     #[inline]
-    fn read_white_space(&mut self) -> Option<()> {
-        if is_white_space_character(self.peek_byte()?) {
-            let w = self.read_byte()?;
+    pub(crate) fn peek_tag(&self, tag: &[u8]) -> Option<()> {
+        let mut cloned = self.clone();
 
-            if w == b'\r' && self.peek_byte().is_some_and(|b| b == b'\n') {
-                self.read_byte()?;
+        for b in tag.iter().copied() {
+            if cloned.peek_byte() == Some(b) {
+                cloned.forward();
+            } else {
+                return None;
             }
-
-            return Some(());
         }
 
-        None
+        Some(())
     }
 
     #[inline]
-    fn read_eol(&mut self) -> Option<()> {
+    pub(crate) fn attempt<T>(&mut self, f: impl FnOnce(&mut Self) -> Option<T>) -> Option<T> {
+        let offset = self.offset;
+        let result = f(self);
+
+        if result.is_none() {
+            self.offset = offset;
+        }
+
+        result
+    }
+
+    #[inline]
+    pub(crate) fn span(&mut self, f: impl FnOnce(&mut Self) -> Option<()>) -> Option<&'a [u8]> {
+        let start = self.offset;
+        self.attempt(f)?;
+
+        self.data.get(start..self.offset)
+    }
+
+    #[inline]
+    pub(crate) fn read_integer<T: TryFrom<u64>>(&mut self) -> Option<T> {
+        let start = self.offset;
+        let mut value = 0_u64;
+
+        while let Some(digit) = self.eat(|b| b.is_ascii_digit()) {
+            value = value
+                .checked_mul(10)?
+                .checked_add(u64::from(digit - b'0'))?;
+        }
+
+        if self.offset == start || self.peek_byte().is_some_and(is_regular_character) {
+            return None;
+        }
+
+        T::try_from(value).ok()
+    }
+
+    #[inline]
+    pub(crate) fn read_keyword(&mut self, keyword: &[u8]) -> Option<()> {
+        self.forward_tag(keyword)?;
+
+        (!self.peek_byte().is_some_and(is_regular_character)).then_some(())
+    }
+
+    #[inline]
+    pub(crate) fn read_eol(&mut self) -> Option<()> {
         match self.peek_byte()? {
             b'\n' => self.forward(),
             b'\r' => {
@@ -119,12 +210,23 @@ impl<'a> ReaderExt<'a> for Reader<'a> {
     }
 
     #[inline]
-    fn skip_white_spaces_and_comments(&mut self) {
+    pub(crate) fn read_white_space(&mut self) -> Option<()> {
+        self.read_eol()
+            .or_else(|| self.forward_if(is_white_space_character))
+    }
+
+    #[inline]
+    pub(crate) fn skip_white_spaces(&mut self) {
+        self.forward_while(is_white_space_character);
+    }
+
+    #[inline]
+    pub(crate) fn skip_white_spaces_and_comments(&mut self) {
         while let Some(b) = self.peek_byte() {
             if is_white_space_character(b) {
                 self.forward();
             } else if b == b'%' {
-                skip_comment(self);
+                self.forward_while(|b| !is_eol_character(b));
             } else {
                 return;
             }
@@ -132,106 +234,13 @@ impl<'a> ReaderExt<'a> for Reader<'a> {
     }
 }
 
-/// Where an object is read from.
-#[derive(Clone, Copy, Debug)]
-pub enum Origin<'a> {
-    /// A content stream, which can't contain references.
-    Content,
-    /// Data without an xref table to resolve references with.
-    Detached,
-    /// A PDF file.
-    File {
-        xref: &'a XRef,
-        /// The indirect object that is being read, if any.
-        id: Option<ObjectIdentifier>,
-        in_object_stream: bool,
-        /// How many object streams are currently being loaded.
-        object_stream_depth: u8,
-    },
-}
+#[cfg(test)]
+mod tests {
+    use super::Reader;
 
-impl<'a> Origin<'a> {
-    pub(crate) fn file(xref: &'a XRef) -> Self {
-        Self::File {
-            xref,
-            id: None,
-            in_object_stream: false,
-            object_stream_depth: 0,
-        }
-    }
-
-    #[inline]
-    pub(crate) fn with_id(mut self, new_id: ObjectIdentifier) -> Self {
-        if let Self::File { id, .. } = &mut self {
-            *id = Some(new_id);
-        }
-
-        self
-    }
-
-    #[inline]
-    pub(crate) fn id(self) -> Option<ObjectIdentifier> {
-        match self {
-            Self::File { id, .. } => id,
-            _ => None,
-        }
-    }
-
-    #[inline]
-    pub(crate) fn in_content_stream(self) -> bool {
-        matches!(self, Self::Content)
-    }
-
-    pub(crate) fn resolve<T: ObjectLike<'a>>(self, obj_ref: ObjRef) -> Option<T> {
-        match self {
-            Self::File {
-                xref,
-                object_stream_depth,
-                ..
-            } => xref.load(obj_ref.into(), object_stream_depth),
-            _ => None,
-        }
-    }
-
-    #[inline]
-    pub(crate) fn is_encrypted(self) -> bool {
-        match self {
-            // Strings in object streams aren't encrypted individually.
-            Self::File {
-                xref,
-                id: Some(_),
-                in_object_stream: false,
-                ..
-            } => xref.is_encrypted(),
-            _ => false,
-        }
-    }
-
-    pub(crate) fn decrypt(self, data: &[u8], target: DecryptionTarget<'_>) -> Option<Vec<u8>> {
-        match self {
-            Self::File {
-                xref, id: Some(id), ..
-            } => xref.decrypt(id, data, target),
-            _ => None,
-        }
-    }
-}
-
-pub trait Readable<'a>: Sized {
-    fn read(r: &mut Reader<'a>, origin: Origin<'a>) -> Option<Self>;
-    fn read_indirect(r: &mut Reader<'a>, origin: Origin<'a>) -> Option<Self> {
-        Self::read(r, origin)
-    }
-    fn from_bytes_impl(b: &'a [u8]) -> Option<Self> {
-        let mut r = Reader::new(b);
-        Self::read_indirect(&mut r, Origin::Detached)
-    }
-}
-
-pub trait Skippable {
-    fn skip(r: &mut Reader<'_>, is_content_stream: bool) -> Option<()>;
-
-    fn skip_with_depth(r: &mut Reader<'_>, is_content_stream: bool, _: usize) -> Option<()> {
-        Self::skip(r, is_content_stream)
+    #[test]
+    fn peek_bytes_rejects_overflowing_len() {
+        let reader = Reader::new(b"abc");
+        assert!(reader.peek_bytes(usize::MAX).is_none());
     }
 }

@@ -166,7 +166,7 @@ fn write_xobject(
 
     let raw_dict = page.raw();
 
-    if let Some(group) = raw_dict.get_raw::<Object<'_>>(GROUP) {
+    if let Some(group) = raw_dict.get_raw(GROUP) {
         group.write_direct(x_object.insert(Name(GROUP)), ctx);
     }
 
@@ -213,7 +213,7 @@ fn write_page(
 
     let raw_dict = page.raw();
 
-    if let Some(group) = raw_dict.get_raw::<Object<'_>>(GROUP) {
+    if let Some(group) = raw_dict.get_raw(GROUP) {
         group.write_direct(pdf_page.insert(Name(GROUP)), ctx);
     }
 

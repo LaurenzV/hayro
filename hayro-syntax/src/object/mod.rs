@@ -7,24 +7,25 @@ pub use crate::object::name::Name;
 use crate::object::name::skip_name_like;
 pub use crate::object::null::Null;
 pub use crate::object::number::Number;
+pub(crate) use crate::object::origin::Origin;
 pub use crate::object::rect::Rect;
 pub use crate::object::r#ref::{MaybeRef, ObjRef};
 pub use crate::object::stream::Stream;
+use crate::object::stream::skip_stream_start;
 pub use crate::object::string::String;
 use crate::reader::Reader;
-use crate::reader::{Origin, Readable, ReaderExt, Skippable};
+use alloc::vec::Vec;
 use core::fmt::{Debug, Display, Formatter};
+use smallvec::SmallVec;
 
-mod bool;
 mod date;
 mod null;
 mod number;
+mod origin;
 mod rect;
 mod r#ref;
 mod string;
-mod tuple;
 
-pub(crate) mod indirect;
 pub(crate) mod name;
 
 pub mod array;
@@ -53,90 +54,66 @@ pub enum Object<'a> {
 }
 
 impl<'a> Object<'a> {
-    /// Try casting the object to a dict.
-    #[inline(always)]
-    pub fn into_dict(self) -> Option<Dict<'a>> {
-        self.cast()
+    /// Convert the object into a more specific type.
+    #[inline]
+    pub fn cast<T: FromObject<'a>>(self) -> Option<T> {
+        T::from_object(self)
     }
 
-    /// Try casting the object to a name.
-    #[inline(always)]
-    pub fn into_name(self) -> Option<Name<'a>> {
-        self.cast()
+    // Only indirect objects can be streams, so this reads just the dictionary of one.
+    #[inline]
+    pub(crate) fn read(r: &mut Reader<'a>, origin: Origin<'a>) -> Option<Self> {
+        r.attempt(|r| match r.peek_byte()? {
+            b'n' => r.read_keyword(b"null").map(|()| Self::Null(Null)),
+            b't' => r.read_keyword(b"true").map(|()| Self::Boolean(true)),
+            b'f' => r.read_keyword(b"false").map(|()| Self::Boolean(false)),
+            b'/' => Name::read(r).map(Self::Name),
+            b'<' if r.peek_tag(b"<<").is_some() => Dict::read(r, origin).map(Self::Dict),
+            b'<' | b'(' => String::read(r, origin).map(Self::String),
+            b'.' | b'+' | b'-' | b'0'..=b'9' => Number::read(r).map(Self::Number),
+            b'[' => Array::read(r, origin).map(Self::Array),
+            // See the comment in `skip_nested`.
+            _ => skip_stray_token(r).map(|()| Self::Null(Null)),
+        })
     }
 
-    /// Try casting the object to the null object.
-    #[inline(always)]
-    pub fn into_null(self) -> Option<Null> {
-        self.cast()
+    pub(crate) fn read_indirect(r: &mut Reader<'a>, origin: Origin<'a>) -> Option<Self> {
+        let object = Self::read(r, origin)?;
+
+        let Self::Dict(dict) = object else {
+            return Some(object);
+        };
+
+        let mut data = r.clone();
+
+        if skip_stream_start(&mut data).is_none() {
+            return Some(Self::Dict(dict));
+        }
+
+        *r = data;
+
+        Stream::read(r, dict).map(Self::Stream)
     }
 
-    /// Try casting the object to a bool.
-    #[inline(always)]
-    pub fn into_bool(self) -> Option<bool> {
-        self.cast()
+    pub(crate) fn skip(r: &mut Reader<'_>, refs: bool) -> Option<()> {
+        Self::skip_nested(r, refs, 0)
     }
 
-    /// Try casting the object to a string.
-    #[inline(always)]
-    pub fn into_string(self) -> Option<String<'a>> {
-        self.cast()
-    }
-
-    /// Try casting the object to a stream.
-    #[inline(always)]
-    pub fn into_stream(self) -> Option<Stream<'a>> {
-        self.cast()
-    }
-
-    /// Try casting the object to an array.
-    #[inline(always)]
-    pub fn into_array(self) -> Option<Array<'a>> {
-        self.cast()
-    }
-
-    /// Try casting the object to a u8.
-    #[inline(always)]
-    pub fn into_u8(self) -> Option<u8> {
-        self.cast()
-    }
-
-    /// Try casting the object to a u16.
-    #[inline(always)]
-    pub fn into_u16(self) -> Option<u16> {
-        self.cast()
-    }
-
-    /// Try casting the object to a f32.
-    #[inline(always)]
-    pub fn into_f32(self) -> Option<f32> {
-        self.cast()
-    }
-
-    /// Try casting the object to a i32.
-    #[inline(always)]
-    pub fn into_i32(self) -> Option<i32> {
-        self.cast()
-    }
-
-    /// Try casting the object to a number.
-    #[inline(always)]
-    pub fn into_number(self) -> Option<Number> {
-        self.cast()
-    }
-
-    fn cast<T>(self) -> Option<T>
-    where
-        T: ObjectLike<'a>,
-    {
-        self.try_into().ok()
-    }
-
-    fn cast_ref<T>(&self) -> Option<&T>
-    where
-        T: ObjectRefLike<'a>,
-    {
-        T::cast_ref(self)
+    fn skip_nested(r: &mut Reader<'_>, refs: bool, depth: usize) -> Option<()> {
+        r.attempt(|r| match r.peek_byte()? {
+            b'n' => r.read_keyword(b"null"),
+            b't' => r.read_keyword(b"true"),
+            b'f' => r.read_keyword(b"false"),
+            b'/' => skip_name_like(r, true),
+            b'<' if r.peek_tag(b"<<").is_some() => Dict::skip(r, refs, depth),
+            b'<' | b'(' => string::skip(r),
+            b'0'..=b'9' if refs && ObjRef::read(r).is_some() => Some(()),
+            b'.' | b'+' | b'-' | b'0'..=b'9' => number::skip(r),
+            b'[' => Array::skip(r, refs, depth),
+            // Lenient: skip stray keywords and closing delimiters, e.g. content operators
+            // inside arrays.
+            _ => skip_stray_token(r),
+        })
     }
 }
 
@@ -155,77 +132,16 @@ impl Display for Object<'_> {
     }
 }
 
-impl<'a> ObjectLike<'a> for Object<'a> {}
-
-impl<'a> ObjectRefLike<'a> for Object<'a> {
-    fn cast_ref(obj: &Self) -> Option<&Self> {
-        Some(obj)
-    }
+/// A type that an object can be converted into.
+pub trait FromObject<'a>: Sized {
+    /// Convert the object, or return `None` if it has a different type.
+    fn from_object(object: Object<'a>) -> Option<Self>;
 }
 
-impl Skippable for Object<'_> {
-    fn skip(r: &mut Reader<'_>, is_content_stream: bool) -> Option<()> {
-        Self::skip_with_depth(r, is_content_stream, 0)
-    }
-
-    fn skip_with_depth(r: &mut Reader<'_>, is_content_stream: bool, depth: usize) -> Option<()> {
-        match r.peek_byte()? {
-            b'n' => Null::skip(r, is_content_stream),
-            b't' | b'f' => bool::skip(r, is_content_stream),
-            b'/' => Name::skip(r, is_content_stream),
-            b'<' => match r.peek_bytes(2)? {
-                b"<<" => Dict::skip_with_depth(r, is_content_stream, depth),
-                _ => String::skip(r, is_content_stream),
-            },
-            b'(' => String::skip(r, is_content_stream),
-            b'.' | b'+' | b'-' | b'0'..=b'9' => Number::skip(r, is_content_stream),
-            b'[' => Array::skip_with_depth(r, is_content_stream, depth),
-            // Lenient: skip stray keywords and closing delimiters, e.g. content operators
-            // inside arrays.
-            _ => skip_stray_token(r),
-        }
-    }
-}
-
-impl<'a> Readable<'a> for Object<'a> {
-    fn read(r: &mut Reader<'a>, origin: Origin<'a>) -> Option<Self> {
-        let object = match r.peek_byte()? {
-            b'n' => Self::Null(Null::read(r, origin)?),
-            b't' | b'f' => Self::Boolean(bool::read(r, origin)?),
-            b'/' => Self::Name(Name::read(r, origin)?),
-            b'<' => match r.peek_bytes(2)? {
-                b"<<" => Self::Dict(Dict::read(r, origin)?),
-                _ => Self::String(String::read(r, origin)?),
-            },
-            b'(' => Self::String(String::read(r, origin)?),
-            b'.' | b'+' | b'-' | b'0'..=b'9' => Self::Number(Number::read(r, origin)?),
-            b'[' => Self::Array(Array::read(r, origin)?),
-            // See the comment in `skip`.
-            _ => {
-                skip_stray_token(r)?;
-                Self::Null(Null)
-            }
-        };
-
+impl<'a> FromObject<'a> for Object<'a> {
+    #[inline]
+    fn from_object(object: Self) -> Option<Self> {
         Some(object)
-    }
-
-    fn read_indirect(r: &mut Reader<'a>, origin: Origin<'a>) -> Option<Self> {
-        if r.peek_bytes(2) == Some(b"<<") {
-            let mut cloned = r.clone();
-            let dict = Dict::read(&mut cloned, origin)?;
-            cloned.skip_white_spaces_and_comments();
-
-            if cloned.forward_tag(b"stream").is_some() {
-                return Some(Self::Stream(Stream::read_indirect(r, origin)?));
-            }
-
-            r.jump(cloned.offset());
-
-            return Some(Self::Dict(dict));
-        }
-
-        Self::read(r, origin)
     }
 }
 
@@ -235,9 +151,9 @@ pub trait FromBytes<'a>: Sized {
     fn from_bytes(b: &'a [u8]) -> Option<Self>;
 }
 
-impl<'a, T: Readable<'a>> FromBytes<'a> for T {
+impl<'a, T: FromObject<'a>> FromBytes<'a> for T {
     fn from_bytes(b: &'a [u8]) -> Option<Self> {
-        Self::from_bytes_impl(b)
+        Object::read_indirect(&mut Reader::new(b), Origin::Detached)?.cast()
     }
 }
 
@@ -258,32 +174,17 @@ impl ObjectIdentifier {
             gen_number,
         }
     }
-}
 
-impl Readable<'_> for ObjectIdentifier {
-    fn read(r: &mut Reader<'_>, _: Origin<'_>) -> Option<Self> {
-        let obj_number = r.read_without_context::<u32>()?;
-        r.skip_white_spaces_and_comments();
-        let gen_number = r.read_without_context::<i32>()?;
-        r.skip_white_spaces_and_comments();
-        r.forward_tag(b"obj")?;
+    pub(crate) fn read_header(r: &mut Reader<'_>) -> Option<Self> {
+        r.attempt(|r| {
+            let obj_number = r.read_integer()?;
+            r.skip_white_spaces_and_comments();
+            let gen_number = r.read_integer()?;
+            r.skip_white_spaces_and_comments();
+            r.forward_tag(b"obj")?;
 
-        Some(Self {
-            obj_number,
-            gen_number,
+            Some(Self::new(obj_number, gen_number))
         })
-    }
-}
-
-impl Skippable for ObjectIdentifier {
-    fn skip(r: &mut Reader<'_>, _: bool) -> Option<()> {
-        r.skip::<u32>(false)?;
-        r.skip_white_spaces_and_comments();
-        r.skip::<i32>(false)?;
-        r.skip_white_spaces_and_comments();
-        r.forward_tag(b"obj")?;
-
-        Some(())
     }
 }
 
@@ -291,10 +192,10 @@ impl Skippable for ObjectIdentifier {
 pub fn dict_or_stream<'a, 'b>(
     obj: &'b Object<'a>,
 ) -> Option<(&'b Dict<'a>, Option<&'b Stream<'a>>)> {
-    if let Some(stream) = obj.cast_ref::<Stream<'a>>() {
-        Some((stream.dict(), Some(stream)))
-    } else {
-        obj.cast_ref::<Dict<'a>>().map(|dict| (dict, None))
+    match obj {
+        Object::Dict(dict) => Some((dict, None)),
+        Object::Stream(stream) => Some((stream.dict(), Some(stream))),
+        _ => None,
     }
 }
 
@@ -306,53 +207,92 @@ pub(crate) fn skip_stray_token(r: &mut Reader<'_>) -> Option<()> {
     }
 }
 
-pub(crate) trait ObjectLike<'a>: TryFrom<Object<'a>> + Readable<'a> + Debug + Clone {}
-
-trait ObjectRefLike<'a>: Sized {
-    fn cast_ref<'b>(obj: &'b Object<'a>) -> Option<&'b Self>;
-}
-
 const MAX_OBJECT_NESTING_DEPTH: usize = 512;
 
-mod macros {
-    macro_rules! object {
-        ($t:ident $(<$l:lifetime>),*, $s:ident) => {
-            impl<'a> TryFrom<Object<'a>> for $t$(<$l>),* {
-                type Error = ();
-
-                fn try_from(value: Object<'a>) -> core::result::Result<Self, Self::Error> {
-                    match value {
-                        Object::$s(b) => Ok(b),
-                        _ => Err(()),
-                    }
+macro_rules! from_object {
+    ($($variant:ident => $t:ty),* $(,)?) => {
+        $(impl<'a> FromObject<'a> for $t {
+            #[inline]
+            fn from_object(object: Object<'a>) -> Option<Self> {
+                match object {
+                    Object::$variant(value) => Some(value),
+                    _ => None,
                 }
             }
+        })*
+    };
+}
 
-            impl<'a> crate::object::ObjectLike<'a> for $t$(<$l>),* {}
+from_object!(
+    Null => Null,
+    Boolean => bool,
+    Number => Number,
+    String => String<'a>,
+    Name => Name<'a>,
+    Dict => Dict<'a>,
+    Array => Array<'a>,
+    Stream => Stream<'a>,
+);
 
-            impl<'a> crate::object::ObjectRefLike<'a> for $t$(<$l>),* {
-                fn cast_ref<'b>(obj: &'b crate::object::Object<'a>) -> Option<&'b Self> {
-                    match obj {
-                        crate::object::Object::$s(b) => Some(b),
-                        _ => None,
-                    }
-                }
+macro_rules! from_number {
+    ($($t:ty, |$n:ident| $convert:expr;)*) => {
+        $(impl FromObject<'_> for $t {
+            #[inline]
+            fn from_object(object: Object<'_>) -> Option<Self> {
+                let $n = Number::from_object(object)?;
+                $convert
             }
-        };
+        })*
+    };
+}
+
+from_number!(
+    u8, |n| n.as_i64().try_into().ok();
+    u16, |n| n.as_i64().try_into().ok();
+    u32, |n| n.as_i64().try_into().ok();
+    usize, |n| n.as_i64().try_into().ok();
+    i32, |n| n.as_i64().try_into().ok();
+    i64, |n| Some(n.as_i64());
+    f32, |n| Some(n.as_f32());
+    f64, |n| Some(n.as_f64());
+);
+
+impl<'a, T: FromObject<'a> + Copy + Default, const N: usize> FromObject<'a> for [T; N] {
+    fn from_object(object: Object<'a>) -> Option<Self> {
+        let array = Array::from_object(object)?;
+        let mut iter = array.iter::<T>();
+        let mut values = [T::default(); N];
+
+        for value in &mut values {
+            *value = iter.next()?;
+        }
+
+        iter.next().is_none().then_some(values)
     }
+}
 
-    pub(crate) use object;
+impl<'a, T: FromObject<'a>> FromObject<'a> for Vec<T> {
+    fn from_object(object: Object<'a>) -> Option<Self> {
+        Some(Array::from_object(object)?.iter().collect())
+    }
+}
+
+impl<'a, A> FromObject<'a> for SmallVec<A>
+where
+    A: smallvec::Array,
+    A::Item: FromObject<'a>,
+{
+    fn from_object(object: Object<'a>) -> Option<Self> {
+        Some(Array::from_object(object)?.iter().collect())
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use crate::object::{Array, Dict, FromBytes, Name, Null, Number, Object, Stream, String};
-    use crate::reader::Reader;
-    use crate::reader::{Origin, ReaderExt};
 
     fn object_impl(data: &[u8]) -> Option<Object<'_>> {
-        let mut r = Reader::new(data);
-        r.read_indirect::<Object<'_>>(Origin::Detached)
+        Object::from_bytes(data)
     }
 
     #[test]
@@ -374,7 +314,9 @@ mod tests {
 
     #[test]
     fn bool() {
-        assert!(matches!(object_impl(b"true").unwrap(), Object::Boolean(_)));
+        assert_eq!(object_impl(b"true"), Some(Object::Boolean(true)));
+        assert_eq!(object_impl(b"false"), Some(Object::Boolean(false)));
+        assert_eq!(object_impl(b"trueabdf"), None);
     }
 
     #[test]

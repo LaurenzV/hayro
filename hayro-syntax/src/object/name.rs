@@ -1,8 +1,5 @@
 use crate::filter::ascii_hex::decode_hex_digit;
-use crate::object::Object;
-use crate::object::macros::object;
 use crate::reader::Reader;
-use crate::reader::{Origin, Readable, Skippable};
 use crate::trivia::is_regular_character;
 use core::borrow::Borrow;
 use core::fmt::{self, Debug, Display, Formatter};
@@ -57,6 +54,12 @@ impl<'a> Name<'a> {
     /// Return the name as a string, or a placeholder if it isn't UTF-8.
     pub fn as_str(&self) -> &str {
         core::str::from_utf8(self.as_ref()).unwrap_or("{non-ascii key}")
+    }
+
+    pub(crate) fn read(r: &mut Reader<'a>) -> Option<Self> {
+        let data = r.span(|r| skip_name_like(r, true))?;
+
+        Self::new(&data[1..])
     }
 }
 
@@ -124,25 +127,6 @@ impl Display for Name<'_> {
     }
 }
 
-object!(Name<'a>, Name);
-
-impl Skippable for Name<'_> {
-    fn skip(r: &mut Reader<'_>, _: bool) -> Option<()> {
-        skip_name_like(r, true).map(|_| ())
-    }
-}
-
-impl<'a> Readable<'a> for Name<'a> {
-    fn read(r: &mut Reader<'a>, _: Origin<'a>) -> Option<Self> {
-        let start = r.offset();
-        skip_name_like(r, true)?;
-        let end = r.offset();
-
-        let data = r.range(start + 1..end)?;
-        Self::new(data)
-    }
-}
-
 pub(crate) fn skip_name_like(r: &mut Reader<'_>, solidus: bool) -> Option<()> {
     // Escapes aren't validated here; reading validates them.
     if solidus {
@@ -163,69 +147,40 @@ enum NameInner<'a> {
 
 #[cfg(test)]
 mod tests {
-    use crate::object::Name;
-    use crate::reader::Reader;
-    use crate::reader::ReaderExt;
+    use crate::object::{FromBytes, Name};
     use std::ops::Deref;
 
     #[test]
     fn display() {
-        let name = Reader::new(b"/Test")
-            .read_without_context::<Name<'_>>()
-            .unwrap();
+        let name = Name::from_bytes(b"/Test").unwrap();
 
         assert_eq!(format!("{name}"), "/Test");
     }
 
     #[test]
     fn name_1() {
-        assert_eq!(
-            Reader::new("/".as_bytes())
-                .read_without_context::<Name<'_>>()
-                .unwrap()
-                .deref(),
-            b""
-        );
+        assert_eq!(Name::from_bytes(b"/").unwrap().deref(), b"");
     }
 
     #[test]
     fn name_2() {
-        assert!(
-            Reader::new("dfg".as_bytes())
-                .read_without_context::<Name<'_>>()
-                .is_none()
-        );
+        assert!(Name::from_bytes(b"dfg").is_none());
     }
 
     #[test]
     fn name_3() {
-        assert_eq!(
-            Reader::new("/AB#FG".as_bytes())
-                .read_without_context::<Name<'_>>()
-                .unwrap()
-                .deref(),
-            b"AB#FG"
-        );
+        assert_eq!(Name::from_bytes(b"/AB#FG").unwrap().deref(), b"AB#FG");
     }
 
     #[test]
     fn name_4() {
-        assert_eq!(
-            Reader::new("/Name1".as_bytes())
-                .read_without_context::<Name<'_>>()
-                .unwrap()
-                .deref(),
-            b"Name1"
-        );
+        assert_eq!(Name::from_bytes(b"/Name1").unwrap().deref(), b"Name1");
     }
 
     #[test]
     fn name_5() {
         assert_eq!(
-            Reader::new("/ASomewhatLongerName".as_bytes())
-                .read_without_context::<Name<'_>>()
-                .unwrap()
-                .deref(),
+            Name::from_bytes(b"/ASomewhatLongerName").unwrap().deref(),
             b"ASomewhatLongerName"
         );
     }
@@ -233,8 +188,7 @@ mod tests {
     #[test]
     fn name_6() {
         assert_eq!(
-            Reader::new("/A;Name_With-Various***Characters?".as_bytes())
-                .read_without_context::<Name<'_>>()
+            Name::from_bytes(b"/A;Name_With-Various***Characters?")
                 .unwrap()
                 .deref(),
             b"A;Name_With-Various***Characters?"
@@ -243,55 +197,28 @@ mod tests {
 
     #[test]
     fn name_7() {
-        assert_eq!(
-            Reader::new("/1.2".as_bytes())
-                .read_without_context::<Name<'_>>()
-                .unwrap()
-                .deref(),
-            b"1.2"
-        );
+        assert_eq!(Name::from_bytes(b"/1.2").unwrap().deref(), b"1.2");
     }
 
     #[test]
     fn name_8() {
-        assert_eq!(
-            Reader::new("/$$".as_bytes())
-                .read_without_context::<Name<'_>>()
-                .unwrap()
-                .deref(),
-            b"$$"
-        );
+        assert_eq!(Name::from_bytes(b"/$$").unwrap().deref(), b"$$");
     }
 
     #[test]
     fn name_9() {
-        assert_eq!(
-            Reader::new("/@pattern".as_bytes())
-                .read_without_context::<Name<'_>>()
-                .unwrap()
-                .deref(),
-            b"@pattern"
-        );
+        assert_eq!(Name::from_bytes(b"/@pattern").unwrap().deref(), b"@pattern");
     }
 
     #[test]
     fn name_10() {
-        assert_eq!(
-            Reader::new("/.notdef".as_bytes())
-                .read_without_context::<Name<'_>>()
-                .unwrap()
-                .deref(),
-            b".notdef"
-        );
+        assert_eq!(Name::from_bytes(b"/.notdef").unwrap().deref(), b".notdef");
     }
 
     #[test]
     fn name_11() {
         assert_eq!(
-            Reader::new("/lime#20Green".as_bytes())
-                .read_without_context::<Name<'_>>()
-                .unwrap()
-                .deref(),
+            Name::from_bytes(b"/lime#20Green").unwrap().deref(),
             b"lime Green"
         );
     }
@@ -299,8 +226,7 @@ mod tests {
     #[test]
     fn name_12() {
         assert_eq!(
-            Reader::new("/paired#28#29parentheses".as_bytes())
-                .read_without_context::<Name<'_>>()
+            Name::from_bytes(b"/paired#28#29parentheses")
                 .unwrap()
                 .deref(),
             b"paired()parentheses"
@@ -310,88 +236,43 @@ mod tests {
     #[test]
     fn name_13() {
         assert_eq!(
-            Reader::new("/The_Key_of_F#23_Minor".as_bytes())
-                .read_without_context::<Name<'_>>()
-                .unwrap()
-                .deref(),
+            Name::from_bytes(b"/The_Key_of_F#23_Minor").unwrap().deref(),
             b"The_Key_of_F#_Minor"
         );
     }
 
     #[test]
     fn name_14() {
-        assert_eq!(
-            Reader::new("/A#42".as_bytes())
-                .read_without_context::<Name<'_>>()
-                .unwrap()
-                .deref(),
-            b"AB"
-        );
+        assert_eq!(Name::from_bytes(b"/A#42").unwrap().deref(), b"AB");
     }
 
     #[test]
     fn name_15() {
-        assert_eq!(
-            Reader::new("/A#3b".as_bytes())
-                .read_without_context::<Name<'_>>()
-                .unwrap()
-                .deref(),
-            b"A;"
-        );
+        assert_eq!(Name::from_bytes(b"/A#3b").unwrap().deref(), b"A;");
     }
 
     #[test]
     fn name_16() {
-        assert_eq!(
-            Reader::new("/A#3B".as_bytes())
-                .read_without_context::<Name<'_>>()
-                .unwrap()
-                .deref(),
-            b"A;"
-        );
+        assert_eq!(Name::from_bytes(b"/A#3B").unwrap().deref(), b"A;");
     }
 
     #[test]
     fn name_17() {
-        assert_eq!(
-            Reader::new("/k1  ".as_bytes())
-                .read_without_context::<Name<'_>>()
-                .unwrap()
-                .deref(),
-            b"k1"
-        );
+        assert_eq!(Name::from_bytes(b"/k1  ").unwrap().deref(), b"k1");
     }
 
     #[test]
     fn name_18() {
-        assert_eq!(
-            Reader::new("/#".as_bytes())
-                .read_without_context::<Name<'_>>()
-                .unwrap()
-                .deref(),
-            b"#"
-        );
+        assert_eq!(Name::from_bytes(b"/#").unwrap().deref(), b"#");
     }
 
     #[test]
     fn name_19() {
-        assert_eq!(
-            Reader::new("/A#4".as_bytes())
-                .read_without_context::<Name<'_>>()
-                .unwrap()
-                .deref(),
-            b"A#4"
-        );
+        assert_eq!(Name::from_bytes(b"/A#4").unwrap().deref(), b"A#4");
     }
 
     #[test]
     fn name_20() {
-        assert_eq!(
-            Reader::new("/#2#23".as_bytes())
-                .read_without_context::<Name<'_>>()
-                .unwrap()
-                .deref(),
-            b"#2#"
-        );
+        assert_eq!(Name::from_bytes(b"/#2#23").unwrap().deref(), b"#2#");
     }
 }

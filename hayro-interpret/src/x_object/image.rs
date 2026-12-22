@@ -12,7 +12,7 @@ use crate::{
     TransparencyGroup,
 };
 use hayro_syntax::object::dict::keys::*;
-use hayro_syntax::object::{Object, Stream};
+use hayro_syntax::object::{Name, Object, Stream};
 use hayro_syntax::page::Resources;
 use kurbo::Affine;
 
@@ -51,7 +51,7 @@ impl<'a> ImageXObject<'a> {
                 // Against the spec, some producers name color spaces in image XObjects (#1311).
                 .or_else(|| {
                     cs_obj
-                        .and_then(|c| c.into_name())
+                        .and_then(|c| c.cast::<Name<'_>>())
                         .and_then(|n| context.get_color_space(resources, &n))
                 });
 

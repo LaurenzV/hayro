@@ -1,5 +1,3 @@
-use crate::reader::Reader;
-
 const WHITE_SPACE_CHARACTER_TABLE: [bool; 256] = build_white_space_table();
 
 #[inline(always)]
@@ -14,11 +12,9 @@ pub(crate) fn is_regular_character(char: u8) -> bool {
     REGULAR_CHARACTER_TABLE[char as usize]
 }
 
-pub(crate) fn skip_comment(r: &mut Reader<'_>) -> Option<()> {
-    r.forward_tag(b"%")?;
-    r.forward_while(|b| !is_eol_character(b));
-
-    Some(())
+#[inline(always)]
+pub(crate) fn is_eol_character(char: u8) -> bool {
+    matches!(char, 0x0a | 0x0d)
 }
 
 const fn build_white_space_table() -> [bool; 256] {
@@ -56,9 +52,4 @@ const fn build_regular_character_table() -> [bool; 256] {
     table[b'%' as usize] = false;
 
     table
-}
-
-#[inline(always)]
-fn is_eol_character(char: u8) -> bool {
-    matches!(char, 0x0a | 0x0d)
 }

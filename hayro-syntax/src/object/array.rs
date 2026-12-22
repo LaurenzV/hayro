@@ -1,14 +1,8 @@
 //! Arrays.
 
-use crate::object::macros::object;
-use crate::object::r#ref::MaybeRef;
-use crate::object::{FromBytes, Object, ObjectLike};
+use crate::object::{FromObject, MaybeRef, Object, Origin};
 use crate::reader::Reader;
-use crate::reader::{Origin, Readable, ReaderExt, Skippable};
-use alloc::vec::Vec;
 use core::fmt::{Debug, Display, Formatter};
-use core::marker::PhantomData;
-use smallvec::SmallVec;
 
 /// An array of PDF objects.
 #[derive(Clone)]
@@ -18,45 +12,63 @@ pub struct Array<'a> {
 }
 
 impl<'a> Array<'a> {
-    /// Returns an iterator over the objects of the array.
+    /// Returns an iterator over the unresolved items of the array.
     pub fn raw_iter(&self) -> ArrayIter<'a> {
-        ArrayIter::new(self.data, self.origin)
+        ArrayIter {
+            reader: Reader::new(self.data),
+            origin: self.origin,
+        }
     }
 
-    /// Returns an iterator over the resolved objects of the array.
-    #[allow(
-        private_bounds,
-        reason = "users shouldn't be able to implement `ObjectLike` for custom objects."
-    )]
-    pub fn iter<T>(&self) -> ResolvedArrayIter<'a, T>
-    where
-        T: ObjectLike<'a>,
-    {
-        ResolvedArrayIter::new(self.data, self.origin)
+    /// Returns an iterator over the resolved items, ending at the first that isn't a `T`.
+    pub fn iter<T: FromObject<'a>>(&self) -> impl Iterator<Item = T> + use<'a, T> {
+        let mut iter = self.raw_iter();
+        core::iter::from_fn(move || iter.next_as()).fuse()
+    }
+
+    /// Returns an iterator over the items in pairs, ending at the first that isn't a `T`.
+    pub fn pairs<T: FromObject<'a>>(&self) -> impl Iterator<Item = (T, T)> + use<'a, T> {
+        let mut iter = self.raw_iter();
+        core::iter::from_fn(move || Some((iter.next_as()?, iter.next_as()?))).fuse()
     }
 
     /// Returns an iterator over the entries that resolve to `T`, skipping all others.
-    #[allow(
-        private_bounds,
-        reason = "users shouldn't be able to implement `ObjectLike` for custom objects."
-    )]
-    pub fn filter_iter<T>(&self) -> impl Iterator<Item = T> + 'a
-    where
-        T: ObjectLike<'a>,
-    {
+    pub fn filter_iter<T: FromObject<'a>>(&self) -> impl Iterator<Item = T> + use<'a, T> {
         let origin = self.origin;
         self.raw_iter()
-            .filter_map(move |item| item.resolve(origin)?.try_into().ok())
-    }
-
-    /// Return a flex iterator over the items in the array.
-    pub fn flex_iter(&self) -> FlexArrayIter<'a> {
-        FlexArrayIter::new(self.data, self.origin)
+            .filter_map(move |item| origin.resolve(item)?.cast())
     }
 
     /// Return the raw data of the array.
     pub fn data(&self) -> &'a [u8] {
         self.data
+    }
+
+    pub(crate) fn read(r: &mut Reader<'a>, origin: Origin<'a>) -> Option<Self> {
+        let bytes = r.span(|r| Self::skip(r, origin.has_refs(), 0))?;
+
+        Some(Self {
+            data: &bytes[1..bytes.len() - 1],
+            origin,
+        })
+    }
+
+    pub(super) fn skip(r: &mut Reader<'_>, refs: bool, depth: usize) -> Option<()> {
+        if depth >= super::MAX_OBJECT_NESTING_DEPTH {
+            return None;
+        }
+
+        r.forward_tag(b"[")?;
+
+        loop {
+            r.skip_white_spaces_and_comments();
+
+            if r.forward_tag(b"]").is_some() {
+                return Some(());
+            }
+
+            Object::skip_nested(r, refs, depth + 1)?;
+        }
     }
 }
 
@@ -69,71 +81,32 @@ impl PartialEq for Array<'_> {
 
 impl Debug for Array<'_> {
     fn fmt(&self, f: &mut Formatter<'_>) -> core::fmt::Result {
-        let mut debug_list = f.debug_list();
-
-        self.raw_iter().for_each(|i| {
-            debug_list.entry(&i);
-        });
-
-        debug_list.finish()
+        f.debug_list().entries(self.raw_iter()).finish()
     }
 }
 
 impl Display for Array<'_> {
     fn fmt(&self, f: &mut Formatter<'_>) -> core::fmt::Result {
         f.write_str("[")?;
+
         for (index, item) in self.raw_iter().enumerate() {
             if index > 0 {
                 f.write_str(" ")?;
             }
+
             Display::fmt(&item, f)?;
         }
+
         f.write_str("]")
-    }
-}
-
-object!(Array<'a>, Array);
-
-impl Skippable for Array<'_> {
-    fn skip(r: &mut Reader<'_>, is_content_stream: bool) -> Option<()> {
-        Self::skip_with_depth(r, is_content_stream, 0)
-    }
-
-    fn skip_with_depth(r: &mut Reader<'_>, is_content_stream: bool, depth: usize) -> Option<()> {
-        if depth >= super::MAX_OBJECT_NESTING_DEPTH {
-            return None;
-        }
-
-        r.forward_tag(b"[")?;
-
-        loop {
-            r.skip_white_spaces_and_comments();
-
-            if let Some(()) = r.forward_tag(b"]") {
-                return Some(());
-            } else if is_content_stream {
-                r.skip_with_depth::<Object<'_>>(true, depth + 1)?;
-            } else {
-                r.skip_with_depth::<MaybeRef<Object<'_>>>(false, depth + 1)?;
-            }
-        }
     }
 }
 
 impl Default for Array<'_> {
     fn default() -> Self {
-        Self::from_bytes(b"[]").unwrap()
-    }
-}
-
-impl<'a> Readable<'a> for Array<'a> {
-    fn read(r: &mut Reader<'a>, origin: Origin<'a>) -> Option<Self> {
-        let bytes = r.skip::<Array<'_>>(origin.in_content_stream())?;
-
-        Some(Self {
-            data: &bytes[1..bytes.len() - 1],
-            origin,
-        })
+        Self {
+            data: &[],
+            origin: Origin::Detached,
+        }
     }
 }
 
@@ -144,199 +117,24 @@ pub struct ArrayIter<'a> {
 }
 
 impl<'a> ArrayIter<'a> {
-    fn new(data: &'a [u8], origin: Origin<'a>) -> Self {
-        Self {
-            reader: Reader::new(data),
-            origin,
-        }
+    /// Resolve the next item and convert it to `T`.
+    #[inline]
+    pub fn next_as<T: FromObject<'a>>(&mut self) -> Option<T> {
+        let item = self.next()?;
+        self.origin.resolve(item)?.cast()
     }
 }
 
 impl<'a> Iterator for ArrayIter<'a> {
     type Item = MaybeRef<Object<'a>>;
 
+    #[inline]
     fn next(&mut self) -> Option<Self::Item> {
         self.reader.skip_white_spaces_and_comments();
-
-        if self.reader.at_end() {
-            return None;
-        }
 
         // Skipping accepts some items that can't be read.
-        self.reader
-            .read_with_context::<MaybeRef<Object<'_>>>(self.origin)
+        MaybeRef::read(&mut self.reader, self.origin)
     }
-}
-
-/// An iterator over the array that resolves objects of a specific type.
-pub struct ResolvedArrayIter<'a, T> {
-    flex_iter: FlexArrayIter<'a>,
-    phantom_data: PhantomData<T>,
-}
-
-impl<'a, T> ResolvedArrayIter<'a, T> {
-    fn new(data: &'a [u8], origin: Origin<'a>) -> Self {
-        Self {
-            flex_iter: FlexArrayIter::new(data, origin),
-            phantom_data: PhantomData,
-        }
-    }
-}
-
-impl<'a, T> Iterator for ResolvedArrayIter<'a, T>
-where
-    T: ObjectLike<'a>,
-{
-    type Item = T;
-
-    fn next(&mut self) -> Option<Self::Item> {
-        self.flex_iter.next::<T>()
-    }
-}
-
-/// An iterator over the array that allows reading a different object each time.
-pub struct FlexArrayIter<'a> {
-    reader: Reader<'a>,
-    origin: Origin<'a>,
-}
-
-impl<'a> FlexArrayIter<'a> {
-    #[allow(
-        private_bounds,
-        reason = "users shouldn't be able to implement `ObjectLike` for custom objects."
-    )]
-    #[allow(clippy::should_implement_trait)]
-    /// Try reading the next item as a specific object from the array.
-    pub fn next<T: ObjectLike<'a>>(&mut self) -> Option<T> {
-        self.reader.skip_white_spaces_and_comments();
-
-        if !self.reader.at_end() {
-            return match self.reader.read_with_context::<MaybeRef<T>>(self.origin)? {
-                MaybeRef::Ref(r) => self.origin.resolve(r),
-                MaybeRef::NotRef(i) => Some(i),
-            };
-        }
-
-        None
-    }
-
-    fn new(data: &'a [u8], origin: Origin<'a>) -> Self {
-        Self {
-            reader: Reader::new(data),
-            origin,
-        }
-    }
-}
-
-impl<'a, T: ObjectLike<'a> + Copy + Default, const C: usize> TryFrom<Array<'a>> for [T; C] {
-    type Error = ();
-
-    fn try_from(value: Array<'a>) -> Result<Self, Self::Error> {
-        let mut iter = value.iter::<T>();
-
-        let mut val = [T::default(); C];
-
-        for i in 0..C {
-            val[i] = iter.next().ok_or(())?;
-        }
-
-        if iter.next().is_some() {
-            return Err(());
-        }
-
-        Ok(val)
-    }
-}
-
-impl<'a, T: ObjectLike<'a> + Copy + Default, const C: usize> TryFrom<Object<'a>> for [T; C]
-where
-    [T; C]: TryFrom<Array<'a>, Error = ()>,
-{
-    type Error = ();
-
-    fn try_from(value: Object<'a>) -> Result<Self, Self::Error> {
-        match value {
-            Object::Array(a) => a.try_into(),
-            _ => Err(()),
-        }
-    }
-}
-
-impl<'a, T: ObjectLike<'a> + Copy + Default, const C: usize> Readable<'a> for [T; C] {
-    fn read(r: &mut Reader<'a>, origin: Origin<'a>) -> Option<Self> {
-        let array = Array::read(r, origin)?;
-        array.try_into().ok()
-    }
-}
-
-impl<'a, T: ObjectLike<'a> + Copy + Default, const C: usize> ObjectLike<'a> for [T; C] {}
-
-impl<'a, T: ObjectLike<'a>> TryFrom<Array<'a>> for Vec<T> {
-    type Error = ();
-
-    fn try_from(value: Array<'a>) -> Result<Self, Self::Error> {
-        Ok(value.iter::<T>().collect())
-    }
-}
-
-impl<'a, T: ObjectLike<'a>> TryFrom<Object<'a>> for Vec<T> {
-    type Error = ();
-
-    fn try_from(value: Object<'a>) -> Result<Self, Self::Error> {
-        match value {
-            Object::Array(a) => a.try_into(),
-            _ => Err(()),
-        }
-    }
-}
-
-impl<'a, T: ObjectLike<'a>> Readable<'a> for Vec<T> {
-    fn read(r: &mut Reader<'a>, origin: Origin<'a>) -> Option<Self> {
-        let array = Array::read(r, origin)?;
-        array.try_into().ok()
-    }
-}
-
-impl<'a, T: ObjectLike<'a>> ObjectLike<'a> for Vec<T> {}
-
-impl<'a, U: ObjectLike<'a>, T: ObjectLike<'a> + smallvec::Array<Item = U>> TryFrom<Array<'a>>
-    for SmallVec<T>
-{
-    type Error = ();
-
-    fn try_from(value: Array<'a>) -> Result<Self, Self::Error> {
-        Ok(value.iter::<U>().collect())
-    }
-}
-
-impl<'a, U: ObjectLike<'a>, T: ObjectLike<'a> + smallvec::Array<Item = U>> TryFrom<Object<'a>>
-    for SmallVec<T>
-{
-    type Error = ();
-
-    fn try_from(value: Object<'a>) -> Result<Self, Self::Error> {
-        match value {
-            Object::Array(a) => a.try_into(),
-            _ => Err(()),
-        }
-    }
-}
-
-impl<'a, U: ObjectLike<'a>, T: ObjectLike<'a> + smallvec::Array<Item = U>> Readable<'a>
-    for SmallVec<T>
-{
-    fn read(r: &mut Reader<'a>, origin: Origin<'a>) -> Option<Self> {
-        let array = Array::read(r, origin)?;
-        array.try_into().ok()
-    }
-}
-
-impl<'a, U: ObjectLike<'a>, T: ObjectLike<'a> + smallvec::Array<Item = U>> ObjectLike<'a>
-    for SmallVec<T>
-where
-    U: Clone,
-    U: Debug,
-{
 }
 
 #[cfg(test)]
@@ -344,19 +142,27 @@ mod tests {
     use crate::object::Object;
     use crate::object::r#ref::{MaybeRef, ObjRef};
     use crate::object::{Array, FromBytes};
-    use crate::reader::Reader;
-    use crate::reader::{Origin, ReaderExt};
 
     fn array_impl(data: &[u8]) -> Option<Vec<Object<'_>>> {
-        Reader::new(data)
-            .read_with_context::<Array<'_>>(Origin::Detached)
-            .map(|a| a.iter::<Object<'_>>().collect::<Vec<_>>())
+        Array::from_bytes(data).map(|a| a.iter::<Object<'_>>().collect::<Vec<_>>())
     }
 
     fn array_ref_impl(data: &[u8]) -> Option<Vec<MaybeRef<Object<'_>>>> {
-        Reader::new(data)
-            .read_with_context::<Array<'_>>(Origin::Detached)
-            .map(|a| a.raw_iter().collect::<Vec<_>>())
+        Array::from_bytes(data).map(|a| a.raw_iter().collect::<Vec<_>>())
+    }
+
+    #[test]
+    fn iterators_end_at_first_mismatch() {
+        let array = Array::from_bytes(b"[1 /x 2 3]").unwrap();
+
+        let mut items = array.iter::<i32>();
+        assert_eq!(items.next(), Some(1));
+        assert_eq!(items.next(), None);
+        assert_eq!(items.next(), None);
+
+        let mut pairs = array.pairs::<i32>();
+        assert_eq!(pairs.next(), None);
+        assert_eq!(pairs.next(), None);
     }
 
     #[test]
@@ -484,7 +290,7 @@ mod tests {
         let numbers = array_impl(b"[1 ) 2 } { > 3]")
             .unwrap()
             .into_iter()
-            .filter_map(|o| i32::try_from(o).ok())
+            .filter_map(|o| o.cast::<i32>())
             .collect::<Vec<_>>();
         assert_eq!(numbers, vec![1, 2, 3]);
     }

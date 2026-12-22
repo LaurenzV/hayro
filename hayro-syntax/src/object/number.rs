@@ -1,7 +1,4 @@
-use crate::object::macros::object;
-use crate::object::{Object, ObjectLike};
 use crate::reader::Reader;
-use crate::reader::{Origin, Readable, ReaderExt, Skippable};
 use crate::trivia::is_regular_character;
 use core::fmt::{Debug, Display, Formatter};
 
@@ -60,6 +57,12 @@ impl Number {
 }
 
 impl Number {
+    #[inline]
+    pub(crate) fn read(r: &mut Reader<'_>) -> Option<Self> {
+        r.attempt(Self::read_simple)
+            .or_else(|| r.attempt(read_inner))
+    }
+
     #[inline(always)]
     pub(crate) fn read_simple(r: &mut Reader<'_>) -> Option<Self> {
         let negative = match r.peek_byte() {
@@ -140,148 +143,40 @@ impl Display for Number {
     }
 }
 
-impl Skippable for Number {
-    fn skip(r: &mut Reader<'_>, _: bool) -> Option<()> {
-        let has_sign = r.forward_if(|b| b == b'+' || b == b'-').is_some();
-
-        // Some PDFs have weird trailing minuses, so try to accept those as well.
-        match r.peek_byte()? {
-            b'.' => {
-                r.read_byte()?;
-                // See PDFJS-9252 - treat a single . as 0.
-                r.forward_while(is_digit_or_minus);
-            }
-            b'0'..=b'9' | b'-' => {
-                r.forward_while_1(is_digit_or_minus)?;
-                if let Some(()) = r.forward_tag(b".") {
-                    r.forward_while(is_digit_or_minus);
-                }
-            }
-            // See PDFJS-bug1753983 and PDFJS-bug1953099 - accept just + or - as a zero.
-            _ if has_sign => {}
-            _ => return None,
-        }
-
-        // See issue 994. Don't accept numbers that are followed by a regular character.
-        if r.peek_byte().is_some_and(is_regular_character) {
-            return None;
-        }
-
-        Some(())
-    }
-}
-
-impl Readable<'_> for Number {
-    #[inline]
-    fn read(r: &mut Reader<'_>, _: Origin<'_>) -> Option<Self> {
-        let old_offset = r.offset();
-        Self::read_simple(r)
-            .or_else(|| {
-                r.jump(old_offset);
-                read_inner(r)
-            })
-            .or_else(|| {
-                r.jump(old_offset);
-                None
-            })
-    }
-}
-
-object!(Number, Number);
-
-macro_rules! int_num {
-    ($i:ident) => {
-        impl Skippable for $i {
-            fn skip(r: &mut Reader<'_>, _: bool) -> Option<()> {
-                r.forward_if(|b| b == b'+' || b == b'-');
-                r.forward_while_1(is_digit)?;
-
-                if r.peek_byte() == Some(b'.') {
-                    return None;
-                }
-
-                // See issue 994. Don't accept numbers that are followed by a regular character.
-                if r.peek_byte().is_some_and(is_regular_character) {
-                    return None;
-                }
-
-                Some(())
-            }
-        }
-
-        impl<'a> Readable<'a> for $i {
-            fn read(r: &mut Reader<'a>, origin: Origin<'a>) -> Option<$i> {
-                r.read::<Number>(origin)
-                    .map(|n| n.as_i64())
-                    .and_then(|n| n.try_into().ok())
-            }
-        }
-
-        impl TryFrom<Object<'_>> for $i {
-            type Error = ();
-
-            fn try_from(value: Object<'_>) -> core::result::Result<Self, Self::Error> {
-                match value {
-                    Object::Number(n) => n.as_i64().try_into().ok().ok_or(()),
-                    _ => Err(()),
-                }
-            }
-        }
-
-        impl<'a> ObjectLike<'a> for $i {}
-    };
-}
-
-int_num!(i32);
-int_num!(i64);
-int_num!(u32);
-int_num!(u16);
-int_num!(usize);
-int_num!(u8);
-
-impl Readable<'_> for f32 {
-    fn read(r: &mut Reader<'_>, _: Origin<'_>) -> Option<Self> {
-        r.read_without_context::<Number>()
-            .map(|n| n.as_f64() as Self)
-    }
-}
-
-impl TryFrom<Object<'_>> for f32 {
-    type Error = ();
-
-    fn try_from(value: Object<'_>) -> Result<Self, Self::Error> {
-        match value {
-            Object::Number(n) => Ok(n.as_f64() as Self),
-            _ => Err(()),
-        }
-    }
-}
-
-impl ObjectLike<'_> for f32 {}
-
-impl Readable<'_> for f64 {
-    fn read(r: &mut Reader<'_>, _: Origin<'_>) -> Option<Self> {
-        r.read_without_context::<Number>().map(|n| n.as_f64())
-    }
-}
-
-impl TryFrom<Object<'_>> for f64 {
-    type Error = ();
-
-    fn try_from(value: Object<'_>) -> Result<Self, Self::Error> {
-        match value {
-            Object::Number(n) => Ok(n.as_f64()),
-            _ => Err(()),
-        }
-    }
-}
-
-impl ObjectLike<'_> for f64 {}
-
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum InternalNumber {
     Real(f64),
     Integer(i64),
+}
+
+pub(super) fn skip(r: &mut Reader<'_>) -> Option<()> {
+    let has_sign = r.forward_if(|b| b == b'+' || b == b'-').is_some();
+
+    // Some PDFs have weird trailing minuses, so try to accept those as well.
+    match r.peek_byte()? {
+        b'.' => {
+            r.read_byte()?;
+            // See PDFJS-9252 - treat a single . as 0.
+            r.forward_while(is_digit_or_minus);
+        }
+        b'0'..=b'9' | b'-' => {
+            r.forward_while_1(is_digit_or_minus)?;
+
+            if let Some(()) = r.forward_tag(b".") {
+                r.forward_while(is_digit_or_minus);
+            }
+        }
+        // See PDFJS-bug1753983 and PDFJS-bug1953099 - accept just + or - as a zero.
+        _ if has_sign => {}
+        _ => return None,
+    }
+
+    // See issue 994. Don't accept numbers that are followed by a regular character.
+    if r.peek_byte().is_some_and(is_regular_character) {
+        return None;
+    }
+
+    Some(())
 }
 
 #[inline(always)]
@@ -384,9 +279,8 @@ fn is_digit_or_minus(byte: u8) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use crate::object::Number;
+    use crate::object::{FromBytes, Number};
     use crate::reader::Reader;
-    use crate::reader::ReaderExt;
 
     #[test]
     fn display() {
@@ -397,199 +291,106 @@ mod tests {
 
     #[test]
     fn int_1() {
-        assert_eq!(
-            Reader::new("0".as_bytes())
-                .read_without_context::<i32>()
-                .unwrap(),
-            0
-        );
+        assert_eq!(i32::from_bytes(b"0").unwrap(), 0);
     }
 
     #[test]
     fn int_3() {
-        assert_eq!(
-            Reader::new("+32".as_bytes())
-                .read_without_context::<i32>()
-                .unwrap(),
-            32
-        );
+        assert_eq!(i32::from_bytes(b"+32").unwrap(), 32);
     }
 
     #[test]
     fn int_4() {
-        assert_eq!(
-            Reader::new("-32".as_bytes())
-                .read_without_context::<i32>()
-                .unwrap(),
-            -32
-        );
+        assert_eq!(i32::from_bytes(b"-32").unwrap(), -32);
     }
 
     #[test]
     fn int_6() {
-        assert_eq!(
-            Reader::new("98349".as_bytes())
-                .read_without_context::<i32>()
-                .unwrap(),
-            98349
-        );
+        assert_eq!(i32::from_bytes(b"98349").unwrap(), 98349);
     }
 
     #[test]
     fn int_7() {
-        assert_eq!(
-            Reader::new("003245".as_bytes())
-                .read_without_context::<i32>()
-                .unwrap(),
-            3245
-        );
+        assert_eq!(i32::from_bytes(b"003245").unwrap(), 3245);
     }
 
     #[test]
     fn int_min_stays_integer() {
-        let number = Reader::new("-9223372036854775808".as_bytes())
-            .read_without_context::<Number>()
-            .unwrap();
+        let number = Number::from_bytes(b"-9223372036854775808").unwrap();
         assert_eq!(number.0, super::InternalNumber::Integer(i64::MIN));
         assert_eq!(number.as_i64(), i64::MIN);
     }
 
     #[test]
     fn real_1() {
-        assert_eq!(
-            Reader::new("3".as_bytes())
-                .read_without_context::<f32>()
-                .unwrap(),
-            3.0
-        );
+        assert_eq!(f32::from_bytes(b"3").unwrap(), 3.0);
     }
 
     #[test]
     fn real_3() {
-        assert_eq!(
-            Reader::new("+32".as_bytes())
-                .read_without_context::<f32>()
-                .unwrap(),
-            32.0
-        );
+        assert_eq!(f32::from_bytes(b"+32").unwrap(), 32.0);
     }
 
     #[test]
     fn real_4() {
-        assert_eq!(
-            Reader::new("-32".as_bytes())
-                .read_without_context::<f32>()
-                .unwrap(),
-            -32.0
-        );
+        assert_eq!(f32::from_bytes(b"-32").unwrap(), -32.0);
     }
 
     #[test]
     fn real_5() {
-        assert_eq!(
-            Reader::new("-32.01".as_bytes())
-                .read_without_context::<f32>()
-                .unwrap(),
-            -32.01
-        );
+        assert_eq!(f32::from_bytes(b"-32.01").unwrap(), -32.01);
     }
 
     #[test]
     fn real_6() {
-        assert_eq!(
-            Reader::new("-.345".as_bytes())
-                .read_without_context::<f32>()
-                .unwrap(),
-            -0.345
-        );
+        assert_eq!(f32::from_bytes(b"-.345").unwrap(), -0.345);
     }
 
     #[test]
     fn real_7() {
-        assert_eq!(
-            Reader::new("-.00143".as_bytes())
-                .read_without_context::<f32>()
-                .unwrap(),
-            -0.00143
-        );
+        assert_eq!(f32::from_bytes(b"-.00143").unwrap(), -0.00143);
     }
 
     #[test]
     fn real_8() {
-        assert_eq!(
-            Reader::new("-12.0013".as_bytes())
-                .read_without_context::<f32>()
-                .unwrap(),
-            -12.0013
-        );
+        assert_eq!(f32::from_bytes(b"-12.0013").unwrap(), -12.0013);
     }
 
     #[test]
     fn real_9() {
-        assert_eq!(
-            Reader::new("98349.432534".as_bytes())
-                .read_without_context::<f32>()
-                .unwrap(),
-            98_349.43
-        );
+        assert_eq!(f32::from_bytes(b"98349.432534").unwrap(), 98_349.43);
     }
 
     #[test]
     fn real_10() {
-        assert_eq!(
-            Reader::new("-34534656.34".as_bytes())
-                .read_without_context::<f32>()
-                .unwrap(),
-            -34534656.34
-        );
+        assert_eq!(f32::from_bytes(b"-34534656.34").unwrap(), -34534656.34);
     }
 
     #[test]
     fn lone_sign() {
         for input in ["+ ", "+(", "+<", "+]", "+/", "- ", "-(", "-<", "-]", "-/"] {
-            assert_eq!(
-                Reader::new(input.as_bytes()).read_without_context::<i32>(),
-                Some(0),
-                "{input:?}"
-            );
+            assert_eq!(i32::from_bytes(input.as_bytes()), Some(0), "{input:?}");
         }
 
         for input in ["+", "-", "+abc", "-abc"] {
-            assert_eq!(
-                Reader::new(input.as_bytes()).read_without_context::<i32>(),
-                None,
-                "{input:?}"
-            );
+            assert_eq!(i32::from_bytes(input.as_bytes()), None, "{input:?}");
         }
     }
 
     #[test]
     fn real_failing() {
-        assert!(
-            Reader::new("+abc".as_bytes())
-                .read_without_context::<f32>()
-                .is_none()
-        );
+        assert!(f32::from_bytes(b"+abc").is_none());
     }
 
     #[test]
     fn number_1() {
-        assert_eq!(
-            Reader::new("+32".as_bytes())
-                .read_without_context::<Number>()
-                .unwrap()
-                .as_f64() as f32,
-            32.0
-        );
+        assert_eq!(Number::from_bytes(b"+32").unwrap().as_f64() as f32, 32.0);
     }
 
     #[test]
     fn number_2() {
         assert_eq!(
-            Reader::new("-32.01".as_bytes())
-                .read_without_context::<Number>()
-                .unwrap()
-                .as_f64() as f32,
+            Number::from_bytes(b"-32.01").unwrap().as_f64() as f32,
             -32.01
         );
     }
@@ -597,39 +398,24 @@ mod tests {
     #[test]
     fn number_3() {
         assert_eq!(
-            Reader::new("-.345".as_bytes())
-                .read_without_context::<Number>()
-                .unwrap()
-                .as_f64() as f32,
+            Number::from_bytes(b"-.345").unwrap().as_f64() as f32,
             -0.345
         );
     }
 
     #[test]
     fn large_number() {
-        assert_eq!(
-            Reader::new("38359922".as_bytes())
-                .read_without_context::<Number>()
-                .unwrap()
-                .as_i64(),
-            38359922
-        );
+        assert_eq!(Number::from_bytes(b"38359922").unwrap().as_i64(), 38359922);
     }
 
     #[test]
     fn large_number_2() {
-        assert_eq!(
-            Reader::new("4294966260".as_bytes())
-                .read_without_context::<u32>()
-                .unwrap(),
-            4294966260
-        );
+        assert_eq!(u32::from_bytes(b"4294966260").unwrap(), 4294966260);
     }
 
     #[test]
     fn twenty_digit_real_does_not_wrap() {
-        let got = Reader::new("190.50000762939453225".as_bytes())
-            .read_without_context::<Number>()
+        let got = Number::from_bytes(b"190.50000762939453225")
             .unwrap()
             .as_f64();
         assert_eq!(got, 190.500_007_629_394_53);
@@ -637,8 +423,7 @@ mod tests {
 
     #[test]
     fn nineteen_digit_real_stays_exact() {
-        let got = Reader::new("190.5000076293945313".as_bytes())
-            .read_without_context::<Number>()
+        let got = Number::from_bytes(b"190.5000076293945313")
             .unwrap()
             .as_f64();
         assert_eq!(got, 190.500_007_629_394_53);
@@ -646,26 +431,21 @@ mod tests {
 
     #[test]
     fn oversized_integer_uses_float_fallback() {
-        let n = Reader::new("9999999999999999999".as_bytes())
-            .read_without_context::<Number>()
-            .unwrap();
+        let n = Number::from_bytes(b"9999999999999999999").unwrap();
         assert_eq!(n.as_f64(), 9_999_999_999_999_999_999_u64 as f64);
         assert_eq!(n.as_i64(), i64::MAX);
     }
 
     #[test]
     fn oversized_negative_integer_uses_float_fallback() {
-        let n = Reader::new("-1234567890123456789012345".as_bytes())
-            .read_without_context::<Number>()
-            .unwrap();
+        let n = Number::from_bytes(b"-1234567890123456789012345").unwrap();
         assert_eq!(n.as_f64(), -1.234_567_890_123_456_8e24);
         assert_eq!(n.as_i64(), i64::MIN);
     }
 
     #[test]
     fn integer_overflow_then_fraction_uses_float_fallback() {
-        let got = Reader::new("12345678901234567890123.456".as_bytes())
-            .read_without_context::<Number>()
+        let got = Number::from_bytes(b"12345678901234567890123.456")
             .unwrap()
             .as_f64();
         assert_eq!(got, 1.234_567_890_123_456_8e22);
@@ -673,9 +453,7 @@ mod tests {
 
     #[test]
     fn f32_max_uses_float_fallback() {
-        let got = Reader::new("340282346638528859811704183484516925440".as_bytes())
-            .read_without_context::<f32>()
-            .unwrap();
+        let got = f32::from_bytes(b"340282346638528859811704183484516925440").unwrap();
         assert_eq!(got, f32::MAX);
     }
 
@@ -683,7 +461,7 @@ mod tests {
     fn float_fallback_ignores_trailing_minus() {
         let input = "1234567890123456789012345-123".as_bytes();
         let mut reader = Reader::new(input);
-        let got = reader.read_without_context::<Number>().unwrap().as_f64();
+        let got = Number::read(&mut reader).unwrap().as_f64();
         assert_eq!(got, 1.234_567_890_123_456_8e24);
         assert_eq!(reader.offset(), input.len());
     }
@@ -693,10 +471,7 @@ mod tests {
         let tiny = format!("0.{}1", "0".repeat(309));
 
         for input in ["519188.22107137204", "-0.000123", &tiny] {
-            let got = Reader::new(input.as_bytes())
-                .read_without_context::<Number>()
-                .unwrap()
-                .as_f64();
+            let got = Number::from_bytes(input.as_bytes()).unwrap().as_f64();
             assert_eq!(got, input.parse::<f64>().unwrap());
         }
     }
