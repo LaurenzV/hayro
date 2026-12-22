@@ -126,15 +126,16 @@ impl<'a> Stream<'a> {
     }
 
     pub(super) fn read(r: &mut Reader<'a>, dict: Dict<'a>) -> Option<Self> {
-        // The length can't be a stream, and trying to read one could recurse endlessly.
-        let length = dict
-            .get_raw(LENGTH)
-            .and_then(|length| dict.origin().resolve_direct(length)?.cast::<u32>());
-        let data = length
+        let data = read_length(&dict)
             .and_then(|length| r.attempt(|r| read_data(r, length as usize)))
             .or_else(|| find_data(r))?;
 
         Some(Self { dict, data })
+    }
+
+    /// Whether the data is shorter than the dictionary says.
+    pub(crate) fn is_short(&self) -> bool {
+        read_length(&self.dict).is_some_and(|length| self.data.len() < length as usize)
     }
 
     fn crypt_filter(&self) -> Option<Name<'a>> {
@@ -296,6 +297,11 @@ pub(crate) fn skip_stream_start(r: &mut Reader<'_>) -> Option<()> {
 struct FiltersAndParams<'a> {
     filters: SmallVec<[Filter; 2]>,
     params: SmallVec<[Dict<'a>; 2]>,
+}
+
+fn read_length(dict: &Dict<'_>) -> Option<u32> {
+    // The length can't be a stream, and trying to read one could recurse endlessly.
+    dict.origin().resolve_direct(dict.get_raw(LENGTH)?)?.cast()
 }
 
 fn read_data<'a>(r: &mut Reader<'a>, length: usize) -> Option<&'a [u8]> {

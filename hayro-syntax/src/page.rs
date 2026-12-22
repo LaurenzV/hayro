@@ -4,13 +4,14 @@ use crate::content::{TypedIter, UntypedIter};
 use crate::object::Array;
 use crate::object::Dict;
 use crate::object::Name;
+use crate::object::Null;
 use crate::object::ObjectIdentifier;
 use crate::object::Rect;
 use crate::object::Stream;
 use crate::object::array::ArrayIter;
 use crate::object::dict::keys::*;
 use crate::object::{MaybeRef, Object};
-use crate::sync::{FxHashSet, OnceLock};
+use crate::sync::{FxHashMap, FxHashSet, OnceLock};
 use crate::transform::Transform;
 use crate::util::FloatExt;
 use crate::xref::XRef;
@@ -78,6 +79,7 @@ pub const A4: Rect = Rect {
 };
 
 /// A PDF page.
+#[derive(Clone)]
 pub struct Page<'a> {
     inner: Dict<'a>,
     media_box: Rect,
@@ -375,6 +377,28 @@ impl<'a> Resources<'a> {
     }
 }
 
+/// The number of pages the page tree claims to have, unless that is implausible.
+pub(crate) fn count(xref: &XRef) -> Option<usize> {
+    xref.get::<Dict<'_>>(xref.trailer_data().pages_ref)?
+        .get::<usize>(COUNT)
+        .filter(|count| (1..0xF_FFFF).contains(count))
+}
+
+/// Find a page, or else the number of pages. `None` if there is no page tree.
+///
+/// `Count` and `Type` are often wrong, so this visits every page before it.
+pub(crate) fn find(xref: &XRef, index: usize) -> Option<Result<Option<Page<'_>>, usize>> {
+    let was_repaired = xref.is_repaired();
+    let found = find_once(xref, index);
+
+    // Objects that were missing at first might have been found by the repair.
+    if !matches!(found, Some(Ok(Some(_)))) && xref.is_repaired() != was_repaired {
+        return find_once(xref, index).or(found);
+    }
+
+    found
+}
+
 pub(crate) mod cached {
     use crate::page::Pages;
     use crate::xref::XRef;
@@ -394,7 +418,8 @@ pub(crate) mod cached {
     }
 
     impl CachedPages {
-        pub(crate) fn new(xref: Arc<XRef>) -> Option<Self> {
+        /// List the pages. If none can be found, the error is an empty list.
+        pub(crate) fn new(xref: Arc<XRef>) -> Result<Self, Self> {
             // SAFETY:
             // - The XRef's location is stable in memory:
             //   - We wrapped it in a `Arc` (or `Rc` in `no_std`), which implements `StableDeref`.
@@ -407,9 +432,18 @@ pub(crate) mod cached {
             let pages = xref_reference
                 .get(xref.trailer_data().pages_ref)
                 .and_then(|p| Pages::new(&p, xref_reference))
-                .or_else(|| Pages::new_brute_force(xref_reference))?;
+                .or_else(|| Pages::new_brute_force(xref_reference));
 
-            Some(Self { pages, _xref: xref })
+            match pages {
+                Some(pages) => Ok(Self { pages, _xref: xref }),
+                None => Err(Self {
+                    pages: Pages {
+                        pages: alloc::vec![],
+                        xref: xref_reference,
+                    },
+                    _xref: xref,
+                }),
+            }
         }
 
         pub(crate) fn get(&self) -> &Pages<'_> {
@@ -437,6 +471,114 @@ impl PagesContext<'_> {
     }
 }
 
+fn find_once(xref: &XRef, mut index: usize) -> Option<Result<Option<Page<'_>>, usize>> {
+    let root = xref.get::<Dict<'_>>(xref.trailer_data().pages_ref)?;
+    // Different nodes can share the same kids, so those identify a node if they have an identifier.
+    let kids_id = |dict: &Dict<'_>| dict.get_ref(KIDS).map(|kids| (kids.into(), true));
+    let mut kids_ids = FxHashMap::default();
+    kids_ids.extend(root.obj_id().zip(kids_id(&root)));
+
+    let id = kids_id(&root).or(root.obj_id().map(|id| (id, false)));
+    let mut stack = vec![PageTreeNode {
+        id,
+        kids: root.get::<Array<'_>>(KIDS)?.raw_iter(),
+        dict: root,
+        size: 0,
+    }];
+    // The size of each node, or `None` while inside of it.
+    let mut sizes = FxHashMap::default();
+    sizes.extend(id.map(|id| (id, None)));
+
+    while let Some(node) = stack.last_mut() {
+        let Some(kid) = node.kids.next() else {
+            let PageTreeNode { id, size, .. } = stack.pop()?;
+            sizes.extend(id.map(|id| (id, Some(size))));
+
+            let Some(parent) = stack.last_mut() else {
+                return Some(Err(size));
+            };
+            parent.size = parent.size.saturating_add(size);
+
+            continue;
+        };
+
+        let mut skip = |id: Option<PageTreeId>| match id.and_then(|id| sizes.get(&id)) {
+            Some(None) => true,
+            Some(&Some(size)) if size <= index => {
+                index -= size;
+                node.size = node.size.saturating_add(size);
+
+                true
+            }
+            _ => false,
+        };
+
+        let (dict, id) = match kid {
+            MaybeRef::Ref(id) => {
+                let id = ObjectIdentifier::from(id);
+
+                if skip(Some(*kids_ids.get(&id).unwrap_or(&(id, false)))) {
+                    continue;
+                }
+
+                let dict = xref.get::<Dict<'_>>(id);
+                let kids = dict.as_ref().and_then(kids_id);
+                kids_ids.extend(kids.map(|kids| (id, kids)));
+
+                (dict, kids.or(Some((id, false))))
+            }
+            MaybeRef::NotRef(object) => {
+                let dict = object.cast::<Dict<'_>>();
+                let kids = dict.as_ref().and_then(kids_id);
+
+                (dict, kids)
+            }
+        };
+
+        if skip(id) {
+            continue;
+        }
+
+        if let Some(dict) = &dict
+            && dict.contains_key(KIDS)
+            && dict.get::<Null>(KIDS).is_none()
+        {
+            let kids = dict.get::<Array<'_>>(KIDS);
+            sizes.extend(id.map(|id| (id, kids.is_none().then_some(0))));
+            stack.extend(kids.map(|kids| PageTreeNode {
+                id,
+                dict: dict.clone(),
+                kids: kids.raw_iter(),
+                size: 0,
+            }));
+
+            continue;
+        }
+
+        if index == 0 {
+            return Some(Ok(dict.and_then(|dict| {
+                let nodes = || stack.iter().rev().map(|node| &node.dict);
+                let ctx = PagesContext {
+                    media_box: nodes().find_map(|node| node.get(MEDIA_BOX)),
+                    crop_box: nodes().find_map(|node| node.get(CROP_BOX)),
+                    rotate: nodes().find_map(|node| node.get(ROTATE)),
+                    resources: nodes()
+                        .find_map(|node| node.get(RESOURCES))
+                        .unwrap_or_default(),
+                };
+
+                Page::new(&dict, &ctx, xref, false)
+            })));
+        }
+
+        index -= 1;
+        node.size = node.size.saturating_add(1);
+        sizes.extend(id.map(|id| (id, Some(1))));
+    }
+
+    None
+}
+
 fn resolve_pages<'a>(
     pages_dict: &Dict<'a>,
     entries: &mut Vec<Page<'a>>,
@@ -444,14 +586,17 @@ fn resolve_pages<'a>(
     xref: &'a XRef,
 ) -> Option<()> {
     let mut visited = FxHashSet::default();
-    // Inline nodes have no identifier, so a cycle through them only shows in their `Kids`.
+    // Inline nodes have no identifier, so a cycle through them only shows in their `Kids`. The flag
+    // is whether the xref was repaired, as `Kids` that couldn't be read are tried again after that.
     let mut visited_kids = FxHashSet::default();
 
     if let Some(id) = pages_dict.obj_id() {
         visited.insert(id);
     }
 
-    visited_kids.extend(pages_dict.get_ref(KIDS).map(ObjectIdentifier::from));
+    if let Some(kids) = pages_dict.get_ref(KIDS).map(ObjectIdentifier::from) {
+        visited_kids.extend([(kids, false), (kids, true)]);
+    }
 
     let mut stack = vec![PageTreeFrame::new(pages_dict, ctx)?];
 
@@ -481,12 +626,12 @@ fn resolve_pages<'a>(
             Some(PAGES) => {
                 let kids = dict.get_ref(KIDS).map(ObjectIdentifier::from);
 
-                if kids.is_some_and(|kids| visited_kids.contains(&kids)) {
+                if kids.is_some_and(|kids| !visited_kids.insert((kids, xref.is_repaired()))) {
                     continue;
                 }
 
                 if let Some(child) = PageTreeFrame::new(&dict, frame.ctx.clone()) {
-                    visited_kids.extend(kids);
+                    visited_kids.extend(kids.map(|kids| (kids, true)));
                     stack.push(child);
                 }
             }
@@ -509,6 +654,7 @@ struct PageTreeFrame<'a> {
 
 impl<'a> PageTreeFrame<'a> {
     fn new(dict: &Dict<'a>, mut ctx: PagesContext<'a>) -> Option<Self> {
+        let kids = dict.get::<Array<'a>>(KIDS)?.raw_iter();
         ctx.media_box = dict.get::<Rect>(MEDIA_BOX).or(ctx.media_box);
         ctx.crop_box = dict.get::<Rect>(CROP_BOX).or(ctx.crop_box);
         ctx.rotate = dict.get::<i32>(ROTATE).or(ctx.rotate);
@@ -516,11 +662,18 @@ impl<'a> PageTreeFrame<'a> {
             ctx.resources = resources;
         }
 
-        Some(Self {
-            kids: dict.get::<Array<'a>>(KIDS)?.raw_iter(),
-            ctx,
-        })
+        Some(Self { kids, ctx })
     }
+}
+
+// The identifier of a node, or of its kids if the flag is set.
+type PageTreeId = (ObjectIdentifier, bool);
+
+struct PageTreeNode<'a> {
+    id: Option<PageTreeId>,
+    dict: Dict<'a>,
+    kids: ArrayIter<'a>,
+    size: usize,
 }
 
 #[cfg(test)]
