@@ -53,6 +53,16 @@ impl XRef {
         self.0.has_ocgs
     }
 
+    #[cfg(feature = "images")]
+    pub(crate) fn data(&self) -> &Data {
+        &self.0.data
+    }
+
+    #[cfg(feature = "images")]
+    pub(crate) fn is_repaired(&self) -> bool {
+        self.0.map.get().repaired
+    }
+
     pub(crate) fn len(&self) -> usize {
         self.0.map.get().xref_map.len()
     }
@@ -1022,6 +1032,45 @@ mod tests {
 
     fn member(objects: &ObjectStream, index: u32) -> Option<Object<'_>> {
         objects.get(index, Origin::Detached)
+    }
+
+    #[cfg(feature = "images")]
+    #[test]
+    fn jbig2_globals_follow_object_references_and_repairs() {
+        let id = |n| ObjectIdentifier::new(n, 0);
+        let mut pdf = b"1 0 obj << /Pages 2 0 R >> endobj\n".to_vec();
+        let mut map = XrefMap::default();
+        map.insert(id(1), EntryType::Normal(0));
+        for n in 3..=5 {
+            map.insert(id(n), EntryType::Normal(pdf.len()));
+            let bytes = if n == 5 {
+                alloc::vec![0; 11]
+            } else {
+                Vec::new()
+            };
+            pdf.extend(
+                alloc::format!("{n} 0 obj << /Length {} >> stream\n", bytes.len()).as_bytes(),
+            );
+            pdf.extend(bytes);
+            pdf.extend(b"\nendstream\nendobj\n");
+        }
+        let xref = XRef::new(pdf.into(), map, XRefInput::RootRef(id(1)), false, b"").unwrap();
+        let data = xref.data();
+        let settings = hayro_jbig2::DecodeSettings::new();
+        let get = |n| data.jbig2_globals(id(n), &xref, 0, &settings);
+        let load = |n| get(n).unwrap().unwrap();
+        let first = load(3);
+        assert!(Arc::ptr_eq(&first, &load(3)));
+        assert!(get(5).is_err());
+        assert!(get(6).unwrap().is_none());
+        assert!(Arc::ptr_eq(&first, &load(3)));
+        assert!(!Arc::ptr_eq(&first, &load(4)));
+        let replaced = load(3);
+        assert!(!Arc::ptr_eq(&first, &replaced));
+        xref.repair();
+        let repaired = load(3);
+        assert!(!Arc::ptr_eq(&replaced, &repaired));
+        assert!(Arc::ptr_eq(&repaired, &load(3)));
     }
 
     #[test]
