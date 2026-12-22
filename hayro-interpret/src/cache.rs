@@ -108,7 +108,7 @@ impl CacheKey for ObjRef {
     }
 }
 
-impl<T: CacheKey> CacheKey for MaybeRef<T> {
+impl CacheKey for MaybeRef<'_> {
     fn cache_key(&self) -> u128 {
         match self {
             Self::Ref(r) => r.cache_key(),

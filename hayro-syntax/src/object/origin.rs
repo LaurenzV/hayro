@@ -45,11 +45,11 @@ impl<'a> Origin<'a> {
     }
 
     #[inline]
-    pub(crate) fn resolve(self, object: MaybeRef<Object<'a>>) -> Option<Object<'a>> {
+    pub(crate) fn resolve(self, object: MaybeRef<'a>) -> Option<Object<'a>> {
         self.resolve_with(object, Object::read_indirect)
     }
 
-    pub(crate) fn resolve_direct(self, object: MaybeRef<Object<'a>>) -> Option<Object<'a>> {
+    pub(crate) fn resolve_direct(self, object: MaybeRef<'a>) -> Option<Object<'a>> {
         self.resolve_with(object, Object::read)
     }
 
@@ -77,11 +77,7 @@ impl<'a> Origin<'a> {
     }
 
     #[inline]
-    fn resolve_with(
-        self,
-        object: MaybeRef<Object<'a>>,
-        read: ReadObject<'a>,
-    ) -> Option<Object<'a>> {
+    fn resolve_with(self, object: MaybeRef<'a>, read: ReadObject<'a>) -> Option<Object<'a>> {
         match (object, self) {
             (MaybeRef::NotRef(object), _) => Some(object),
             (
