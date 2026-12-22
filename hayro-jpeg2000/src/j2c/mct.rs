@@ -1,7 +1,7 @@
 use super::ComponentData;
-use super::codestream::{ComponentInfo, Header, WaveletTransform};
-use super::rect::IntRect;
-use super::tile::{ComponentTile, ResolutionTile, Tile};
+use super::codestream::{Header, WaveletTransform};
+use super::decode::output_rect;
+use super::tile::Tile;
 use crate::cancel::Cancel;
 use crate::error::{ColorError, Result, bail, err};
 use crate::math::{F32Vec, Level, MAX_SIMD_WIDTH, Simd, dispatch};
@@ -37,6 +37,7 @@ pub(crate) fn apply_inverse(
     }
 
     let rect = output_rect(tile, &component_infos[0], header);
+
     if rect.width() == 0 {
         return Ok(());
     }
@@ -68,9 +69,11 @@ fn apply_inner(transform: WaveletTransform, s0: &mut [f32], s1: &mut [f32], s2: 
     let rest = [rest0, rest1, rest2];
 
     let mut padded = [[0.0; MAX_SIMD_WIDTH]; 3];
+
     for (padded, rest) in padded.iter_mut().zip(&rest) {
         padded[..rest.len()].copy_from_slice(rest);
     }
+
     let [p0, p1, p2] = &mut padded;
 
     dispatch!(Level::new(), simd => {
@@ -135,43 +138,4 @@ fn apply_inner_impl<S: Simd>(
             }
         }
     }
-}
-
-fn output_rect(tile: &Tile<'_>, component_info: &ComponentInfo, header: &Header) -> IntRect {
-    let size_data = &header.size_data;
-    let size_info = &component_info.size_info;
-
-    let rect = ResolutionTile::new(
-        ComponentTile::new(tile, component_info),
-        component_info.num_resolution_levels() - 1 - header.skipped_resolution_levels,
-    )
-    .rect;
-
-    let scale_x = u32::from(size_info.horizontal_resolution) / size_data.x_shrink_factor;
-    let scale_y = u32::from(size_info.vertical_resolution) / size_data.y_shrink_factor;
-
-    let output_x = |x: u32| {
-        x.saturating_mul(scale_x)
-            .saturating_sub(size_data.image_x_offset())
-            .min(size_data.image_width())
-    };
-    let output_y = |y: u32| {
-        y.saturating_mul(scale_y)
-            .saturating_sub(size_data.image_y_offset())
-            .min(size_data.image_height())
-    };
-
-    // The first sample of a subsampled component also covers the image area before it.
-    let x0 = if tile.rect.x0 == size_data.image_area_x_offset {
-        0
-    } else {
-        output_x(rect.x0)
-    };
-    let y0 = if tile.rect.y0 == size_data.image_area_y_offset {
-        0
-    } else {
-        output_y(rect.y0)
-    };
-
-    IntRect::from_ltrb(x0, y0, output_x(rect.x1), output_y(rect.y1))
 }
