@@ -47,5 +47,5 @@ fn eol() {
 
 #[test]
 fn truncated() {
-    check_malformed("malformed_g4_truncated", 8, 2, |s| s.encoding = G4);
+    check_malformed("malformed_g4_truncated", 8, Some(2), |s| s.encoding = G4);
 }

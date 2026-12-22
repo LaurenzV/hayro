@@ -62,6 +62,12 @@ impl RowSink for Collector {
     }
 }
 
+fn read_stream(stream: &str) -> Vec<u8> {
+    let path = tests_dir().join("streams").join(format!("{stream}.bin"));
+
+    std::fs::read(&path).unwrap_or_else(|e| panic!("failed to read {}: {e}", path.display()))
+}
+
 fn check(stream: &str, reference: &str, configure: impl FnOnce(&mut DecodeSettings)) {
     check_consumed(stream, reference, None, configure);
 }
@@ -72,9 +78,7 @@ fn check_consumed(
     consumed: Option<usize>,
     configure: impl FnOnce(&mut DecodeSettings),
 ) {
-    let path = tests_dir().join("streams").join(format!("{stream}.bin"));
-    let data =
-        std::fs::read(&path).unwrap_or_else(|e| panic!("failed to read {}: {e}", path.display()));
+    let data = read_stream(stream);
     let reference = load_reference(reference);
 
     let mut settings = DecodeSettings {
@@ -124,16 +128,12 @@ fn check_consumed(
 fn check_malformed(
     stream: &str,
     columns: u32,
-    rows: u32,
+    rows: Option<u32>,
     configure: impl FnOnce(&mut DecodeSettings),
 ) {
-    let path = tests_dir().join("streams").join(format!("{stream}.bin"));
-    let data =
-        std::fs::read(&path).unwrap_or_else(|e| panic!("failed to read {}: {e}", path.display()));
-
     let mut settings = DecodeSettings {
         columns,
-        rows: Some(rows),
+        rows,
         end_of_block: true,
         end_of_line: false,
         rows_are_byte_aligned: false,
@@ -143,5 +143,6 @@ fn check_malformed(
     };
     configure(&mut settings);
 
+    let data = read_stream(stream);
     let _ = decode(&data, &mut Collector::new(columns), &settings);
 }
