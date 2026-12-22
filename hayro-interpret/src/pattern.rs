@@ -4,13 +4,11 @@ use crate::cache::Cache;
 use crate::color::{Color, ColorSpace};
 use crate::context::{Context, NestedContext};
 use crate::device::Device;
-use crate::font::GlyphRun;
 use crate::function::ActiveTransferFunction;
 use crate::interpret::state::{PaintState, State};
 use crate::shading::Shading;
 use crate::util::{Float32Ext, RectExt, hash128};
-use crate::{CacheKey, ClipPath, DrawMode, DrawProps, Image, ImageDrawProps, TransparencyGroup};
-use crate::{FillRule, Paint, interpret};
+use crate::{CacheKey, ClipPath, FillRule, interpret};
 use hayro_syntax::content::TypedIter;
 use hayro_syntax::object::Dict;
 use hayro_syntax::object::Stream;
@@ -19,7 +17,7 @@ use hayro_syntax::object::dict::keys::{
 };
 use hayro_syntax::object::{Object, dict_or_stream};
 use hayro_syntax::page::Resources;
-use kurbo::{Affine, BezPath, Rect, Shape};
+use kurbo::{Affine, Rect, Shape};
 use std::fmt::{Debug, Formatter};
 use std::sync::Arc;
 
@@ -153,10 +151,16 @@ pub struct TilingPattern<'a> {
 impl<'a> TilingPattern<'a> {
     /// Interpret the contents of the pattern into the given device.
     pub fn interpret(&self, device: &mut impl Device<'a>, initial_transform: Affine) -> Option<()> {
-        let mut context = self.nested.context(
-            State::new(initial_transform),
-            initial_transform.transform_rect_bbox(self.bbox),
-        )?;
+        let mut state = State::new(initial_transform);
+
+        if let Some(color) = &self.stencil_color {
+            state.fill = PaintState::from_color(color);
+            state.stroke = state.fill.clone();
+        }
+
+        let bbox = initial_transform.transform_rect_bbox(self.bbox);
+        let mut context = self.nested.context(state, bbox)?;
+        context.is_uncolored = self.stencil_color.is_some();
 
         let decoded = self.stream.decoded_data().ok()?;
         let iter = TypedIter::new(decoded.as_ref());
@@ -167,15 +171,7 @@ impl<'a> TilingPattern<'a> {
         };
         device.push_clip_path(&clip_path);
 
-        if let Some(color) = &self.stencil_color {
-            let paint = Paint::Color(color.clone());
-            context.is_uncolored = true;
-            let mut device = StencilPatternDevice::new(device, paint);
-            interpret(iter, &self.resources, &mut context, &mut device);
-        } else {
-            interpret(iter, &self.resources, &mut context, device);
-        }
-
+        interpret(iter, &self.resources, &mut context, device);
         device.pop_clip();
 
         Some(())
@@ -239,61 +235,4 @@ impl CacheKey for TilingPattern<'_> {
             color,
         ))
     }
-}
-
-struct StencilPatternDevice<'a, 'b, T: Device<'a>> {
-    inner: &'b mut T,
-    paint: Paint<'a>,
-}
-
-impl<'a, 'b, T: Device<'a>> StencilPatternDevice<'a, 'b, T> {
-    fn new(device: &'b mut T, paint: Paint<'a>) -> Self {
-        Self {
-            inner: device,
-            paint,
-        }
-    }
-}
-
-// Only filling, stroking of paths and stencil masks are allowed.
-impl<'a, T: Device<'a>> Device<'a> for StencilPatternDevice<'a, '_, T> {
-    fn draw_path(&mut self, path: &BezPath, props: DrawProps<'a>, draw_mode: &DrawMode) {
-        let props = DrawProps {
-            paint: self.paint.clone(),
-            ..props
-        };
-        self.inner.draw_path(path, props, draw_mode);
-    }
-
-    fn push_clip_path(&mut self, clip_path: &ClipPath) {
-        self.inner.push_clip_path(clip_path);
-    }
-
-    fn push_transparency_group(&mut self, _: TransparencyGroup<'_>) {}
-
-    fn draw_glyph_run(
-        &mut self,
-        glyph_run: &GlyphRun<'_, 'a>,
-        props: DrawProps<'a>,
-        draw_mode: &DrawMode,
-    ) {
-        let props = DrawProps {
-            paint: self.paint.clone(),
-            ..props
-        };
-        self.inner.draw_glyph_run(glyph_run, props, draw_mode);
-    }
-
-    fn draw_image(&mut self, image: Image<'a, '_>, props: ImageDrawProps<'a>) {
-        if let Image::Stencil(mut s) = image {
-            s.paint = self.paint.clone();
-            self.inner.draw_image(Image::Stencil(s), props);
-        }
-    }
-
-    fn pop_clip(&mut self) {
-        self.inner.pop_clip();
-    }
-
-    fn pop_transparency_group(&mut self) {}
 }

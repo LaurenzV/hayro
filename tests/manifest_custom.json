@@ -701,6 +701,10 @@
     "svg": true
   },
   {
+    "id": "pattern_tiling_uncolored_opacity",
+    "svg": true
+  },
+  {
     "id": "pattern_tiling_uncolored_stroke",
     "svg": true
   },

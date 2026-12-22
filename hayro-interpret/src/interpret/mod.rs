@@ -62,6 +62,10 @@ pub fn interpret<'a>(
     context.save_state();
 
     while let Some(op) = ops.next() {
+        if context.is_uncolored && is_color_operator(&op) {
+            continue;
+        }
+
         match op {
             TypedInstruction::SaveState(_) => context.save_state(),
             TypedInstruction::RestoreState(_) => {
@@ -294,6 +298,24 @@ pub fn interpret<'a>(
 
 const ANNOTATION_HIDDEN: u32 = 1 << 1;
 const ANNOTATION_NO_VIEW: u32 = 1 << 5;
+
+fn is_color_operator(op: &TypedInstruction<'_, '_>) -> bool {
+    matches!(
+        op,
+        TypedInstruction::StrokeColorDeviceGray(_)
+            | TypedInstruction::NonStrokeColorDeviceGray(_)
+            | TypedInstruction::StrokeColorDeviceRgb(_)
+            | TypedInstruction::NonStrokeColorDeviceRgb(_)
+            | TypedInstruction::StrokeColorCmyk(_)
+            | TypedInstruction::NonStrokeColorCmyk(_)
+            | TypedInstruction::ColorSpaceStroke(_)
+            | TypedInstruction::ColorSpaceNonStroke(_)
+            | TypedInstruction::StrokeColor(_)
+            | TypedInstruction::NonStrokeColor(_)
+            | TypedInstruction::StrokeColorNamed(_)
+            | TypedInstruction::NonStrokeColorNamed(_)
+    )
+}
 
 fn interpret_annotation<'a>(
     annot: &Dict<'a>,
