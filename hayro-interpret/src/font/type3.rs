@@ -27,9 +27,13 @@ pub(crate) fn render_glyph<'a>(
     // The text state is reset for glyph procedures, the graphics state is kept.
     state.text_state = TextState::default();
 
-    let mut context = glyph.nested.context(state, glyph.bbox)?;
-
     let program = glyph.glyph.program()?;
+    let mut context = glyph.nested.context(state, glyph.bbox);
+
+    if !context.begin_nested_interpretation(program.obj_id()) {
+        return None;
+    }
+
     let decoded = program.decoded_data().ok()?;
     let iter = TypedIter::new(decoded.as_ref());
 

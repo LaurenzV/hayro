@@ -25,13 +25,10 @@ pub struct SoftMask<'a>(Rc<Repr<'a>>);
 impl<'a> SoftMask<'a> {
     /// Interpret the contents of the mask into the given device.
     pub fn interpret(&self, device: &mut impl Device<'a>) {
-        let Some(mut ctx) = self
+        let mut ctx = self
             .0
             .nested
-            .context(State::new(self.0.root_transform), self.0.bbox)
-        else {
-            return;
-        };
+            .context(State::new(self.0.root_transform), self.0.bbox);
 
         self.0
             .group
