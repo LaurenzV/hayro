@@ -6,6 +6,7 @@ use super::build::{CodeBlock, SubBandType};
 use super::codestream::CodeBlockStyle;
 use super::decode::{DecompositionStorage, TileDecodeContext};
 use crate::error::{DecodingError, Result, bail};
+use crate::math::{MAX_SIMD_WIDTH, Simd, reconstruct_coefficients};
 use crate::reader::BitReader;
 
 pub(crate) fn decode(
@@ -24,7 +25,6 @@ pub(crate) fn decode(
         total_bitplanes,
         strict,
     )?;
-    tile_ctx.bit_plane_decode_buffers.reset();
 
     decode_inner(
         code_block,
@@ -35,6 +35,425 @@ pub(crate) fn decode(
     .ok_or(DecodingError::CodeBlockDecodeFailure)?;
 
     Ok(())
+}
+
+#[inline(always)]
+pub(crate) fn reconstruct_row<S: Simd>(
+    simd: S,
+    output: &mut [f32],
+    coefficients: &[Coefficient],
+    states: &[CoefficientState],
+    irreversible: bool,
+    roi_shift: u8,
+    step: f32,
+) {
+    if roi_shift != 0 {
+        for ((output, coefficient), state) in output.iter_mut().zip(coefficients).zip(states) {
+            *output = coefficient.reconstructed(state, irreversible, roi_shift) * step;
+        }
+
+        return;
+    }
+
+    let mut bits = [0_i32; MAX_SIMD_WIDTH];
+    let mut bit_positions = [0_i32; MAX_SIMD_WIDTH];
+
+    let mut outputs = output.chunks_exact_mut(S::LANES);
+    let mut coefficients = coefficients.chunks_exact(S::LANES);
+    let mut states = states.chunks_exact(S::LANES);
+
+    for ((output, coefficients), states) in (&mut outputs).zip(&mut coefficients).zip(&mut states) {
+        load_lanes(coefficients, states, &mut bits, &mut bit_positions);
+        reconstruct_coefficients(simd, &bits, &bit_positions, irreversible, step, output);
+    }
+
+    let output = outputs.into_remainder();
+    if !output.is_empty() {
+        let mut values = [0.0_f32; MAX_SIMD_WIDTH];
+        load_lanes(
+            coefficients.remainder(),
+            states.remainder(),
+            &mut bits,
+            &mut bit_positions,
+        );
+        reconstruct_coefficients(simd, &bits, &bit_positions, irreversible, step, &mut values);
+        output.copy_from_slice(&values[..output.len()]);
+    }
+}
+
+const SIGNIFICANCE_SHIFT: u8 = 7;
+const HAS_MAGNITUDE_REFINEMENT_SHIFT: u8 = 6;
+const HAS_ZERO_CODING_SHIFT: u8 = 5;
+const DECODED_BIT_POSITION_MASK: u8 = 0x1f;
+const CLEANUP_SKIP_MASK: u8 = (1 << SIGNIFICANCE_SHIFT) | (1 << HAS_ZERO_CODING_SHIFT);
+const REFINEMENT_PASS_MASK: u8 = (1 << SIGNIFICANCE_SHIFT) | (1 << HAS_ZERO_CODING_SHIFT);
+
+const COEFFICIENTS_PADDING: u32 = 1;
+
+pub(crate) struct BitPlaneDecodeContext {
+    coefficient_states: Vec<CoefficientState>,
+    stripe_flags: Vec<u32>,
+    neighbor_significances: Vec<NeighborSignificances>,
+    coefficients: Vec<Coefficient>,
+    width: u32,
+    padded_width: u32,
+    height: u32,
+    style: CodeBlockStyle,
+    bitplanes: u8,
+    strict: bool,
+    max_coding_passes: u8,
+    sub_band_type: SubBandType,
+    contexts: [ArithmeticDecoderContext; 19],
+    current_bit_position: u8,
+}
+
+impl Default for BitPlaneDecodeContext {
+    fn default() -> Self {
+        Self {
+            coefficient_states: vec![],
+            stripe_flags: vec![],
+            coefficients: vec![],
+            neighbor_significances: vec![],
+            width: 0,
+            padded_width: COEFFICIENTS_PADDING * 2,
+            height: 0,
+            style: CodeBlockStyle::default(),
+            bitplanes: 0,
+            max_coding_passes: 0,
+            strict: false,
+            sub_band_type: SubBandType::LowLow,
+            contexts: [ArithmeticDecoderContext::default(); 19],
+            current_bit_position: 0,
+        }
+    }
+}
+
+impl BitPlaneDecodeContext {
+    pub(crate) fn coefficient_rows(
+        &self,
+    ) -> impl Iterator<Item = (&[Coefficient], &[CoefficientState])> {
+        self.coefficients
+            .chunks_exact(self.padded_width as usize)
+            .zip(
+                self.coefficient_states
+                    .chunks_exact(self.padded_width as usize),
+            )
+            .map(|(coefficients, states)| {
+                (
+                    &coefficients[COEFFICIENTS_PADDING as usize..][..self.width as usize],
+                    &states[COEFFICIENTS_PADDING as usize..][..self.width as usize],
+                )
+            })
+            .skip(COEFFICIENTS_PADDING as usize)
+            .take(self.height as usize)
+    }
+
+    fn reset(
+        &mut self,
+        code_block: &CodeBlock,
+        sub_band_type: SubBandType,
+        code_block_style: &CodeBlockStyle,
+        total_bitplanes: u8,
+        strict: bool,
+    ) -> Result<()> {
+        let (width, height) = (code_block.rect.width(), code_block.rect.height());
+        let padded_width = width + COEFFICIENTS_PADDING * 2;
+        let padded_height = height + COEFFICIENTS_PADDING * 2;
+        let num_coefficients = padded_width as usize * padded_height as usize;
+
+        self.coefficients.clear();
+        self.coefficients
+            .resize(num_coefficients, Coefficient::default());
+
+        self.neighbor_significances.clear();
+        self.neighbor_significances
+            .resize(num_coefficients, NeighborSignificances::default());
+
+        self.coefficient_states.clear();
+        self.coefficient_states
+            .resize(num_coefficients, CoefficientState::default());
+
+        self.stripe_flags.clear();
+        self.stripe_flags
+            .resize((height.div_ceil(4) + 2) as usize * padded_width as usize, 0);
+
+        self.width = width;
+        self.padded_width = padded_width;
+        self.height = height;
+        self.sub_band_type = sub_band_type;
+        self.style = *code_block_style;
+        self.strict = strict;
+        self.reset_contexts();
+
+        // Lenient on files whose missing bitplanes exceed the total (issue 399).
+        self.bitplanes = if strict {
+            total_bitplanes
+                .checked_sub(code_block.missing_bit_planes)
+                .ok_or(DecodingError::InvalidBitplaneCount)?
+        } else {
+            total_bitplanes.saturating_sub(code_block.missing_bit_planes)
+        };
+
+        self.max_coding_passes = if self.bitplanes == 0 {
+            0
+        } else {
+            1 + 3 * (self.bitplanes - 1)
+        };
+
+        if self.max_coding_passes < code_block.number_of_coding_passes && strict {
+            bail!(DecodingError::TooManyCodingPasses);
+        }
+
+        Ok(())
+    }
+
+    fn can_use_fast_path(&self) -> bool {
+        self.height.is_multiple_of(4) && !self.style.vertically_causal_context
+    }
+
+    fn set_sign(&mut self, pos: Position, sign: u8) {
+        self.coefficients[pos.index(self.padded_width)].set_sign(sign);
+    }
+
+    fn arithmetic_decoder_context(&mut self, ctx_label: u8) -> &mut ArithmeticDecoderContext {
+        &mut self.contexts[ctx_label as usize]
+    }
+
+    fn reset_contexts(&mut self) {
+        for context in &mut self.contexts {
+            context.reset();
+        }
+
+        self.contexts[0].reset_with_index(4);
+        self.contexts[17].reset_with_index(3);
+        self.contexts[18].reset_with_index(46);
+    }
+
+    fn reset_for_next_bitplane(&mut self) {
+        for el in &mut self.coefficient_states {
+            el.set_zero_coded(0);
+        }
+    }
+
+    #[inline(always)]
+    fn is_significant(&self, position: Position) -> bool {
+        self.coefficient_states[position.index(self.padded_width)].is_significant()
+    }
+
+    #[inline(always)]
+    fn set_significant(&mut self, position: Position) {
+        let idx = position.index(self.padded_width);
+        debug_assert!(!self.coefficient_states[idx].is_significant());
+
+        self.coefficient_states[idx].set_significant();
+        self.coefficient_states[idx].set_decoded_bit_position(self.current_bit_position);
+
+        self.neighbor_significances[position.top_left().index(self.padded_width)]
+            .set_bottom_right();
+        self.neighbor_significances[position.top().index(self.padded_width)].set_bottom();
+        self.neighbor_significances[position.top_right().index(self.padded_width)]
+            .set_bottom_left();
+        self.neighbor_significances[position.left().index(self.padded_width)].set_right();
+        self.neighbor_significances[position.right().index(self.padded_width)].set_left();
+        self.neighbor_significances[position.bottom_left().index(self.padded_width)]
+            .set_top_right();
+        self.neighbor_significances[position.bottom().index(self.padded_width)].set_top();
+        self.neighbor_significances[position.bottom_right().index(self.padded_width)]
+            .set_top_left();
+    }
+
+    #[inline(always)]
+    fn set_zero_coded(&mut self, position: Position) {
+        self.coefficient_states[position.index(self.padded_width)].set_zero_coded(1);
+    }
+
+    #[inline(always)]
+    fn set_magnitude_refined(&mut self, position: Position) {
+        let state = &mut self.coefficient_states[position.index(self.padded_width)];
+        state.set_magnitude_refined();
+        state.set_decoded_bit_position(self.current_bit_position);
+    }
+
+    #[inline(always)]
+    fn magnitude_refinement(&self, position: Position) -> u8 {
+        self.coefficient_states[position.index(self.padded_width)].magnitude_refinement()
+    }
+
+    #[inline(always)]
+    fn should_decode_cleanup(&self, position: Position) -> bool {
+        self.coefficient_states[position.index(self.padded_width)].should_decode_cleanup()
+    }
+
+    #[inline(always)]
+    fn should_decode_refinement(&self, position: Position) -> bool {
+        self.coefficient_states[position.index(self.padded_width)].should_decode_refinement()
+    }
+
+    #[inline(always)]
+    fn push_magnitude_bit(&mut self, position: Position, bit: u32) {
+        let idx = position.index(self.padded_width);
+        self.coefficients[idx].push_bit_at(bit, self.current_bit_position);
+    }
+
+    #[inline(always)]
+    fn sign(&self, position: Position) -> u8 {
+        self.coefficients[position.index(self.padded_width)].sign() as u8
+    }
+
+    #[inline(always)]
+    fn neighbor_in_next_stripe(&self, pos: Position) -> bool {
+        let neighbor = pos.bottom();
+        neighbor.real_y() < self.height && (neighbor.real_y() >> 2) > (pos.real_y() >> 2)
+    }
+
+    #[inline(always)]
+    fn neighborhood_significance_states(&self, pos: Position) -> u8 {
+        let neighbors = &self.neighbor_significances[pos.index(self.padded_width)];
+
+        if self.style.vertically_causal_context && self.neighbor_in_next_stripe(pos) {
+            neighbors.all_without_bottom()
+        } else {
+            neighbors.all()
+        }
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct BitPlaneDecodeBuffers {
+    combined_layers: Vec<u8>,
+    segment_ranges: Vec<usize>,
+    segment_coding_passes: Vec<u8>,
+}
+
+impl BitPlaneDecodeBuffers {
+    fn reset(&mut self) {
+        self.combined_layers.clear();
+        self.segment_ranges.clear();
+        self.segment_coding_passes.clear();
+
+        // Fenceposts: segment `i` spans entries `i..i + 1`.
+        self.segment_ranges.push(0);
+        self.segment_coding_passes.push(0);
+    }
+}
+
+#[derive(Copy, Clone, Debug, Default)]
+pub(crate) struct Coefficient(u32);
+
+impl Coefficient {
+    fn reconstructed(&self, state: &CoefficientState, irreversible: bool, roi_shift: u8) -> f32 {
+        let mut magnitude = self.0 & !0x80000000;
+        let mut bit_position = state.decoded_bit_position();
+
+        let roi_magnitude = magnitude.checked_shr(roi_shift as u32).unwrap_or(0);
+        if roi_magnitude != 0 {
+            magnitude = roi_magnitude;
+            bit_position = bit_position.saturating_sub(roi_shift);
+        }
+
+        let mut magnitude = magnitude as i32;
+        magnitude *= 1 - 2 * (self.sign() as i32);
+
+        if magnitude != 0 && (irreversible || bit_position != 0) {
+            let offset = 0.5 * (1_u32 << bit_position) as f32;
+            return magnitude as f32 + if magnitude > 0 { offset } else { -offset };
+        }
+
+        magnitude as f32
+    }
+
+    fn set_sign(&mut self, sign: u8) {
+        self.0 |= (sign as u32) << 31;
+    }
+
+    fn sign(&self) -> u32 {
+        (self.0 >> 31) & 1
+    }
+
+    fn push_bit_at(&mut self, bit: u32, position: u8) {
+        self.0 |= bit << position;
+    }
+}
+
+#[derive(Default, Copy, Clone)]
+pub(crate) struct CoefficientState(u8);
+
+impl CoefficientState {
+    #[inline(always)]
+    fn set_significant(&mut self) {
+        self.0 |= 1_u8 << SIGNIFICANCE_SHIFT;
+    }
+
+    #[inline(always)]
+    fn set_zero_coded(&mut self, value: u8) {
+        debug_assert!(value < 2);
+
+        self.0 &= !(1_u8 << HAS_ZERO_CODING_SHIFT);
+        self.0 |= value << HAS_ZERO_CODING_SHIFT;
+    }
+
+    #[inline(always)]
+    fn set_magnitude_refined(&mut self) {
+        self.0 |= 1_u8 << HAS_MAGNITUDE_REFINEMENT_SHIFT;
+    }
+
+    #[inline(always)]
+    fn set_decoded_bit_position(&mut self, position: u8) {
+        debug_assert!(position <= DECODED_BIT_POSITION_MASK);
+
+        self.0 = (self.0 & !DECODED_BIT_POSITION_MASK) | position;
+    }
+
+    #[inline(always)]
+    fn decoded_bit_position(&self) -> u8 {
+        self.0 & DECODED_BIT_POSITION_MASK
+    }
+
+    #[inline(always)]
+    fn is_significant(&self) -> bool {
+        self.significance() == 1
+    }
+
+    #[inline(always)]
+    fn significance(&self) -> u8 {
+        (self.0 >> SIGNIFICANCE_SHIFT) & 1
+    }
+
+    #[inline(always)]
+    fn magnitude_refinement(&self) -> u8 {
+        (self.0 >> HAS_MAGNITUDE_REFINEMENT_SHIFT) & 1
+    }
+
+    #[inline(always)]
+    fn should_decode_cleanup(&self) -> bool {
+        self.0 & CLEANUP_SKIP_MASK == 0
+    }
+
+    #[inline(always)]
+    fn should_decode_refinement(&self) -> bool {
+        self.0 & REFINEMENT_PASS_MASK == 1 << SIGNIFICANCE_SHIFT
+    }
+}
+
+// We only allow 31 bit planes because we need one bit for the sign.
+pub(crate) const BITPLANE_BIT_SIZE: u32 = size_of::<u32>() as u32 * 8 - 1;
+
+#[inline(always)]
+fn load_lanes(
+    coefficients: &[Coefficient],
+    states: &[CoefficientState],
+    bits: &mut [i32],
+    bit_positions: &mut [i32],
+) {
+    for (((bits, bit_position), coefficient), state) in bits
+        .iter_mut()
+        .zip(bit_positions.iter_mut())
+        .zip(coefficients)
+        .zip(states)
+    {
+        *bits = coefficient.0 as i32;
+        *bit_position = state.decoded_bit_position() as i32;
+    }
 }
 
 fn decode_inner(
@@ -167,121 +586,6 @@ fn handle_coding_passes(
     Some(())
 }
 
-// We only allow 31 bit planes because we need one bit for the sign.
-pub(crate) const BITPLANE_BIT_SIZE: u32 = size_of::<u32>() as u32 * 8 - 1;
-
-const SIGNIFICANCE_SHIFT: u8 = 7;
-const HAS_MAGNITUDE_REFINEMENT_SHIFT: u8 = 6;
-const HAS_ZERO_CODING_SHIFT: u8 = 5;
-const DECODED_BIT_POSITION_MASK: u8 = 0x1f;
-const CLEANUP_SKIP_MASK: u8 = (1 << SIGNIFICANCE_SHIFT) | (1 << HAS_ZERO_CODING_SHIFT);
-const REFINEMENT_PASS_MASK: u8 = (1 << SIGNIFICANCE_SHIFT) | (1 << HAS_ZERO_CODING_SHIFT);
-
-#[derive(Default, Copy, Clone)]
-pub(crate) struct CoefficientState(u8);
-
-impl CoefficientState {
-    #[inline(always)]
-    fn set_significant(&mut self) {
-        self.0 |= 1_u8 << SIGNIFICANCE_SHIFT;
-    }
-
-    #[inline(always)]
-    fn set_zero_coded(&mut self, value: u8) {
-        debug_assert!(value < 2);
-
-        self.0 &= !(1_u8 << HAS_ZERO_CODING_SHIFT);
-        self.0 |= value << HAS_ZERO_CODING_SHIFT;
-    }
-
-    #[inline(always)]
-    fn set_magnitude_refined(&mut self) {
-        self.0 |= 1_u8 << HAS_MAGNITUDE_REFINEMENT_SHIFT;
-    }
-
-    #[inline(always)]
-    fn set_decoded_bit_position(&mut self, position: u8) {
-        debug_assert!(position <= DECODED_BIT_POSITION_MASK);
-
-        self.0 = (self.0 & !DECODED_BIT_POSITION_MASK) | position;
-    }
-
-    #[inline(always)]
-    fn decoded_bit_position(&self) -> u8 {
-        self.0 & DECODED_BIT_POSITION_MASK
-    }
-
-    #[inline(always)]
-    fn is_significant(&self) -> bool {
-        self.significance() == 1
-    }
-
-    #[inline(always)]
-    fn significance(&self) -> u8 {
-        (self.0 >> SIGNIFICANCE_SHIFT) & 1
-    }
-
-    #[inline(always)]
-    fn magnitude_refinement(&self) -> u8 {
-        (self.0 >> HAS_MAGNITUDE_REFINEMENT_SHIFT) & 1
-    }
-
-    #[inline(always)]
-    fn should_decode_cleanup(&self) -> bool {
-        self.0 & CLEANUP_SKIP_MASK == 0
-    }
-
-    #[inline(always)]
-    fn should_decode_refinement(&self) -> bool {
-        self.0 & REFINEMENT_PASS_MASK == 1 << SIGNIFICANCE_SHIFT
-    }
-}
-
-#[derive(Copy, Clone, Debug, Default)]
-pub(crate) struct Coefficient(u32);
-
-impl Coefficient {
-    pub(crate) fn reconstructed(
-        &self,
-        state: &CoefficientState,
-        irreversible: bool,
-        roi_shift: u8,
-    ) -> f32 {
-        let mut magnitude = self.0 & !0x80000000;
-        let mut bit_position = state.decoded_bit_position();
-
-        let roi_magnitude = magnitude.checked_shr(roi_shift as u32).unwrap_or(0);
-        if roi_magnitude != 0 {
-            magnitude = roi_magnitude;
-            bit_position = bit_position.saturating_sub(roi_shift);
-        }
-
-        let mut magnitude = magnitude as i32;
-        magnitude *= 1 - 2 * (self.sign() as i32);
-
-        if magnitude != 0 && (irreversible || bit_position != 0) {
-            let offset = 0.5 * (1_u32 << bit_position) as f32;
-            return magnitude as f32 + if magnitude > 0 { offset } else { -offset };
-        }
-
-        magnitude as f32
-    }
-
-    fn set_sign(&mut self, sign: u8) {
-        self.0 |= (sign as u32) << 31;
-    }
-
-    fn sign(&self) -> u32 {
-        (self.0 >> 31) & 1
-    }
-
-    fn push_bit_at(&mut self, bit: u32, position: u8) {
-        self.0 |= bit << position;
-    }
-}
-
-const COEFFICIENTS_PADDING: u32 = 1;
-
 // Direct neighbors occupy the even bits so they can be masked in one step.
 #[derive(Default, Copy, Clone)]
 struct NeighborSignificances(u8);
@@ -325,252 +629,6 @@ impl NeighborSignificances {
 
     fn all_without_bottom(&self) -> u8 {
         self.0 & 0b11110100
-    }
-}
-
-#[derive(Default)]
-pub(crate) struct BitPlaneDecodeBuffers {
-    combined_layers: Vec<u8>,
-    segment_ranges: Vec<usize>,
-    segment_coding_passes: Vec<u8>,
-}
-
-impl BitPlaneDecodeBuffers {
-    fn reset(&mut self) {
-        self.combined_layers.clear();
-        self.segment_ranges.clear();
-        self.segment_coding_passes.clear();
-
-        // Fenceposts: segment `i` spans entries `i..i + 1`.
-        self.segment_ranges.push(0);
-        self.segment_coding_passes.push(0);
-    }
-}
-
-pub(crate) struct BitPlaneDecodeContext {
-    coefficient_states: Vec<CoefficientState>,
-    stripe_flags: Vec<u32>,
-    neighbor_significances: Vec<NeighborSignificances>,
-    coefficients: Vec<Coefficient>,
-    width: u32,
-    padded_width: u32,
-    height: u32,
-    style: CodeBlockStyle,
-    bitplanes: u8,
-    strict: bool,
-    max_coding_passes: u8,
-    sub_band_type: SubBandType,
-    contexts: [ArithmeticDecoderContext; 19],
-    current_bit_position: u8,
-}
-
-impl Default for BitPlaneDecodeContext {
-    fn default() -> Self {
-        Self {
-            coefficient_states: vec![],
-            stripe_flags: vec![],
-            coefficients: vec![],
-            neighbor_significances: vec![],
-            width: 0,
-            padded_width: COEFFICIENTS_PADDING * 2,
-            height: 0,
-            style: CodeBlockStyle::default(),
-            bitplanes: 0,
-            max_coding_passes: 0,
-            strict: false,
-            sub_band_type: SubBandType::LowLow,
-            contexts: [ArithmeticDecoderContext::default(); 19],
-            current_bit_position: 0,
-        }
-    }
-}
-
-impl BitPlaneDecodeContext {
-    fn can_use_fast_path(&self) -> bool {
-        self.height.is_multiple_of(4) && !self.style.vertically_causal_context
-    }
-
-    pub(crate) fn reset(
-        &mut self,
-        code_block: &CodeBlock,
-        sub_band_type: SubBandType,
-        code_block_style: &CodeBlockStyle,
-        total_bitplanes: u8,
-        strict: bool,
-    ) -> Result<()> {
-        let (width, height) = (code_block.rect.width(), code_block.rect.height());
-        let padded_width = width + COEFFICIENTS_PADDING * 2;
-        let padded_height = height + COEFFICIENTS_PADDING * 2;
-        let num_coefficients = padded_width as usize * padded_height as usize;
-
-        self.coefficients.clear();
-        self.coefficients
-            .resize(num_coefficients, Coefficient::default());
-
-        self.neighbor_significances.clear();
-        self.neighbor_significances
-            .resize(num_coefficients, NeighborSignificances::default());
-
-        self.coefficient_states.clear();
-        self.coefficient_states
-            .resize(num_coefficients, CoefficientState::default());
-
-        self.stripe_flags.clear();
-        self.stripe_flags
-            .resize((height.div_ceil(4) + 2) as usize * padded_width as usize, 0);
-
-        self.width = width;
-        self.padded_width = padded_width;
-        self.height = height;
-        self.sub_band_type = sub_band_type;
-        self.style = *code_block_style;
-        self.reset_contexts();
-
-        // Lenient on files whose missing bitplanes exceed the total (issue 399).
-        self.bitplanes = if strict {
-            total_bitplanes
-                .checked_sub(code_block.missing_bit_planes)
-                .ok_or(DecodingError::InvalidBitplaneCount)?
-        } else {
-            total_bitplanes.saturating_sub(code_block.missing_bit_planes)
-        };
-
-        self.max_coding_passes = if self.bitplanes == 0 {
-            0
-        } else {
-            1 + 3 * (self.bitplanes - 1)
-        };
-
-        if self.max_coding_passes < code_block.number_of_coding_passes && strict {
-            bail!(DecodingError::TooManyCodingPasses);
-        }
-
-        Ok(())
-    }
-
-    pub(crate) fn coefficient_rows(
-        &self,
-    ) -> impl Iterator<Item = (&[Coefficient], &[CoefficientState])> {
-        self.coefficients
-            .chunks_exact(self.padded_width as usize)
-            .zip(
-                self.coefficient_states
-                    .chunks_exact(self.padded_width as usize),
-            )
-            .map(|(coefficients, states)| {
-                (
-                    &coefficients[COEFFICIENTS_PADDING as usize..][..self.width as usize],
-                    &states[COEFFICIENTS_PADDING as usize..][..self.width as usize],
-                )
-            })
-            .skip(COEFFICIENTS_PADDING as usize)
-            .take(self.height as usize)
-    }
-
-    fn set_sign(&mut self, pos: Position, sign: u8) {
-        self.coefficients[pos.index(self.padded_width)].set_sign(sign);
-    }
-
-    fn arithmetic_decoder_context(&mut self, ctx_label: u8) -> &mut ArithmeticDecoderContext {
-        &mut self.contexts[ctx_label as usize]
-    }
-
-    fn reset_contexts(&mut self) {
-        for context in &mut self.contexts {
-            context.reset();
-        }
-
-        self.contexts[0].reset_with_index(4);
-        self.contexts[17].reset_with_index(3);
-        self.contexts[18].reset_with_index(46);
-    }
-
-    fn reset_for_next_bitplane(&mut self) {
-        for el in &mut self.coefficient_states {
-            el.set_zero_coded(0);
-        }
-    }
-
-    #[inline(always)]
-    fn is_significant(&self, position: Position) -> bool {
-        self.coefficient_states[position.index(self.padded_width)].is_significant()
-    }
-
-    #[inline(always)]
-    fn set_significant(&mut self, position: Position) {
-        let idx = position.index(self.padded_width);
-        debug_assert!(!self.coefficient_states[idx].is_significant());
-
-        self.coefficient_states[idx].set_significant();
-        self.coefficient_states[idx].set_decoded_bit_position(self.current_bit_position);
-
-        self.neighbor_significances[position.top_left().index(self.padded_width)]
-            .set_bottom_right();
-        self.neighbor_significances[position.top().index(self.padded_width)].set_bottom();
-        self.neighbor_significances[position.top_right().index(self.padded_width)]
-            .set_bottom_left();
-        self.neighbor_significances[position.left().index(self.padded_width)].set_right();
-        self.neighbor_significances[position.right().index(self.padded_width)].set_left();
-        self.neighbor_significances[position.bottom_left().index(self.padded_width)]
-            .set_top_right();
-        self.neighbor_significances[position.bottom().index(self.padded_width)].set_top();
-        self.neighbor_significances[position.bottom_right().index(self.padded_width)]
-            .set_top_left();
-    }
-
-    #[inline(always)]
-    fn set_zero_coded(&mut self, position: Position) {
-        self.coefficient_states[position.index(self.padded_width)].set_zero_coded(1);
-    }
-
-    #[inline(always)]
-    fn set_magnitude_refined(&mut self, position: Position) {
-        let state = &mut self.coefficient_states[position.index(self.padded_width)];
-        state.set_magnitude_refined();
-        state.set_decoded_bit_position(self.current_bit_position);
-    }
-
-    #[inline(always)]
-    fn magnitude_refinement(&self, position: Position) -> u8 {
-        self.coefficient_states[position.index(self.padded_width)].magnitude_refinement()
-    }
-
-    #[inline(always)]
-    fn should_decode_cleanup(&self, position: Position) -> bool {
-        self.coefficient_states[position.index(self.padded_width)].should_decode_cleanup()
-    }
-
-    #[inline(always)]
-    fn should_decode_refinement(&self, position: Position) -> bool {
-        self.coefficient_states[position.index(self.padded_width)].should_decode_refinement()
-    }
-
-    #[inline(always)]
-    fn push_magnitude_bit(&mut self, position: Position, bit: u32) {
-        let idx = position.index(self.padded_width);
-        self.coefficients[idx].push_bit_at(bit, self.current_bit_position);
-    }
-
-    #[inline(always)]
-    fn sign(&self, position: Position) -> u8 {
-        self.coefficients[position.index(self.padded_width)].sign() as u8
-    }
-
-    #[inline(always)]
-    fn neighbor_in_next_stripe(&self, pos: Position) -> bool {
-        let neighbor = pos.bottom();
-        neighbor.real_y() < self.height && (neighbor.real_y() >> 2) > (pos.real_y() >> 2)
-    }
-
-    #[inline(always)]
-    fn neighborhood_significance_states(&self, pos: Position) -> u8 {
-        let neighbors = &self.neighbor_significances[pos.index(self.padded_width)];
-
-        if self.style.vertically_causal_context && self.neighbor_in_next_stripe(pos) {
-            neighbors.all_without_bottom()
-        } else {
-            neighbors.all()
-        }
     }
 }
 
@@ -988,6 +1046,38 @@ mod fast_path {
         Some(())
     }
 
+    // Lane n's flags are the ones below shifted by 3n; bits 18/31: signs above/below the stripe.
+    const FLAGS_PER_COEFFICIENT: u32 = 3;
+    const LAST_COEFFICIENT_SHIFT: u32 = 3 * FLAGS_PER_COEFFICIENT;
+
+    const FLAG_SIGNIFICANT_TOP_LEFT: u32 = 1 << 0;
+    const FLAG_SIGNIFICANT_TOP: u32 = 1 << 1;
+    const FLAG_SIGNIFICANT_TOP_RIGHT: u32 = 1 << 2;
+    const FLAG_SIGNIFICANT_LEFT: u32 = 1 << 3;
+    const FLAG_SIGNIFICANT_THIS: u32 = 1 << 4;
+    const FLAG_SIGNIFICANT_RIGHT: u32 = 1 << 5;
+    const FLAG_SIGNIFICANT_BOTTOM_LEFT: u32 = 1 << 6;
+    const FLAG_SIGNIFICANT_BOTTOM: u32 = 1 << 7;
+    const FLAG_SIGNIFICANT_BOTTOM_RIGHT: u32 = 1 << 8;
+    const FLAG_SIGNIFICANT_NEIGHBORS: u32 = FLAG_SIGNIFICANT_TOP_LEFT
+        | FLAG_SIGNIFICANT_TOP
+        | FLAG_SIGNIFICANT_TOP_RIGHT
+        | FLAG_SIGNIFICANT_LEFT
+        | FLAG_SIGNIFICANT_RIGHT
+        | FLAG_SIGNIFICANT_BOTTOM_LEFT
+        | FLAG_SIGNIFICANT_BOTTOM
+        | FLAG_SIGNIFICANT_BOTTOM_RIGHT;
+
+    const FLAG_SIGN_TOP_STRIPE_SHIFT: u32 = 18;
+    const FLAG_SIGN_THIS_SHIFT: u32 = 19;
+    const FLAG_MAGNITUDE_REFINED_THIS: u32 = 1 << 20;
+    const FLAG_ZERO_CODED_THIS: u32 = 1 << 21;
+    const FLAG_SIGN_BOTTOM_THIS_SHIFT: u32 = 22;
+    const FLAG_SIGN_BOTTOM_STRIPE_SHIFT: u32 = 31;
+    const FLAG_ZERO_CODED_ALL: u32 = (1 << 21) | (1 << 24) | (1 << 27) | (1 << 30);
+
+    const SIGN_CONTEXT_STRIPE_LOOKUP: [(u8, u8); 256] = build_sign_context_lookup();
+
     fn cleanup_pass(ctx: &mut BitPlaneDecodeContext, decoder: &mut ArithmeticDecoder<'_>) {
         let zero_contexts = zero_context_lookup(ctx.sub_band_type);
 
@@ -1299,6 +1389,11 @@ mod fast_path {
         decoder.read_bit(&mut ctx.contexts[ctx_label as usize]) ^ xor_bit as u32
     }
 
+    const ZERO_CTX_LL_LH_STRIPE_LOOKUP: [u8; 512] =
+        build_zero_context_lookup(ZERO_CTX_LL_LH_LOOKUP);
+    const ZERO_CTX_HL_STRIPE_LOOKUP: [u8; 512] = build_zero_context_lookup(ZERO_CTX_HL_LOOKUP);
+    const ZERO_CTX_HH_STRIPE_LOOKUP: [u8; 512] = build_zero_context_lookup(ZERO_CTX_HH_LOOKUP);
+
     #[inline(always)]
     fn zero_context_lookup(sub_band_type: SubBandType) -> &'static [u8; 512] {
         match sub_band_type {
@@ -1406,38 +1501,6 @@ mod fast_path {
         }
     }
 
-    // Lane n's flags are the ones below shifted by 3n; bits 18/31: signs above/below the stripe.
-    const FLAGS_PER_COEFFICIENT: u32 = 3;
-    const LAST_COEFFICIENT_SHIFT: u32 = 3 * FLAGS_PER_COEFFICIENT;
-
-    const FLAG_SIGNIFICANT_TOP_LEFT: u32 = 1 << 0;
-    const FLAG_SIGNIFICANT_TOP: u32 = 1 << 1;
-    const FLAG_SIGNIFICANT_TOP_RIGHT: u32 = 1 << 2;
-    const FLAG_SIGNIFICANT_LEFT: u32 = 1 << 3;
-    const FLAG_SIGNIFICANT_THIS: u32 = 1 << 4;
-    const FLAG_SIGNIFICANT_RIGHT: u32 = 1 << 5;
-    const FLAG_SIGNIFICANT_BOTTOM_LEFT: u32 = 1 << 6;
-    const FLAG_SIGNIFICANT_BOTTOM: u32 = 1 << 7;
-    const FLAG_SIGNIFICANT_BOTTOM_RIGHT: u32 = 1 << 8;
-    const FLAG_SIGNIFICANT_NEIGHBORS: u32 = FLAG_SIGNIFICANT_TOP_LEFT
-        | FLAG_SIGNIFICANT_TOP
-        | FLAG_SIGNIFICANT_TOP_RIGHT
-        | FLAG_SIGNIFICANT_LEFT
-        | FLAG_SIGNIFICANT_RIGHT
-        | FLAG_SIGNIFICANT_BOTTOM_LEFT
-        | FLAG_SIGNIFICANT_BOTTOM
-        | FLAG_SIGNIFICANT_BOTTOM_RIGHT;
-
-    const FLAG_SIGN_TOP_STRIPE_SHIFT: u32 = 18;
-    const FLAG_SIGN_THIS_SHIFT: u32 = 19;
-    const FLAG_MAGNITUDE_REFINED_THIS: u32 = 1 << 20;
-    const FLAG_ZERO_CODED_THIS: u32 = 1 << 21;
-    const FLAG_SIGN_BOTTOM_THIS_SHIFT: u32 = 22;
-    const FLAG_SIGN_BOTTOM_STRIPE_SHIFT: u32 = 31;
-    const FLAG_ZERO_CODED_ALL: u32 = (1 << 21) | (1 << 24) | (1 << 27) | (1 << 30);
-
-    const SIGN_CONTEXT_STRIPE_LOOKUP: [(u8, u8); 256] = build_sign_context_lookup();
-
     const fn build_sign_context_lookup() -> [(u8, u8); 256] {
         let mut out = [(0, 0); 256];
         let mut lookup = 0;
@@ -1465,11 +1528,6 @@ mod fast_path {
 
         out
     }
-
-    const ZERO_CTX_LL_LH_STRIPE_LOOKUP: [u8; 512] =
-        build_zero_context_lookup(ZERO_CTX_LL_LH_LOOKUP);
-    const ZERO_CTX_HL_STRIPE_LOOKUP: [u8; 512] = build_zero_context_lookup(ZERO_CTX_HL_LOOKUP);
-    const ZERO_CTX_HH_STRIPE_LOOKUP: [u8; 512] = build_zero_context_lookup(ZERO_CTX_HH_LOOKUP);
 
     const fn build_zero_context_lookup(source: [u8; 256]) -> [u8; 512] {
         let mut out = [0; 512];

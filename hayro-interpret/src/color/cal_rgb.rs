@@ -12,7 +12,7 @@ pub(crate) struct CalRgb {
 
 // Ported from pdf.js: <https://github.com/mozilla/pdf.js/blob/06f44916c8936b92f464d337fe3a0a6b2b78d5b4/src/core/colorspace.js#L846>
 impl CalRgb {
-    pub(super) fn new(dict: &Dict<'_>) -> Option<Self> {
+    pub(super) fn new(dict: &Dict<'_>) -> Self {
         let white_point = dict.get::<[f32; 3]>(WHITE_POINT).unwrap_or([1.0, 1.0, 1.0]);
         let black_point = dict.get::<[f32; 3]>(BLACK_POINT).unwrap_or([0.0, 0.0, 0.0]);
         let matrix = dict
@@ -20,12 +20,12 @@ impl CalRgb {
             .unwrap_or([1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0]);
         let gamma = dict.get::<[f32; 3]>(GAMMA).unwrap_or([1.0, 1.0, 1.0]);
 
-        Some(Self {
+        Self {
             white_point,
             black_point,
             matrix,
             gamma,
-        })
+        }
     }
 
     const BRADFORD_SCALE_MATRIX: [f32; 9] = [
@@ -111,11 +111,7 @@ impl CalRgb {
         out
     }
 
-    fn normalize_white_point_to_flat(
-        &self,
-        source_white_point: &[f32; 3],
-        xyz: &[f32; 3],
-    ) -> [f32; 3] {
+    fn normalize_white_point_to_flat(source_white_point: &[f32; 3], xyz: &[f32; 3]) -> [f32; 3] {
         if source_white_point[0] == 1.0 && source_white_point[2] == 1.0 {
             return *xyz;
         }
@@ -124,11 +120,7 @@ impl CalRgb {
         Self::matrix_product(&Self::BRADFORD_SCALE_INVERSE_MATRIX, &lms_flat)
     }
 
-    fn normalize_white_point_to_d65(
-        &self,
-        source_white_point: &[f32; 3],
-        xyz: &[f32; 3],
-    ) -> [f32; 3] {
+    fn normalize_white_point_to_d65(source_white_point: &[f32; 3], xyz: &[f32; 3]) -> [f32; 3] {
         let lms = Self::matrix_product(&Self::BRADFORD_SCALE_MATRIX, xyz);
         let lms_d65 = Self::to_d65(source_white_point, &lms);
         Self::matrix_product(&Self::BRADFORD_SCALE_INVERSE_MATRIX, &lms_d65)
@@ -155,9 +147,9 @@ impl CalRgb {
         let z = m[2] * agr + m[5] * bgg + m[8] * cgb;
         let xyz = [x, y, z];
 
-        let xyz_flat = self.normalize_white_point_to_flat(&self.white_point, &xyz);
+        let xyz_flat = Self::normalize_white_point_to_flat(&self.white_point, &xyz);
         let xyz_black = Self::compensate_black_point(&self.black_point, &xyz_flat);
-        let xyz_d65 = self.normalize_white_point_to_d65(&Self::FLAT_WHITEPOINT, &xyz_black);
+        let xyz_d65 = Self::normalize_white_point_to_d65(&Self::FLAT_WHITEPOINT, &xyz_black);
         let srgb_xyz = Self::matrix_product(&Self::SRGB_D65_XYZ_TO_RGB_MATRIX, &xyz_d65);
 
         [

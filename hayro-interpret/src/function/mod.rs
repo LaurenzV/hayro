@@ -3,10 +3,13 @@ mod type2;
 mod type3;
 mod type4;
 
+use crate::CacheKey;
+use crate::color::AlphaColor;
 use crate::function::type0::Type0;
 use crate::function::type2::Type2;
 use crate::function::type3::Type3;
 use crate::function::type4::Type4;
+use crate::util::hash128;
 use hayro_syntax::object::Dict;
 use hayro_syntax::object::dict::keys::{DOMAIN, FUNCTION_TYPE, RANGE};
 use hayro_syntax::object::{Object, dict_or_stream};
@@ -16,53 +19,6 @@ pub(crate) const MAX_COMPONENTS: usize = 32;
 
 const MAX_FUNCTION_DEPTH: u8 = 32;
 
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub(crate) struct Interval {
-    pub(crate) min: f32,
-    pub(crate) max: f32,
-}
-
-impl Interval {
-    pub(crate) fn clamp(self, x: f32) -> f32 {
-        x.min(self.max).max(self.min)
-    }
-
-    pub(crate) fn map(self, x: f32, to: Self) -> f32 {
-        if self.min == self.max {
-            return to.min;
-        }
-
-        interpolate(x, self.min, self.max, to.min, to.max)
-    }
-}
-
-fn read_intervals(dict: &Dict<'_>, key: &[u8]) -> Option<Vec<Interval>> {
-    let intervals = dict.get::<Vec<(f32, f32)>>(key)?;
-
-    Some(
-        intervals
-            .into_iter()
-            .map(|(min, max)| Interval { min, max })
-            .collect(),
-    )
-}
-
-#[derive(Debug)]
-enum FunctionType {
-    Type0(Type0),
-    Type2(Type2),
-    Type3(Type3),
-    Type4(Type4),
-}
-
-#[derive(Debug)]
-struct Repr {
-    domain: Vec<Interval>,
-    range: Option<Vec<Interval>>,
-    num_outputs: usize,
-    function_type: FunctionType,
-}
-
 /// A PDF function.
 #[derive(Debug, Clone)]
 pub struct Function(Arc<Repr>);
@@ -71,6 +27,50 @@ impl Function {
     /// Create a new function.
     pub fn new(obj: &Object<'_>) -> Option<Self> {
         Self::new_nested(obj, 0)
+    }
+
+    /// The number of input values of each sample.
+    pub fn num_inputs(&self) -> usize {
+        self.0.domain.len()
+    }
+
+    /// The number of output values of each sample.
+    pub fn num_outputs(&self) -> usize {
+        self.0.num_outputs
+    }
+
+    /// Evaluate the function on consecutive samples of `input`, writing them to `output`.
+    pub fn eval(&self, input: &[f32], output: &mut [f32]) -> Option<()> {
+        let repr = &self.0;
+        let (num_inputs, num_outputs) = (self.num_inputs(), self.num_outputs());
+
+        if !input.len().is_multiple_of(num_inputs)
+            || input.len() / num_inputs * num_outputs != output.len()
+        {
+            return None;
+        }
+
+        match &repr.function_type {
+            FunctionType::Type0(f) => self.eval_samples(input, output, |input, output| {
+                f.eval(input, output);
+                Some(())
+            }),
+            FunctionType::Type2(f) => self.eval_samples(input, output, |input, output| {
+                f.eval(input[0], output);
+                Some(())
+            }),
+            FunctionType::Type3(f) => {
+                self.eval_samples(input, output, |input, output| f.eval(input[0], output))
+            }
+            FunctionType::Type4(f) => self.eval_samples(input, output, f.evaluator()),
+        }
+    }
+
+    pub(crate) fn stitching_bounds(&self) -> Vec<f32> {
+        match &self.0.function_type {
+            FunctionType::Type3(t3) => t3.stitching_bounds(),
+            _ => vec![],
+        }
     }
 
     fn new_nested(obj: &Object<'_>, depth: u8) -> Option<Self> {
@@ -129,43 +129,6 @@ impl Function {
         })))
     }
 
-    /// The number of input values of each sample.
-    pub fn num_inputs(&self) -> usize {
-        self.0.domain.len()
-    }
-
-    /// The number of output values of each sample.
-    pub fn num_outputs(&self) -> usize {
-        self.0.num_outputs
-    }
-
-    /// Evaluate the function on consecutive samples of `input`, writing them to `output`.
-    pub fn eval(&self, input: &[f32], output: &mut [f32]) -> Option<()> {
-        let repr = &self.0;
-        let (num_inputs, num_outputs) = (self.num_inputs(), self.num_outputs());
-
-        if !input.len().is_multiple_of(num_inputs)
-            || input.len() / num_inputs * num_outputs != output.len()
-        {
-            return None;
-        }
-
-        match &repr.function_type {
-            FunctionType::Type0(f) => self.eval_samples(input, output, |input, output| {
-                f.eval(input, output);
-                Some(())
-            }),
-            FunctionType::Type2(f) => self.eval_samples(input, output, |input, output| {
-                f.eval(input[0], output);
-                Some(())
-            }),
-            FunctionType::Type3(f) => {
-                self.eval_samples(input, output, |input, output| f.eval(input[0], output))
-            }
-            FunctionType::Type4(f) => self.eval_samples(input, output, f.evaluator()),
-        }
-    }
-
     fn eval_samples(
         &self,
         input: &[f32],
@@ -195,12 +158,69 @@ impl Function {
 
         Some(())
     }
+}
 
-    pub(crate) fn stitching_bounds(&self) -> Vec<f32> {
-        match &self.0.function_type {
-            FunctionType::Type3(t3) => t3.stitching_bounds(),
-            _ => vec![],
+#[cfg(test)]
+impl Function {
+    fn eval_one(&self, input: &[f32]) -> Option<Vec<f32>> {
+        let mut output = vec![0.0; self.num_outputs()];
+        self.eval(input, &mut output)?;
+
+        Some(output)
+    }
+}
+
+/// A transfer function.
+#[derive(Clone, Debug)]
+pub enum ActiveTransferFunction {
+    /// A single transfer function applied to all components.
+    Single(TransferFunction),
+    /// Four transfer functions, one for each component.
+    Four([TransferFunction; 4]),
+}
+
+impl ActiveTransferFunction {
+    /// Apply the transfer function to the RGB channels of a color.
+    pub fn apply(&self, color: &AlphaColor) -> AlphaColor {
+        let mut rgba = color.components();
+
+        match self {
+            Self::Single(f) => {
+                for c in &mut rgba[..3] {
+                    *c = f.apply_f32(*c);
+                }
+            }
+            Self::Four(functions) => {
+                for (i, f) in functions[..3].iter().enumerate() {
+                    rgba[i] = f.apply_f32(rgba[i]);
+                }
+            }
         }
+
+        AlphaColor::new(rgba)
+    }
+
+    pub(crate) fn apply_to(&self, values: &mut [u8]) {
+        match self {
+            Self::Single(function) => function.apply_to(values),
+            Self::Four(functions) => {
+                for (channel, function) in functions[..3].iter().enumerate() {
+                    function.apply_to_stride(&mut values[channel..], 3);
+                }
+            }
+        }
+    }
+}
+
+impl CacheKey for ActiveTransferFunction {
+    fn cache_key(&self) -> u128 {
+        // TODO: Reconsider how to hash this, instead of hashing all samples on each call.
+        let channels = match self {
+            Self::Single(f) => [f.samples(); 3],
+            Self::Four([r, g, b, _]) => [r.samples(), g.samples(), b.samples()],
+        };
+
+        hash128(&channels)
     }
 }
 
@@ -212,6 +232,11 @@ pub struct TransferFunction {
 }
 
 impl TransferFunction {
+    /// Apply the transfer function to a buffer of values.
+    pub fn apply_to(&self, values: &mut [u8]) {
+        self.apply_to_stride(values, 1);
+    }
+
     pub(crate) fn new(function: Function) -> Self {
         Self {
             function,
@@ -219,12 +244,7 @@ impl TransferFunction {
         }
     }
 
-    /// Apply the transfer function to a buffer of values.
-    pub fn apply_to(&self, values: &mut [u8]) {
-        self.apply_to_stride(values, 1);
-    }
-
-    pub(crate) fn apply_to_stride(&self, values: &mut [u8], stride: usize) {
+    fn apply_to_stride(&self, values: &mut [u8], stride: usize) {
         let samples = self.samples();
 
         for value in values.iter_mut().step_by(stride) {
@@ -232,7 +252,7 @@ impl TransferFunction {
         }
     }
 
-    pub(crate) fn apply_f32(&self, value: f32) -> f32 {
+    fn apply_f32(&self, value: f32) -> f32 {
         self.samples()[(value * 255.0 + 0.5) as u8 as usize] as f32 / 255.0
     }
 
@@ -255,14 +275,51 @@ pub(crate) fn interpolate(x: f32, x_min: f32, x_max: f32, y_min: f32, y_max: f32
     y_min + (x - x_min) * (y_max - y_min) / (x_max - x_min)
 }
 
-#[cfg(test)]
-impl Function {
-    pub(crate) fn eval_one(&self, input: &[f32]) -> Option<Vec<f32>> {
-        let mut output = vec![0.0; self.num_outputs()];
-        self.eval(input, &mut output)?;
+#[derive(Debug)]
+struct Repr {
+    domain: Vec<Interval>,
+    range: Option<Vec<Interval>>,
+    num_outputs: usize,
+    function_type: FunctionType,
+}
 
-        Some(output)
+#[derive(Debug)]
+enum FunctionType {
+    Type0(Type0),
+    Type2(Type2),
+    Type3(Type3),
+    Type4(Type4),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Interval {
+    pub(crate) min: f32,
+    pub(crate) max: f32,
+}
+
+impl Interval {
+    fn map(self, x: f32, to: Self) -> f32 {
+        if self.min == self.max {
+            return to.min;
+        }
+
+        interpolate(x, self.min, self.max, to.min, to.max)
     }
+
+    fn clamp(self, x: f32) -> f32 {
+        x.min(self.max).max(self.min)
+    }
+}
+
+fn read_intervals(dict: &Dict<'_>, key: &[u8]) -> Option<Vec<Interval>> {
+    let intervals = dict.get::<Vec<(f32, f32)>>(key)?;
+
+    Some(
+        intervals
+            .into_iter()
+            .map(|(min, max)| Interval { min, max })
+            .collect(),
+    )
 }
 
 #[cfg(test)]

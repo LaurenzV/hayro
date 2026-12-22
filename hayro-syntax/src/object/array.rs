@@ -17,13 +17,6 @@ pub struct Array<'a> {
     ctx: ReaderContext<'a>,
 }
 
-// Compares raw bytes, so white space matters.
-impl PartialEq for Array<'_> {
-    fn eq(&self, other: &Self) -> bool {
-        self.data == other.data
-    }
-}
-
 impl<'a> Array<'a> {
     /// Returns an iterator over the objects of the array.
     pub fn raw_iter(&self) -> ArrayIter<'a> {
@@ -64,6 +57,13 @@ impl<'a> Array<'a> {
     /// Return the raw data of the array.
     pub fn data(&self) -> &'a [u8] {
         self.data
+    }
+}
+
+// Compares raw bytes, so white space matters.
+impl PartialEq for Array<'_> {
+    fn eq(&self, other: &Self) -> bool {
+        self.data == other.data
     }
 }
 
@@ -201,13 +201,6 @@ pub struct FlexArrayIter<'a> {
 }
 
 impl<'a> FlexArrayIter<'a> {
-    fn new(data: &'a [u8], ctx: &ReaderContext<'a>) -> Self {
-        Self {
-            reader: Reader::new(data),
-            ctx: ctx.clone(),
-        }
-    }
-
     #[allow(
         private_bounds,
         reason = "users shouldn't be able to implement `ObjectLike` for custom objects."
@@ -225,6 +218,13 @@ impl<'a> FlexArrayIter<'a> {
         }
 
         None
+    }
+
+    fn new(data: &'a [u8], ctx: &ReaderContext<'a>) -> Self {
+        Self {
+            reader: Reader::new(data),
+            ctx: ctx.clone(),
+        }
     }
 }
 

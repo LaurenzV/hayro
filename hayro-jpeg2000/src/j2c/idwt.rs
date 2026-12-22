@@ -8,25 +8,7 @@ use super::rect::IntRect;
 use crate::cancel::Cancel;
 use crate::error::Result;
 use crate::j2c::Header;
-use crate::math::{self, Level, SIMD_WIDTH, Simd, dispatch, f32x8};
-
-pub(crate) struct IDWTOutput {
-    pub(crate) coefficients: Vec<f32>,
-    pub(crate) rect: IntRect,
-}
-
-impl Default for IDWTOutput {
-    fn default() -> Self {
-        Self {
-            coefficients: vec![],
-            rect: IntRect::from_ltrb(0, 0, u32::MAX, u32::MAX),
-        }
-    }
-}
-
-struct IDWTTempOutput {
-    rect: IntRect,
-}
+use crate::math::{self, F32Vec, Level, Simd, dispatch};
 
 pub(crate) fn apply(
     storage: &DecompositionStorage<'_>,
@@ -68,7 +50,14 @@ pub(crate) fn apply(
         return Ok(());
     }
 
-    let (s_min, s_max) = estimate_buffer_size(decompositions.last().unwrap());
+    let last = decompositions.last().unwrap();
+    let (s_min, s_max) = estimate_buffer_size(last);
+    let row_buffer = &mut tile_ctx.idwt_row_buffer;
+    let row_len = last.rect.width() as usize + 4;
+    if row_buffer.len() < row_len {
+        cancel.resize(row_buffer, row_len)?;
+    }
+
     if output.coefficients.len() < s_min {
         output
             .coefficients
@@ -97,6 +86,7 @@ pub(crate) fn apply(
         &decompositions[0],
         transform,
         storage,
+        row_buffer,
         cancel,
     )?;
 
@@ -110,6 +100,7 @@ pub(crate) fn apply(
                 decomposition,
                 transform,
                 storage,
+                row_buffer,
                 cancel,
             )?
         } else {
@@ -119,6 +110,7 @@ pub(crate) fn apply(
                 decomposition,
                 transform,
                 storage,
+                row_buffer,
                 cancel,
             )?
         };
@@ -127,6 +119,24 @@ pub(crate) fn apply(
     output.rect = temp_output.rect;
 
     Ok(())
+}
+
+pub(crate) struct IDWTOutput {
+    pub(crate) coefficients: Vec<f32>,
+    pub(crate) rect: IntRect,
+}
+
+impl Default for IDWTOutput {
+    fn default() -> Self {
+        Self {
+            coefficients: vec![],
+            rect: IntRect::from_ltrb(0, 0, u32::MAX, u32::MAX),
+        }
+    }
+}
+
+struct IDWTTempOutput {
+    rect: IntRect,
 }
 
 struct IDWTInput<'a> {
@@ -151,10 +161,11 @@ fn filter_2d(
     decomposition: &Decomposition,
     transform: WaveletTransform,
     storage: &DecompositionStorage<'_>,
+    row_buffer: &mut [f32],
     cancel: Cancel<'_>,
 ) -> Result<IDWTTempOutput> {
     dispatch!(Level::new(), simd => {
-        filter_2d_inner(simd, input, coefficients, decomposition, transform, storage, cancel)
+        filter_2d_inner(simd, input, coefficients, decomposition, transform, storage, row_buffer, cancel)
     })?;
 
     Ok(IDWTTempOutput {
@@ -170,6 +181,7 @@ fn filter_2d_inner<S: Simd>(
     decomposition: &Decomposition,
     transform: WaveletTransform,
     storage: &DecompositionStorage<'_>,
+    row_buffer: &mut [f32],
     cancel: Cancel<'_>,
 ) -> Result<()> {
     let width = decomposition.rect.width() as usize;
@@ -191,6 +203,7 @@ fn filter_2d_inner<S: Simd>(
         decomposition,
         transform,
         storage,
+        row_buffer,
         cancel,
     )?;
     filter_vertical(simd, coefficients, decomposition.rect, transform, cancel)
@@ -204,6 +217,7 @@ fn interleave_and_filter_horizontal<S: Simd>(
     decomposition: &Decomposition,
     transform: WaveletTransform,
     storage: &DecompositionStorage<'_>,
+    row_buffer: &mut [f32],
     cancel: Cancel<'_>,
 ) -> Result<()> {
     let IntRect {
@@ -215,13 +229,25 @@ fn interleave_and_filter_horizontal<S: Simd>(
     let width = decomposition.rect.width() as usize;
 
     let ll = input.coefficients;
-    let [hl, lh, hh] = decomposition
-        .sub_bands
-        .map(|idx| &storage.coefficients[storage.sub_bands[idx].coefficients.clone()]);
+    let sub_band = {
+        #[inline(always)]
+        |idx: usize| &storage.coefficients[storage.sub_bands[idx].coefficients.clone()]
+    };
+    let [hl, lh, hh] = decomposition.sub_bands;
+    let (hl, lh, hh) = (sub_band(hl), sub_band(lh), sub_band(hh));
 
     let num_low = (u1.div_ceil(2) - u0.div_ceil(2)) as usize;
     let num_high = (u1 / 2 - u0 / 2) as usize;
-    let mut filter = HorizontalFilter::new(transform, u0.is_multiple_of(2), num_low, num_high);
+    let (low, rest) = row_buffer.split_at_mut(num_low + 2);
+    let high = &mut rest[..num_high + 2];
+    let mut filter = HorizontalFilter {
+        transform,
+        low_first: u0.is_multiple_of(2),
+        num_low,
+        num_high,
+        low,
+        high,
+    };
 
     let (first_low_row, first_high_row) = if v0.is_multiple_of(2) { (0, 1) } else { (1, 0) };
     filter.filter_rows(
@@ -246,27 +272,16 @@ fn interleave_and_filter_horizontal<S: Simd>(
     )
 }
 
-struct HorizontalFilter {
+struct HorizontalFilter<'a> {
     transform: WaveletTransform,
     low_first: bool,
     num_low: usize,
     num_high: usize,
-    low: Vec<f32>,
-    high: Vec<f32>,
+    low: &'a mut [f32],
+    high: &'a mut [f32],
 }
 
-impl HorizontalFilter {
-    fn new(transform: WaveletTransform, low_first: bool, num_low: usize, num_high: usize) -> Self {
-        Self {
-            transform,
-            low_first,
-            num_low,
-            num_high,
-            low: vec![0.0; num_low + 2],
-            high: vec![0.0; num_high + 2],
-        }
-    }
-
+impl HorizontalFilter<'_> {
     #[inline(always)]
     fn filter_rows<'a, S: Simd>(
         &mut self,
@@ -300,7 +315,7 @@ impl HorizontalFilter {
     }
 }
 
-impl<S: Simd> Lifting<S> for HorizontalFilter {
+impl<S: Simd> Lifting<S> for HorizontalFilter<'_> {
     #[inline(always)]
     fn num_samples(&self) -> usize {
         self.num_low + self.num_high
@@ -324,18 +339,11 @@ impl<S: Simd> Lifting<S> for HorizontalFilter {
     fn lift_low(
         &mut self,
         simd: S,
-        f_simd: impl Fn(f32x8<S>, f32x8<S>, f32x8<S>) -> f32x8<S>,
-        f_scalar: impl Fn(f32, f32, f32) -> f32,
+        f_simd: impl Fn(F32Vec<S>, F32Vec<S>, F32Vec<S>) -> F32Vec<S> + Copy,
+        f_scalar: impl Fn(f32, f32, f32) -> f32 + Copy,
     ) -> Result<()> {
         let offset = usize::from(self.low_first);
-        lift_band(
-            simd,
-            &mut self.low,
-            &mut self.high,
-            offset,
-            f_simd,
-            f_scalar,
-        );
+        lift_band(simd, self.low, self.high, offset, f_simd, f_scalar);
 
         Ok(())
     }
@@ -344,18 +352,11 @@ impl<S: Simd> Lifting<S> for HorizontalFilter {
     fn lift_high(
         &mut self,
         simd: S,
-        f_simd: impl Fn(f32x8<S>, f32x8<S>, f32x8<S>) -> f32x8<S>,
-        f_scalar: impl Fn(f32, f32, f32) -> f32,
+        f_simd: impl Fn(F32Vec<S>, F32Vec<S>, F32Vec<S>) -> F32Vec<S> + Copy,
+        f_scalar: impl Fn(f32, f32, f32) -> f32 + Copy,
     ) -> Result<()> {
         let offset = usize::from(!self.low_first);
-        lift_band(
-            simd,
-            &mut self.high,
-            &mut self.low,
-            offset,
-            f_simd,
-            f_scalar,
-        );
+        lift_band(simd, self.high, self.low, offset, f_simd, f_scalar);
 
         Ok(())
     }
@@ -368,7 +369,7 @@ fn lift_band<S: Simd>(
     target: &mut [f32],
     source: &mut [f32],
     offset: usize,
-    f_simd: impl Fn(f32x8<S>, f32x8<S>, f32x8<S>) -> f32x8<S>,
+    f_simd: impl Fn(F32Vec<S>, F32Vec<S>, F32Vec<S>) -> F32Vec<S>,
     f_scalar: impl Fn(f32, f32, f32) -> f32,
 ) {
     let last = source.len() - 1;
@@ -385,22 +386,26 @@ fn lift_band<S: Simd>(
 
 #[inline(always)]
 fn interleave_row<S: Simd>(simd: S, first: &[f32], second: &[f32], output: &mut [f32]) {
+    let lanes = S::LANES;
     let num_pairs = first.len().min(second.len());
-    let (first_chunks, first_rest) = first[..num_pairs].as_chunks::<SIMD_WIDTH>();
-    let (second_chunks, second_rest) = second[..num_pairs].as_chunks::<SIMD_WIDTH>();
-    let (output_chunks, output_rest) =
-        output[..num_pairs * 2].as_chunks_mut::<{ 2 * SIMD_WIDTH }>();
+    let simd_pairs = num_pairs - num_pairs % lanes;
 
-    for ((f, s), out) in first_chunks.iter().zip(second_chunks).zip(output_chunks) {
-        let f = f32x8::from_slice(simd, f);
-        let s = f32x8::from_slice(simd, s);
-        let (low, high) = out.split_at_mut(SIMD_WIDTH);
-        f.zip_low(s).store(low);
-        f.zip_high(s).store(high);
+    for ((f, s), out) in first[..simd_pairs]
+        .chunks_exact(lanes)
+        .zip(second[..simd_pairs].chunks_exact(lanes))
+        .zip(output[..simd_pairs * 2].chunks_exact_mut(2 * lanes))
+    {
+        let f = F32Vec::from_slice(simd, f);
+        let s = F32Vec::from_slice(simd, s);
+        f.store_interleaved_2(s, out);
     }
 
-    let (output_pairs, _) = output_rest.as_chunks_mut::<2>();
-    for ((f, s), out) in first_rest.iter().zip(second_rest).zip(output_pairs) {
+    let (output_pairs, _) = output[simd_pairs * 2..num_pairs * 2].as_chunks_mut::<2>();
+    for ((f, s), out) in first[simd_pairs..num_pairs]
+        .iter()
+        .zip(&second[simd_pairs..num_pairs])
+        .zip(output_pairs)
+    {
         *out = [*f, *s];
     }
 
@@ -458,8 +463,8 @@ impl VerticalFilter<'_> {
         &mut self,
         simd: S,
         first_row: usize,
-        f_simd: impl Fn(f32x8<S>, f32x8<S>, f32x8<S>) -> f32x8<S>,
-        f_scalar: impl Fn(f32, f32, f32) -> f32,
+        f_simd: impl Fn(F32Vec<S>, F32Vec<S>, F32Vec<S>) -> F32Vec<S> + Copy,
+        f_scalar: impl Fn(f32, f32, f32) -> f32 + Copy,
     ) -> Result<()> {
         let width = self.width;
         let height = self.height;
@@ -476,11 +481,14 @@ impl VerticalFilter<'_> {
 
             let (rows_before, rest) = self.coefficients.split_at_mut(row * width);
             let (current, rows_after) = rest.split_at_mut(width);
-            let neighbor = |r: usize| {
-                if r < row {
-                    &rows_before[r * width..][..width]
-                } else {
-                    &rows_after[(r - row - 1) * width..][..width]
+            let neighbor = {
+                #[inline(always)]
+                |r: usize| {
+                    if r < row {
+                        &rows_before[r * width..][..width]
+                    } else {
+                        &rows_after[(r - row - 1) * width..][..width]
+                    }
                 }
             };
 
@@ -489,8 +497,8 @@ impl VerticalFilter<'_> {
                 current,
                 neighbor(above),
                 neighbor(below),
-                &f_simd,
-                &f_scalar,
+                f_simd,
+                f_scalar,
             );
         }
 
@@ -518,8 +526,8 @@ impl<S: Simd> Lifting<S> for VerticalFilter<'_> {
     fn lift_low(
         &mut self,
         simd: S,
-        f_simd: impl Fn(f32x8<S>, f32x8<S>, f32x8<S>) -> f32x8<S>,
-        f_scalar: impl Fn(f32, f32, f32) -> f32,
+        f_simd: impl Fn(F32Vec<S>, F32Vec<S>, F32Vec<S>) -> F32Vec<S> + Copy,
+        f_scalar: impl Fn(f32, f32, f32) -> f32 + Copy,
     ) -> Result<()> {
         self.lift_rows(simd, usize::from(!self.low_first), f_simd, f_scalar)
     }
@@ -528,8 +536,8 @@ impl<S: Simd> Lifting<S> for VerticalFilter<'_> {
     fn lift_high(
         &mut self,
         simd: S,
-        f_simd: impl Fn(f32x8<S>, f32x8<S>, f32x8<S>) -> f32x8<S>,
-        f_scalar: impl Fn(f32, f32, f32) -> f32,
+        f_simd: impl Fn(F32Vec<S>, F32Vec<S>, F32Vec<S>) -> F32Vec<S> + Copy,
+        f_scalar: impl Fn(f32, f32, f32) -> f32 + Copy,
     ) -> Result<()> {
         self.lift_rows(simd, usize::from(self.low_first), f_simd, f_scalar)
     }
@@ -545,15 +553,15 @@ trait Lifting<S: Simd> {
     fn lift_low(
         &mut self,
         simd: S,
-        f_simd: impl Fn(f32x8<S>, f32x8<S>, f32x8<S>) -> f32x8<S>,
-        f_scalar: impl Fn(f32, f32, f32) -> f32,
+        f_simd: impl Fn(F32Vec<S>, F32Vec<S>, F32Vec<S>) -> F32Vec<S> + Copy,
+        f_scalar: impl Fn(f32, f32, f32) -> f32 + Copy,
     ) -> Result<()>;
 
     fn lift_high(
         &mut self,
         simd: S,
-        f_simd: impl Fn(f32x8<S>, f32x8<S>, f32x8<S>) -> f32x8<S>,
-        f_scalar: impl Fn(f32, f32, f32) -> f32,
+        f_simd: impl Fn(F32Vec<S>, F32Vec<S>, F32Vec<S>) -> F32Vec<S> + Copy,
+        f_scalar: impl Fn(f32, f32, f32) -> f32 + Copy,
     ) -> Result<()>;
 }
 
@@ -603,10 +611,10 @@ fn filter_97i<S: Simd>(simd: S, signal: &mut impl Lifting<S>) -> Result<()> {
     const KAPPA: f32 = 1.230_174_1;
     const INV_KAPPA: f32 = 1.0 / KAPPA;
 
-    let neg_alpha = f32x8::splat(simd, NEG_ALPHA);
-    let neg_beta = f32x8::splat(simd, NEG_BETA);
-    let neg_gamma = f32x8::splat(simd, NEG_GAMMA);
-    let neg_delta = f32x8::splat(simd, NEG_DELTA);
+    let neg_alpha = F32Vec::splat(simd, NEG_ALPHA);
+    let neg_beta = F32Vec::splat(simd, NEG_BETA);
+    let neg_gamma = F32Vec::splat(simd, NEG_GAMMA);
+    let neg_delta = F32Vec::splat(simd, NEG_DELTA);
 
     signal.scale_low(simd, KAPPA)?;
     signal.scale_high(simd, INV_KAPPA)?;
@@ -652,35 +660,44 @@ fn lift_samples<S: Simd>(
     target: &mut [f32],
     left: &[f32],
     right: &[f32],
-    f_simd: impl Fn(f32x8<S>, f32x8<S>, f32x8<S>) -> f32x8<S>,
+    f_simd: impl Fn(F32Vec<S>, F32Vec<S>, F32Vec<S>) -> F32Vec<S>,
     f_scalar: impl Fn(f32, f32, f32) -> f32,
 ) {
-    let (target_chunks, target_rest) = target.as_chunks_mut::<SIMD_WIDTH>();
-    let (left_chunks, left_rest) = left.as_chunks::<SIMD_WIDTH>();
-    let (right_chunks, right_rest) = right.as_chunks::<SIMD_WIDTH>();
+    let lanes = S::LANES;
+    let mut target_chunks = target.chunks_exact_mut(lanes);
+    let left_chunks = left.chunks_exact(lanes);
+    let right_chunks = right.chunks_exact(lanes);
+    let left_rest = left_chunks.remainder();
+    let right_rest = right_chunks.remainder();
 
-    for ((t, l), r) in target_chunks.iter_mut().zip(left_chunks).zip(right_chunks) {
-        let s = f32x8::from_slice(simd, t);
-        let l = f32x8::from_slice(simd, l);
-        let r = f32x8::from_slice(simd, r);
+    for ((t, l), r) in (&mut target_chunks).zip(left_chunks).zip(right_chunks) {
+        let s = F32Vec::from_slice(simd, t);
+        let l = F32Vec::from_slice(simd, l);
+        let r = F32Vec::from_slice(simd, r);
         f_simd(s, l, r).store(t);
     }
 
-    for ((t, l), r) in target_rest.iter_mut().zip(left_rest).zip(right_rest) {
+    for ((t, l), r) in target_chunks
+        .into_remainder()
+        .iter_mut()
+        .zip(left_rest)
+        .zip(right_rest)
+    {
         *t = f_scalar(*t, *l, *r);
     }
 }
 
 #[inline(always)]
 fn scale<S: Simd>(simd: S, samples: &mut [f32], factor: f32) {
-    let factor_simd = f32x8::splat(simd, factor);
-    let (chunks, rest) = samples.as_chunks_mut::<SIMD_WIDTH>();
+    let lanes = S::LANES;
+    let factor_simd = F32Vec::splat(simd, factor);
+    let mut chunks = samples.chunks_exact_mut(lanes);
 
-    for chunk in chunks {
-        (f32x8::from_slice(simd, chunk) * factor_simd).store(chunk);
+    for chunk in &mut chunks {
+        (F32Vec::from_slice(simd, chunk) * factor_simd).store(chunk);
     }
 
-    for sample in rest {
+    for sample in chunks.into_remainder() {
         *sample *= factor;
     }
 }

@@ -2,46 +2,18 @@ use crate::StrokeProps;
 use crate::interpret::state::{ClipType, CompositingState, PaintState, State, TextState};
 use kurbo::Affine;
 
-struct Group<T> {
-    // Sorted by depth, with at most one item per depth.
-    items: Vec<(T, u16)>,
-}
-
-impl<T: Clone> Group<T> {
-    fn new(value: T) -> Self {
-        Self {
-            items: vec![(value, 0)],
-        }
-    }
-
-    fn get(&self, idx: u16) -> &T {
-        &self.items[idx as usize].0
-    }
-
-    fn get_mut(&mut self, idx: &mut u16, depth: u16) -> &mut T {
-        if self.items[*idx as usize].1 != depth {
-            let value = self.items[*idx as usize].0.clone();
-            self.items.push((value, depth));
-            *idx = (self.items.len() - 1) as u16;
+macro_rules! accessors {
+    ($get:ident, $get_mut:ident, $field:ident, $ty:ty) => {
+        pub(crate) fn $get(&self) -> &$ty {
+            self.$field.get(self.top().$field)
         }
 
-        &mut self.items[*idx as usize].0
-    }
-
-    fn truncate(&mut self, idx: u16) {
-        self.items.truncate(idx as usize + 1);
-    }
-}
-
-#[derive(Clone, Copy)]
-struct Frame {
-    ctm: u16,
-    stroke: u16,
-    fill: u16,
-    stroke_props: u16,
-    text: u16,
-    compositing: u16,
-    clips: u32,
+        pub(crate) fn $get_mut(&mut self) -> &mut $ty {
+            let depth = self.depth();
+            let frame = self.frames.last_mut().unwrap();
+            self.$field.get_mut(&mut frame.$field, depth)
+        }
+    };
 }
 
 pub(crate) struct StateStack<'a> {
@@ -55,20 +27,6 @@ pub(crate) struct StateStack<'a> {
     text: Group<TextState<'a>>,
     compositing: Group<CompositingState<'a>>,
     clips: Vec<ClipType>,
-}
-
-macro_rules! accessors {
-    ($get:ident, $get_mut:ident, $field:ident, $ty:ty) => {
-        pub(crate) fn $get(&self) -> &$ty {
-            self.$field.get(self.top().$field)
-        }
-
-        pub(crate) fn $get_mut(&mut self) -> &mut $ty {
-            let depth = self.depth();
-            let frame = self.frames.last_mut().unwrap();
-            self.$field.get_mut(&mut frame.$field, depth)
-        }
-    };
 }
 
 impl<'a> StateStack<'a> {
@@ -92,14 +50,6 @@ impl<'a> StateStack<'a> {
             compositing: Group::new(state.compositing),
             clips: Vec::new(),
         }
-    }
-
-    fn top(&self) -> &Frame {
-        self.frames.last().unwrap()
-    }
-
-    fn depth(&self) -> u16 {
-        (self.frames.len() - 1) as u16
     }
 
     accessors!(ctm, ctm_mut, ctm, Affine);
@@ -178,5 +128,55 @@ impl<'a> StateStack<'a> {
             text_state: self.text().clone(),
             compositing: self.compositing().clone(),
         }
+    }
+
+    fn top(&self) -> &Frame {
+        self.frames.last().unwrap()
+    }
+
+    fn depth(&self) -> u16 {
+        (self.frames.len() - 1) as u16
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Frame {
+    ctm: u16,
+    stroke: u16,
+    fill: u16,
+    stroke_props: u16,
+    text: u16,
+    compositing: u16,
+    clips: u32,
+}
+
+struct Group<T> {
+    // Sorted by depth, with at most one item per depth.
+    items: Vec<(T, u16)>,
+}
+
+impl<T: Clone> Group<T> {
+    fn new(value: T) -> Self {
+        Self {
+            items: vec![(value, 0)],
+        }
+    }
+
+    fn get(&self, idx: u16) -> &T {
+        &self.items[idx as usize].0
+    }
+
+    fn get_mut(&mut self, idx: &mut u16, depth: u16) -> &mut T {
+        if self.items[*idx as usize].1 != depth {
+            let value = self.items[*idx as usize].0.clone();
+            self.items.push((value, depth));
+            *idx = (self.items.len() - 1) as u16;
+        }
+
+        &mut self.items[*idx as usize].0
+    }
+
+    fn truncate(&mut self, idx: u16) {
+        self.items.truncate(idx as usize + 1);
     }
 }

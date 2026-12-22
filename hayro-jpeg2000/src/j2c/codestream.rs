@@ -4,31 +4,8 @@ use alloc::vec::Vec;
 use super::DecodeSettings;
 use super::bitplane::BITPLANE_BIT_SIZE;
 use super::build::SubBandType;
-use crate::error::{MarkerError, Result, ValidationError, bail, err};
+use crate::error::{MarkerError, Result, ValidationError, bail};
 use crate::reader::BitReader;
-
-const MAX_LAYER_COUNT: u8 = 32;
-const MAX_RESOLUTION_COUNT: u8 = 32;
-const MAX_PRECINCT_EXPONENT: u8 = 31;
-
-#[derive(Debug)]
-pub(crate) struct Header {
-    pub(crate) size_data: SizeData,
-    pub(crate) global_coding_style: CodingStyleDefault,
-    pub(crate) component_infos: Vec<ComponentInfo>,
-    pub(crate) ppm_packets: Vec<PpmPacket>,
-    pub(crate) progression_changes: Vec<ProgressionChange>,
-    pub(crate) skipped_resolution_levels: u8,
-    pub(crate) strict: bool,
-}
-
-#[derive(Debug, Clone)]
-pub(crate) struct PpmMarkerData<'a> {
-    pub(crate) sequence_idx: u8,
-    pub(crate) data: &'a [u8],
-}
-
-pub(crate) type PpmPacket = Vec<u8>;
 
 pub(crate) fn read_header<'a>(
     reader: &mut BitReader<'a>,
@@ -183,30 +160,15 @@ pub(crate) fn read_header<'a>(
     Ok(header)
 }
 
-fn validate(header: &Header) -> Result<()> {
-    for info in &header.component_infos {
-        let max_resolution_idx = info.coding_style.parameters.num_resolution_levels - 1;
-        let quantization_style = info.quantization_info.quantization_style;
-        let num_precinct_exponents = info.quantization_info.step_sizes.len();
-
-        if num_precinct_exponents == 0 {
-            bail!(ValidationError::MissingPrecinctExponents);
-        } else if matches!(
-            quantization_style,
-            QuantizationStyle::NoQuantization | QuantizationStyle::ScalarExpounded
-        ) {
-            // Must cover the largest index accessed in `exponent_mantissa`.
-            if max_resolution_idx == 0 {
-                if num_precinct_exponents == 0 {
-                    bail!(ValidationError::InsufficientExponents);
-                }
-            } else if 1 + (max_resolution_idx as usize - 1) * 3 + 2 >= num_precinct_exponents {
-                bail!(ValidationError::InsufficientExponents);
-            }
-        }
-    }
-
-    Ok(())
+#[derive(Debug)]
+pub(crate) struct Header {
+    pub(crate) size_data: SizeData,
+    pub(crate) global_coding_style: CodingStyleDefault,
+    pub(crate) component_infos: Vec<ComponentInfo>,
+    pub(crate) ppm_packets: Vec<PpmPacket>,
+    pub(crate) progression_changes: Vec<ProgressionChange>,
+    pub(crate) skipped_resolution_levels: u8,
+    pub(crate) strict: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -294,14 +256,14 @@ pub(crate) enum ProgressionOrder {
 }
 
 impl ProgressionOrder {
-    fn from_u8(value: u8) -> Result<Self> {
+    fn from_u8(value: u8) -> Option<Self> {
         match value {
-            0 => Ok(Self::LayerResolutionComponentPosition),
-            1 => Ok(Self::ResolutionLayerComponentPosition),
-            2 => Ok(Self::ResolutionPositionComponentLayer),
-            3 => Ok(Self::PositionComponentResolutionLayer),
-            4 => Ok(Self::ComponentPositionResolutionLayer),
-            _ => err!(ValidationError::InvalidProgressionOrder),
+            0 => Some(Self::LayerResolutionComponentPosition),
+            1 => Some(Self::ResolutionLayerComponentPosition),
+            2 => Some(Self::ResolutionPositionComponentLayer),
+            3 => Some(Self::PositionComponentResolutionLayer),
+            4 => Some(Self::ComponentPositionResolutionLayer),
+            _ => None,
         }
     }
 }
@@ -323,11 +285,11 @@ pub(crate) enum WaveletTransform {
 }
 
 impl WaveletTransform {
-    fn from_u8(value: u8) -> Result<Self> {
+    fn from_u8(value: u8) -> Option<Self> {
         match value {
-            0 => Ok(Self::Irreversible97),
-            1 => Ok(Self::Reversible53),
-            _ => err!(ValidationError::InvalidTransformation),
+            0 => Some(Self::Irreversible97),
+            1 => Some(Self::Reversible53),
+            _ => None,
         }
     }
 }
@@ -338,20 +300,20 @@ pub(crate) struct CodingStyleFlags {
 }
 
 impl CodingStyleFlags {
-    fn from_u8(value: u8) -> Self {
-        Self { raw: value }
-    }
-
-    pub(crate) fn has_precincts(&self) -> bool {
-        (self.raw & 0x01) != 0
-    }
-
     pub(crate) fn may_use_sop_markers(&self) -> bool {
         (self.raw & 0x02) != 0
     }
 
     pub(crate) fn uses_eph_marker(&self) -> bool {
         (self.raw & 0x04) != 0
+    }
+
+    fn from_u8(value: u8) -> Self {
+        Self { raw: value }
+    }
+
+    fn has_precincts(&self) -> bool {
+        (self.raw & 0x01) != 0
     }
 }
 
@@ -384,12 +346,12 @@ pub(crate) enum QuantizationStyle {
 }
 
 impl QuantizationStyle {
-    fn from_u8(value: u8) -> Result<Self> {
-        match value & 0x1F {
-            0 => Ok(Self::NoQuantization),
-            1 => Ok(Self::ScalarDerived),
-            2 => Ok(Self::ScalarExpounded),
-            _ => err!(ValidationError::InvalidQuantizationStyle),
+    fn from_u8(value: u8) -> Option<Self> {
+        match value {
+            0 => Some(Self::NoQuantization),
+            1 => Some(Self::ScalarDerived),
+            2 => Some(Self::ScalarExpounded),
+            _ => None,
         }
     }
 }
@@ -459,13 +421,6 @@ impl SizeData {
     }
 }
 
-#[derive(Debug, Clone, Copy)]
-pub(crate) struct ComponentSizeInfo {
-    pub(crate) precision: u8,
-    pub(crate) horizontal_resolution: u8,
-    pub(crate) vertical_resolution: u8,
-}
-
 impl SizeData {
     pub(crate) fn num_x_tiles(&self) -> u32 {
         (self.reference_grid_width - self.tile_x_offset).div_ceil(self.tile_width)
@@ -482,14 +437,6 @@ impl SizeData {
             .ok_or(ValidationError::ImageTooLarge)?;
 
         Ok(tile_count)
-    }
-
-    fn x_divisor(&self) -> u64 {
-        u64::from(self.x_shrink_factor) * u64::from(self.x_resolution_shrink_factor)
-    }
-
-    fn y_divisor(&self) -> u64 {
-        u64::from(self.y_shrink_factor) * u64::from(self.y_resolution_shrink_factor)
     }
 
     pub(crate) fn image_x_offset(&self) -> u32 {
@@ -509,6 +456,222 @@ impl SizeData {
         u64::from(self.reference_grid_height).div_ceil(self.y_divisor()) as u32
             - self.image_y_offset()
     }
+
+    fn x_divisor(&self) -> u64 {
+        u64::from(self.x_shrink_factor) * u64::from(self.x_resolution_shrink_factor)
+    }
+
+    fn y_divisor(&self) -> u64 {
+        u64::from(self.y_shrink_factor) * u64::from(self.y_resolution_shrink_factor)
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct ComponentSizeInfo {
+    pub(crate) precision: u8,
+    pub(crate) is_signed: bool,
+    pub(crate) horizontal_resolution: u8,
+    pub(crate) vertical_resolution: u8,
+}
+
+const MAX_LAYER_COUNT: u8 = 32;
+const MAX_RESOLUTION_COUNT: u8 = 32;
+const MAX_PRECINCT_EXPONENT: u8 = 31;
+
+pub(crate) fn cod_marker(reader: &mut BitReader<'_>) -> Option<CodingStyleDefault> {
+    let _ = reader.read_u16()?;
+
+    let coding_style_flags = CodingStyleFlags::from_u8(reader.read_byte()?);
+    let progression_order = ProgressionOrder::from_u8(reader.read_byte()?)?;
+
+    let num_layers = reader.read_u16()?;
+
+    if num_layers == 0 || num_layers > MAX_LAYER_COUNT as u16 {
+        return None;
+    }
+
+    let mct = reader.read_byte()? == 1;
+
+    let coding_style_parameters = coding_style_parameters(reader, &coding_style_flags)?;
+
+    Some(CodingStyleDefault {
+        progression_order,
+        num_layers: num_layers as u8,
+        mct,
+        component_parameters: CodingStyleComponent {
+            flags: coding_style_flags,
+            parameters: coding_style_parameters,
+        },
+    })
+}
+
+pub(crate) fn coc_marker(
+    reader: &mut BitReader<'_>,
+    csiz: u16,
+) -> Option<(u16, CodingStyleComponent)> {
+    let _ = reader.read_u16()?;
+
+    let component_index = if csiz < 257 {
+        reader.read_byte()? as u16
+    } else {
+        reader.read_u16()?
+    };
+    let coding_style = CodingStyleFlags::from_u8(reader.read_byte()?);
+
+    let parameters = coding_style_parameters(reader, &coding_style)?;
+
+    let coc = CodingStyleComponent {
+        flags: coding_style,
+        parameters,
+    };
+
+    Some((component_index, coc))
+}
+
+pub(crate) fn qcd_marker(reader: &mut BitReader<'_>) -> Option<QuantizationInfo> {
+    let length = reader.read_u16()?;
+
+    let sqcd_val = reader.read_byte()?;
+    let quantization_style = QuantizationStyle::from_u8(sqcd_val & 0x1F)?;
+    let guard_bits = (sqcd_val >> 5) & 0x07;
+
+    let remaining_bytes = length.checked_sub(3)? as usize;
+
+    let mut parameters = quantization_parameters(reader, quantization_style, remaining_bytes)?;
+    parameters.guard_bits = guard_bits;
+
+    Some(parameters)
+}
+
+pub(crate) fn qcc_marker(reader: &mut BitReader<'_>, csiz: u16) -> Option<(u16, QuantizationInfo)> {
+    let length = reader.read_u16()?;
+
+    let component_index = if csiz < 257 {
+        reader.read_byte()? as u16
+    } else {
+        reader.read_u16()?
+    };
+
+    let sqcc_val = reader.read_byte()?;
+    let quantization_style = QuantizationStyle::from_u8(sqcc_val & 0x1F)?;
+    let guard_bits = (sqcc_val >> 5) & 0x07;
+
+    let component_index_size = if csiz < 257 { 1 } else { 2 };
+    let remaining_bytes = length
+        .checked_sub(2)?
+        .checked_sub(component_index_size)?
+        .checked_sub(1)? as usize;
+
+    let mut parameters = quantization_parameters(reader, quantization_style, remaining_bytes)?;
+    parameters.guard_bits = guard_bits;
+
+    Some((component_index, parameters))
+}
+
+pub(crate) fn rgn_marker(reader: &mut BitReader<'_>, csiz: u16) -> Option<(u16, u8)> {
+    let _ = reader.read_u16()?;
+
+    let component_index = if csiz < 257 {
+        reader.read_byte()? as u16
+    } else {
+        reader.read_u16()?
+    };
+
+    let roi_style = reader.read_byte()?;
+    let roi_shift = reader.read_byte()?;
+
+    Some((component_index, if roi_style == 0 { roi_shift } else { 0 }))
+}
+
+pub(crate) fn poc_marker(reader: &mut BitReader<'_>, csiz: u16) -> Option<Vec<ProgressionChange>> {
+    let length = reader.read_u16()?.checked_sub(2)?;
+    let mut reader = BitReader::new(reader.read_bytes(length as usize)?);
+
+    let read_component_index = |reader: &mut BitReader<'_>| {
+        if csiz < 257 {
+            reader.read_byte().map(u16::from)
+        } else {
+            reader.read_u16()
+        }
+    };
+
+    let entry_size = if csiz < 257 { 7 } else { 9 };
+
+    (0..length as usize / entry_size)
+        .map(|_| {
+            Some(ProgressionChange {
+                resolution_start: reader.read_byte()?,
+                component_start: read_component_index(&mut reader)?,
+                layer_end: reader.read_u16()?,
+                resolution_end: reader.read_byte()?,
+                component_end: match read_component_index(&mut reader)? {
+                    0 => 256,
+                    index => index,
+                },
+                progression_order: ProgressionOrder::from_u8(reader.read_byte()?)?,
+            })
+        })
+        .collect()
+}
+
+pub(crate) fn skip_marker_segment(reader: &mut BitReader<'_>) -> Option<()> {
+    let length = reader.read_u16()?.checked_sub(2)?;
+    reader.skip_bytes(length as usize)?;
+
+    Some(())
+}
+
+pub(crate) mod markers {
+    pub(crate) const SOC: u8 = 0x4F;
+    pub(crate) const SOT: u8 = 0x90;
+    pub(crate) const SOD: u8 = 0x93;
+    pub(crate) const EOC: u8 = 0xD9;
+
+    pub(crate) const SIZ: u8 = 0x51;
+
+    pub(crate) const COD: u8 = 0x52;
+    pub(crate) const COC: u8 = 0x53;
+    pub(crate) const RGN: u8 = 0x5E;
+    pub(crate) const QCD: u8 = 0x5C;
+    pub(crate) const QCC: u8 = 0x5D;
+    pub(crate) const POC: u8 = 0x5F;
+
+    pub(crate) const TLM: u8 = 0x55;
+    pub(crate) const PLT: u8 = 0x58;
+    pub(crate) const PPM: u8 = 0x60;
+    pub(crate) const PPT: u8 = 0x61;
+
+    pub(crate) const SOP: u8 = 0x91;
+    pub(crate) const EPH: u8 = 0x92;
+
+    pub(crate) const CRG: u8 = 0x63;
+    pub(crate) const COM: u8 = 0x64;
+}
+
+fn validate(header: &Header) -> Result<()> {
+    for info in &header.component_infos {
+        let max_resolution_idx = info.coding_style.parameters.num_resolution_levels - 1;
+        let quantization_style = info.quantization_info.quantization_style;
+        let num_precinct_exponents = info.quantization_info.step_sizes.len();
+
+        if num_precinct_exponents == 0 {
+            bail!(ValidationError::MissingPrecinctExponents);
+        } else if matches!(
+            quantization_style,
+            QuantizationStyle::NoQuantization | QuantizationStyle::ScalarExpounded
+        ) {
+            // Must cover the largest index accessed in `exponent_mantissa`.
+            if max_resolution_idx == 0 {
+                if num_precinct_exponents == 0 {
+                    bail!(ValidationError::InsufficientExponents);
+                }
+            } else if 1 + (max_resolution_idx as usize - 1) * 3 + 2 >= num_precinct_exponents {
+                bail!(ValidationError::InsufficientExponents);
+            }
+        }
+    }
+
+    Ok(())
 }
 
 fn size_marker(reader: &mut BitReader<'_>) -> Result<SizeData> {
@@ -586,8 +749,7 @@ fn size_marker_inner(reader: &mut BitReader<'_>) -> Option<SizeData> {
         let y_rsiz = reader.read_byte()?;
 
         let precision = (ssiz & 0x7F) + 1;
-        // Signed samples are treated as unsigned, like other decoders do.
-        let _is_signed = (ssiz & 0x80) != 0;
+        let is_signed = (ssiz & 0x80) != 0;
 
         // In theory up to 38 is allowed, but we don't support more than that.
         if precision as u32 > BITPLANE_BIT_SIZE {
@@ -596,6 +758,7 @@ fn size_marker_inner(reader: &mut BitReader<'_>) -> Option<SizeData> {
 
         components.push(ComponentSizeInfo {
             precision,
+            is_signed,
             horizontal_resolution: x_rsiz,
             vertical_resolution: y_rsiz,
         });
@@ -656,7 +819,7 @@ fn coding_style_parameters(
     }
 
     let code_block_style = CodeBlockStyle::from_u8(reader.read_byte()?);
-    let transformation = WaveletTransform::from_u8(reader.read_byte()?).ok()?;
+    let transformation = WaveletTransform::from_u8(reader.read_byte()?)?;
 
     let mut precinct_exponents = Vec::new();
     if coding_style.has_precincts() {
@@ -705,6 +868,14 @@ fn ppm_marker<'a>(reader: &mut BitReader<'a>) -> Option<PpmMarkerData<'a>> {
     Some(PpmMarkerData { sequence_idx, data })
 }
 
+type PpmPacket = Vec<u8>;
+
+#[derive(Debug, Clone)]
+struct PpmMarkerData<'a> {
+    pub(crate) sequence_idx: u8,
+    pub(crate) data: &'a [u8],
+}
+
 fn ppm_packets(mut markers: Vec<PpmMarkerData<'_>>) -> Option<Vec<PpmPacket>> {
     // A tile-part's packet headers can continue in the next PPM segment.
     markers.sort_by_key(|m| m.sequence_idx);
@@ -723,149 +894,6 @@ fn ppm_packets(mut markers: Vec<PpmMarkerData<'_>>) -> Option<Vec<PpmPacket>> {
     }
 
     Some(packets)
-}
-
-pub(crate) fn rgn_marker(reader: &mut BitReader<'_>, csiz: u16) -> Option<(u16, u8)> {
-    let _ = reader.read_u16()?;
-
-    let component_index = if csiz < 257 {
-        reader.read_byte()? as u16
-    } else {
-        reader.read_u16()?
-    };
-
-    let roi_style = reader.read_byte()?;
-    let roi_shift = reader.read_byte()?;
-
-    Some((component_index, if roi_style == 0 { roi_shift } else { 0 }))
-}
-
-pub(crate) fn skip_marker_segment(reader: &mut BitReader<'_>) -> Option<()> {
-    let length = reader.read_u16()?.checked_sub(2)?;
-    reader.skip_bytes(length as usize)?;
-
-    Some(())
-}
-
-pub(crate) fn cod_marker(reader: &mut BitReader<'_>) -> Option<CodingStyleDefault> {
-    let _ = reader.read_u16()?;
-
-    let coding_style_flags = CodingStyleFlags::from_u8(reader.read_byte()?);
-    let progression_order = ProgressionOrder::from_u8(reader.read_byte()?).ok()?;
-
-    let num_layers = reader.read_u16()?;
-
-    if num_layers == 0 || num_layers > MAX_LAYER_COUNT as u16 {
-        return None;
-    }
-
-    let mct = reader.read_byte()? == 1;
-
-    let coding_style_parameters = coding_style_parameters(reader, &coding_style_flags)?;
-
-    Some(CodingStyleDefault {
-        progression_order,
-        num_layers: num_layers as u8,
-        mct,
-        component_parameters: CodingStyleComponent {
-            flags: coding_style_flags,
-            parameters: coding_style_parameters,
-        },
-    })
-}
-
-pub(crate) fn coc_marker(
-    reader: &mut BitReader<'_>,
-    csiz: u16,
-) -> Option<(u16, CodingStyleComponent)> {
-    let _ = reader.read_u16()?;
-
-    let component_index = if csiz < 257 {
-        reader.read_byte()? as u16
-    } else {
-        reader.read_u16()?
-    };
-    let coding_style = CodingStyleFlags::from_u8(reader.read_byte()?);
-
-    let parameters = coding_style_parameters(reader, &coding_style)?;
-
-    let coc = CodingStyleComponent {
-        flags: coding_style,
-        parameters,
-    };
-
-    Some((component_index, coc))
-}
-
-pub(crate) fn poc_marker(reader: &mut BitReader<'_>, csiz: u16) -> Option<Vec<ProgressionChange>> {
-    let length = reader.read_u16()?.checked_sub(2)?;
-    let mut reader = BitReader::new(reader.read_bytes(length as usize)?);
-
-    let read_component_index = |reader: &mut BitReader<'_>| {
-        if csiz < 257 {
-            reader.read_byte().map(u16::from)
-        } else {
-            reader.read_u16()
-        }
-    };
-
-    let entry_size = if csiz < 257 { 7 } else { 9 };
-
-    (0..length as usize / entry_size)
-        .map(|_| {
-            Some(ProgressionChange {
-                resolution_start: reader.read_byte()?,
-                component_start: read_component_index(&mut reader)?,
-                layer_end: reader.read_u16()?,
-                resolution_end: reader.read_byte()?,
-                component_end: match read_component_index(&mut reader)? {
-                    0 => 256,
-                    index => index,
-                },
-                progression_order: ProgressionOrder::from_u8(reader.read_byte()?).ok()?,
-            })
-        })
-        .collect()
-}
-
-pub(crate) fn qcd_marker(reader: &mut BitReader<'_>) -> Option<QuantizationInfo> {
-    let length = reader.read_u16()?;
-
-    let sqcd_val = reader.read_byte()?;
-    let quantization_style = QuantizationStyle::from_u8(sqcd_val & 0x1F).ok()?;
-    let guard_bits = (sqcd_val >> 5) & 0x07;
-
-    let remaining_bytes = length.checked_sub(3)? as usize;
-
-    let mut parameters = quantization_parameters(reader, quantization_style, remaining_bytes)?;
-    parameters.guard_bits = guard_bits;
-
-    Some(parameters)
-}
-
-pub(crate) fn qcc_marker(reader: &mut BitReader<'_>, csiz: u16) -> Option<(u16, QuantizationInfo)> {
-    let length = reader.read_u16()?;
-
-    let component_index = if csiz < 257 {
-        reader.read_byte()? as u16
-    } else {
-        reader.read_u16()?
-    };
-
-    let sqcc_val = reader.read_byte()?;
-    let quantization_style = QuantizationStyle::from_u8(sqcc_val & 0x1F).ok()?;
-    let guard_bits = (sqcc_val >> 5) & 0x07;
-
-    let component_index_size = if csiz < 257 { 1 } else { 2 };
-    let remaining_bytes = length
-        .checked_sub(2)?
-        .checked_sub(component_index_size)?
-        .checked_sub(1)? as usize;
-
-    let mut parameters = quantization_parameters(reader, quantization_style, remaining_bytes)?;
-    parameters.guard_bits = guard_bits;
-
-    Some((component_index, parameters))
 }
 
 fn quantization_parameters(
@@ -911,68 +939,4 @@ fn quantization_parameters(
         guard_bits: 0,
         step_sizes,
     })
-}
-
-#[allow(
-    unused,
-    reason = "Not all marker codes are used in every decoding path yet"
-)]
-pub(crate) mod markers {
-    pub(crate) const SOC: u8 = 0x4F;
-    pub(crate) const SOT: u8 = 0x90;
-    pub(crate) const SOD: u8 = 0x93;
-    pub(crate) const EOC: u8 = 0xD9;
-
-    pub(crate) const SIZ: u8 = 0x51;
-
-    pub(crate) const COD: u8 = 0x52;
-    pub(crate) const COC: u8 = 0x53;
-    pub(crate) const RGN: u8 = 0x5E;
-    pub(crate) const QCD: u8 = 0x5C;
-    pub(crate) const QCC: u8 = 0x5D;
-    pub(crate) const POC: u8 = 0x5F;
-
-    pub(crate) const TLM: u8 = 0x55;
-    pub(crate) const PLM: u8 = 0x57;
-    pub(crate) const PLT: u8 = 0x58;
-    pub(crate) const PPM: u8 = 0x60;
-    pub(crate) const PPT: u8 = 0x61;
-
-    pub(crate) const SOP: u8 = 0x91;
-    pub(crate) const EPH: u8 = 0x92;
-
-    pub(crate) const CRG: u8 = 0x63;
-    pub(crate) const COM: u8 = 0x64;
-
-    pub(crate) fn to_string(marker: u8) -> &'static str {
-        match marker {
-            SOC => "SOC",
-            SOT => "SOT",
-            SOD => "SOD",
-            EOC => "EOC",
-
-            SIZ => "SIZ",
-
-            COD => "COD",
-            COC => "COC",
-            RGN => "RGN",
-            QCD => "QCD",
-            QCC => "QCC",
-            POC => "POC",
-
-            TLM => "TLM",
-            PLM => "PLM",
-            PLT => "PLT",
-            PPM => "PPM",
-            PPT => "PPT",
-
-            SOP => "SOP",
-            EPH => "EPH",
-
-            CRG => "CRG",
-            COM => "COM",
-
-            _ => "UNKNOWN",
-        }
-    }
 }

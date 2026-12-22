@@ -1,9 +1,6 @@
 use hayro_postscript::{Procedure, Scanner, Token};
 use hayro_syntax::object::Stream;
 
-const MAX_PROCEDURE_DEPTH: usize = 256;
-const MAX_STACK_DEPTH: usize = 100;
-
 #[derive(Debug)]
 pub(crate) struct Type4 {
     code: Vec<PostScriptOp>,
@@ -34,6 +31,9 @@ impl Type4 {
         }
     }
 }
+
+const MAX_PROCEDURE_DEPTH: usize = 256;
+const MAX_STACK_DEPTH: usize = 100;
 
 struct Stack {
     values: [f32; MAX_STACK_DEPTH],
@@ -158,13 +158,15 @@ fn execute(code: &[PostScriptOp], stack: &mut Stack) -> Option<()> {
             Op::Mul => number!(|a, b| a * b),
             Op::Sub => number!(|a, b| a - b),
             Op::Bitshift => number!(|a: f32, b: f32| {
-                let (num, shift) = (a as u32, b as i32);
+                let (num, shift) = (a as i32 as u32, b as i32);
 
-                if shift >= 0 {
-                    num.checked_shl(shift as u32).unwrap_or(0) as f32
+                let result = if shift >= 0 {
+                    num.checked_shl(shift as u32).unwrap_or(0)
                 } else {
-                    num.checked_shr(shift.unsigned_abs()).unwrap_or(0) as f32
-                }
+                    num.checked_shr(shift.unsigned_abs()).unwrap_or(0)
+                };
+
+                result as i32 as f32
             }),
             Op::Eq => compare!(|a, b| a == b),
             Op::Ge => compare!(|a, b| a >= b),
@@ -284,7 +286,7 @@ fn parse_procedure_inner(procedure: Procedure<'_>, depth: usize) -> Option<Vec<P
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub(super) enum PostScriptOp {
+enum PostScriptOp {
     Number(f32),
     Abs,
     Add,
@@ -611,6 +613,14 @@ mod tests {
     fn op_bitshift() {
         op_impl("7 3 bitshift", &[56.0]);
         op_impl("142 -3 bitshift", &[17.0]);
+        op_impl("1 31 bitshift 0 lt", &[1.0]);
+        op_impl("1 31 bitshift -31 bitshift", &[1.0]);
+        op_impl("-2 1 bitshift", &[-4.0]);
+        op_impl("-1 -24 bitshift", &[255.0]);
+        op_impl("-2 -1 bitshift 1 and", &[1.0]);
+        op_impl("1 32 bitshift", &[0.0]);
+        op_impl("1 -32 bitshift", &[0.0]);
+        op_impl("-1 -32 bitshift", &[0.0]);
     }
 
     #[test]

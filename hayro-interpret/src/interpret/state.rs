@@ -1,68 +1,20 @@
 use crate::StrokeProps;
-use crate::color::{AlphaColor, ColorComponents, ColorSpace};
+use crate::color::{ColorComponents, ColorSpace};
 use crate::context::Context;
-use crate::convert::{convert_line_cap, convert_line_join};
+use crate::convert::{convert_dash_array, convert_line_cap, convert_line_join};
 use crate::font::{CharCode, Font, UNITS_PER_EM};
-use crate::function::{Function, TransferFunction};
+use crate::function::{ActiveTransferFunction, Function, TransferFunction};
 use crate::interpret::text::TextRenderingMode;
 use crate::pattern::Pattern;
 use crate::types::BlendMode;
 use crate::x_object::soft_mask::SoftMask;
 use hayro_syntax::content::ops::{LineCap, LineJoin};
-use hayro_syntax::object::dict::keys::{FONT, SMASK, TR, TR2};
+use hayro_syntax::object::dict::keys::{BM, CA, CA_NS, D, FONT, LC, LJ, LW, ML, SMASK, TR, TR2};
 use hayro_syntax::object::{Array, Dict, Name, Number, Object};
 use hayro_syntax::page::Resources;
 use kurbo::{Affine, BezPath, Vec2};
 use smallvec::smallvec;
 use std::ops::Deref;
-
-/// A transfer function.
-#[derive(Clone, Debug)]
-pub enum ActiveTransferFunction {
-    /// A single transfer function applied to all components.
-    Single(TransferFunction),
-    /// Four transfer functions, one for each component.
-    Four([TransferFunction; 4]),
-}
-
-impl ActiveTransferFunction {
-    /// Apply the transfer function to the RGB channels of a color.
-    pub fn apply(&self, color: &AlphaColor) -> AlphaColor {
-        let mut rgba = color.components();
-
-        match self {
-            Self::Single(f) => {
-                for c in &mut rgba[..3] {
-                    *c = f.apply_f32(*c);
-                }
-            }
-            Self::Four(functions) => {
-                for (i, f) in functions[..3].iter().enumerate() {
-                    rgba[i] = f.apply_f32(rgba[i]);
-                }
-            }
-        }
-
-        AlphaColor::new(rgba)
-    }
-
-    pub(crate) fn apply_to(&self, values: &mut [u8]) {
-        match self {
-            Self::Single(function) => function.apply_to(values),
-            Self::Four(functions) => {
-                for (channel, function) in functions[..3].iter().enumerate() {
-                    function.apply_to_stride(&mut values[channel..], 3);
-                }
-            }
-        }
-    }
-}
-
-#[derive(Clone, Debug)]
-pub(crate) enum ClipType {
-    Dummy,
-    Real,
-}
 
 #[derive(Clone, Debug)]
 pub(crate) struct State<'a> {
@@ -72,6 +24,15 @@ pub(crate) struct State<'a> {
     pub(crate) stroke_props: StrokeProps,
     pub(crate) text_state: TextState<'a>,
     pub(crate) compositing: CompositingState<'a>,
+}
+
+impl<'a> State<'a> {
+    pub(crate) fn new(initial_transform: Affine) -> Self {
+        Self {
+            ctm: initial_transform,
+            ..Self::default()
+        }
+    }
 }
 
 impl Default for State<'_> {
@@ -87,29 +48,13 @@ impl Default for State<'_> {
     }
 }
 
-impl<'a> State<'a> {
-    pub(crate) fn new(initial_transform: Affine) -> Self {
-        Self {
-            ctm: initial_transform,
-            ..Self::default()
-        }
-    }
-}
-
-#[derive(Clone, Debug)]
-pub(crate) enum TextStateFont<'a> {
-    Font(Font<'a>),
-    Fallback(Font<'a>),
-}
-
-impl<'a> Deref for TextStateFont<'a> {
-    type Target = Font<'a>;
-
-    fn deref(&self) -> &Self::Target {
-        match self {
-            TextStateFont::Font(f) => f,
-            TextStateFont::Fallback(f) => f,
-        }
+pub(crate) fn handle_gs<'a>(
+    dict: &Dict<'a>,
+    context: &mut Context<'a>,
+    parent_resources: &Resources<'a>,
+) {
+    for key in dict.keys() {
+        handle_gs_single(dict, key.clone(), context, parent_resources);
     }
 }
 
@@ -132,26 +77,8 @@ pub(crate) struct TextState<'a> {
 }
 
 impl<'a> TextState<'a> {
-    fn temp_transform(&self) -> Affine {
-        Affine::new([
-            self.font_size as f64 * self.horizontal_scaling() as f64,
-            0.0,
-            0.0,
-            self.font_size as f64,
-            0.0,
-            self.rise as f64,
-        ])
-    }
-
-    fn horizontal_scaling(&self) -> f32 {
-        self.horizontal_scaling / 100.0
-    }
-
     pub(crate) fn font_horizontal(&self) -> bool {
-        self.font
-            .as_ref()
-            .map(|f| f.is_horizontal())
-            .unwrap_or(false)
+        self.font.as_ref().is_some_and(|f| f.is_horizontal())
     }
 
     pub(crate) fn apply_adjustment(&mut self, adjustment: f32) {
@@ -208,6 +135,21 @@ impl<'a> TextState<'a> {
     pub(crate) fn full_transform(&self) -> Affine {
         self.text_matrix * self.temp_transform()
     }
+
+    fn temp_transform(&self) -> Affine {
+        Affine::new([
+            self.font_size as f64 * self.horizontal_scaling() as f64,
+            0.0,
+            0.0,
+            self.font_size as f64,
+            0.0,
+            self.rise as f64,
+        ])
+    }
+
+    fn horizontal_scaling(&self) -> f32 {
+        self.horizontal_scaling / 100.0
+    }
 }
 
 impl Default for TextState<'_> {
@@ -225,6 +167,23 @@ impl Default for TextState<'_> {
             text_line_matrix: Affine::IDENTITY,
             rise: 0.0,
             clip_paths: BezPath::default(),
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub(crate) enum TextStateFont<'a> {
+    Font(Font<'a>),
+    Fallback(Font<'a>),
+}
+
+impl<'a> Deref for TextStateFont<'a> {
+    type Target = Font<'a>;
+
+    fn deref(&self) -> &Self::Target {
+        match self {
+            TextStateFont::Font(f) => f,
+            TextStateFont::Fallback(f) => f,
         }
     }
 }
@@ -248,6 +207,12 @@ impl Default for PaintState<'_> {
     }
 }
 
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum PaintTarget {
+    Fill,
+    Stroke,
+}
+
 #[derive(Clone, Debug, Default)]
 pub(crate) struct CompositingState<'a> {
     pub(crate) soft_mask: Option<SoftMask<'a>>,
@@ -255,45 +220,32 @@ pub(crate) struct CompositingState<'a> {
     pub(crate) blend_mode: BlendMode,
 }
 
-pub(crate) struct PaintData<'a> {
-    pub(crate) alpha: f32,
-    pub(crate) color: ColorComponents,
-    pub(crate) color_space: ColorSpace,
-    pub(crate) pattern: Option<Pattern<'a>>,
-    pub(crate) transfer_function: Option<ActiveTransferFunction>,
+#[derive(Clone, Debug)]
+pub(crate) enum ClipType {
+    Dummy,
+    Real,
 }
 
-pub(crate) fn handle_gs<'a>(
-    dict: &Dict<'a>,
-    context: &mut Context<'a>,
-    parent_resources: &Resources<'a>,
-) {
-    for key in dict.keys() {
-        handle_gs_single(dict, key.clone(), context, parent_resources);
-    }
-}
-
-pub(crate) fn handle_gs_single<'a>(
+fn handle_gs_single<'a>(
     dict: &Dict<'a>,
     key: Name<'_>,
     context: &mut Context<'a>,
     parent_resources: &Resources<'a>,
 ) -> Option<()> {
-    // TODO Can we use constants here somehow?
-    match key.as_str() {
-        "LW" => context.stroke_props_mut().line_width = dict.get::<f32>(key)?,
-        "LC" => {
+    match key.deref() {
+        LW => context.stroke_props_mut().line_width = dict.get::<f32>(LW)?,
+        LC => {
             context.stroke_props_mut().line_cap =
-                convert_line_cap(LineCap(dict.get::<Number>(key)?));
+                convert_line_cap(LineCap(dict.get::<Number>(LC)?));
         }
-        "LJ" => {
+        LJ => {
             context.stroke_props_mut().line_join =
-                convert_line_join(LineJoin(dict.get::<Number>(key)?));
+                convert_line_join(LineJoin(dict.get::<Number>(LJ)?));
         }
-        "ML" => context.stroke_props_mut().miter_limit = dict.get::<f32>(key)?,
-        "CA" => context.stroke_paint_mut().alpha = dict.get::<f32>(key)?,
-        "ca" => context.fill_paint_mut().alpha = dict.get::<f32>(key)?,
-        "TR" | "TR2" => {
+        ML => context.stroke_props_mut().miter_limit = dict.get::<f32>(ML)?,
+        CA => context.paint_mut(PaintTarget::Stroke).alpha = dict.get::<f32>(CA)?,
+        CA_NS => context.paint_mut(PaintTarget::Fill).alpha = dict.get::<f32>(CA_NS)?,
+        TR | TR2 => {
             let function = match dict
                 .get::<Object<'_>>(TR2)
                 .or_else(|| dict.get::<Object<'_>>(TR))?
@@ -318,7 +270,7 @@ pub(crate) fn handle_gs_single<'a>(
 
             context.compositing_mut().transfer_function = function;
         }
-        "SMask" => {
+        SMASK => {
             if let Some(name) = dict.get::<Name<'_>>(SMASK) {
                 if name.deref() == b"None" {
                     context.compositing_mut().soft_mask = None;
@@ -329,26 +281,18 @@ pub(crate) fn handle_gs_single<'a>(
                     .and_then(|d| SoftMask::new(&d, context, parent_resources.clone()));
             }
         }
-        "BM" => {
-            if let Some(name) = dict.get::<Name<'_>>(key.as_ref()) {
-                if let Some(bm) = convert_blend_mode(name.as_str()) {
-                    context.compositing_mut().blend_mode = bm;
+        BM => {
+            let blend_mode = match dict.get::<Object<'_>>(BM) {
+                Some(Object::Name(name)) => convert_blend_mode(&name),
+                Some(Object::Array(array)) => array
+                    .iter::<Name<'_>>()
+                    .find_map(|n| convert_blend_mode(&n)),
+                _ => None,
+            };
 
-                    return Some(());
-                }
-            } else if let Some(arr) = dict.get::<Array<'_>>(key) {
-                for name in arr.iter::<Name<'_>>() {
-                    if let Some(bm) = convert_blend_mode(name.as_str()) {
-                        context.compositing_mut().blend_mode = bm;
-
-                        return Some(());
-                    }
-                }
-            }
-
-            context.compositing_mut().blend_mode = BlendMode::Normal;
+            context.compositing_mut().blend_mode = blend_mode.unwrap_or_default();
         }
-        "Font" => {
+        FONT => {
             let arr = dict.get::<Array<'_>>(FONT)?;
             let mut iter = arr.iter::<Object<'_>>();
             let font_dict = iter.next()?.into_dict()?;
@@ -358,44 +302,39 @@ pub(crate) fn handle_gs_single<'a>(
             context.text_state_mut().font_size = size;
             context.text_state_mut().font = font;
         }
-        "D" => {
-            let arr = dict.get::<Array<'_>>(key)?;
+        D => {
+            let arr = dict.get::<Array<'_>>(D)?;
             let mut iter = arr.iter::<Object<'_>>();
             let dash_array = iter.next()?.into_array()?;
             let dash_phase = iter.next()?.into_number()?.as_f32();
 
             context.stroke_props_mut().dash_offset = dash_phase;
-            context.stroke_props_mut().dash_array = dash_array
-                .iter::<f32>()
-                // kurbo apparently cannot properly deal with offsets that are exactly 0.
-                .map(|n| if n == 0.0 { 0.01 } else { n })
-                .collect();
+            context.stroke_props_mut().dash_array = convert_dash_array(&dash_array);
         }
-        "Type" => {}
         _ => {}
     }
 
     Some(())
 }
 
-fn convert_blend_mode(name: &str) -> Option<BlendMode> {
+fn convert_blend_mode(name: &[u8]) -> Option<BlendMode> {
     let bm = match name {
-        "Normal" => BlendMode::Normal,
-        "Multiply" => BlendMode::Multiply,
-        "Screen" => BlendMode::Screen,
-        "Overlay" => BlendMode::Overlay,
-        "Darken" => BlendMode::Darken,
-        "Lighten" => BlendMode::Lighten,
-        "ColorDodge" => BlendMode::ColorDodge,
-        "ColorBurn" => BlendMode::ColorBurn,
-        "HardLight" => BlendMode::HardLight,
-        "SoftLight" => BlendMode::SoftLight,
-        "Difference" => BlendMode::Difference,
-        "Exclusion" => BlendMode::Exclusion,
-        "Hue" => BlendMode::Hue,
-        "Saturation" => BlendMode::Saturation,
-        "Color" => BlendMode::Color,
-        "Luminosity" => BlendMode::Luminosity,
+        b"Normal" => BlendMode::Normal,
+        b"Multiply" => BlendMode::Multiply,
+        b"Screen" => BlendMode::Screen,
+        b"Overlay" => BlendMode::Overlay,
+        b"Darken" => BlendMode::Darken,
+        b"Lighten" => BlendMode::Lighten,
+        b"ColorDodge" => BlendMode::ColorDodge,
+        b"ColorBurn" => BlendMode::ColorBurn,
+        b"HardLight" => BlendMode::HardLight,
+        b"SoftLight" => BlendMode::SoftLight,
+        b"Difference" => BlendMode::Difference,
+        b"Exclusion" => BlendMode::Exclusion,
+        b"Hue" => BlendMode::Hue,
+        b"Saturation" => BlendMode::Saturation,
+        b"Color" => BlendMode::Color,
+        b"Luminosity" => BlendMode::Luminosity,
         _ => return None,
     };
 

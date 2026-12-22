@@ -1,7 +1,8 @@
-use crate::{Renderer, convert_fill_rule};
+use crate::{Renderer, convert_fill_rule, max_scale};
 use hayro_interpret::{DrawMode, DrawProps, FillRule, StrokeProps};
-use kurbo::{Affine, BezPath, Point, Rect, Shape};
+use kurbo::{BezPath, Rect, Shape};
 use std::f64::consts::SQRT_2;
+use vello_cpu::RenderContext;
 
 const MIN_DASH_PERIOD: f32 = 0.1;
 
@@ -10,7 +11,7 @@ impl Renderer<'_> {
         let threshold = if is_text { 0.25 } else { 1.0 };
 
         // Text gets a lower minimum width, since 1.0 makes it look bold at low resolutions.
-        let min_factor = max_factor(self.ctx.transform());
+        let min_factor = max_scale(self.ctx.transform()) as f32;
         let mut line_width = stroke_props.line_width.max(0.01 / min_factor);
         let transformed_width = line_width * min_factor;
 
@@ -30,13 +31,14 @@ impl Renderer<'_> {
             join => join,
         };
 
-        let dash_period: f32 = stroke_props.dash_array.iter().map(|n| n.abs()).sum();
+        let dash_period: f32 = stroke_props.dash_array.iter().sum();
         let dash_pattern = if dash_period * min_factor >= MIN_DASH_PERIOD {
             stroke_props.dash_array.iter().map(|n| *n as f64).collect()
         } else {
             kurbo::Dashes::new()
         };
 
+        // TODO: Degenerate subpaths shouldn't be painted with square caps (ISO 32000-2 8.5.3.2).
         let stroke = kurbo::Stroke {
             width: line_width as f64,
             join,
@@ -67,35 +69,34 @@ impl Renderer<'_> {
             return;
         }
 
-        let clip_path = self.set_paint(&props.paint, || path.bounding_box(), true);
-        if let Some(clip_path) = clip_path.as_ref() {
-            self.push_clip_path_inner(clip_path, FillRule::NonZero);
-        }
-        if let Some(outline) = single_segment_outline(path, self.ctx.stroke()) {
-            self.ctx.set_fill_rule(convert_fill_rule(FillRule::NonZero));
-            self.ctx.fill_path(&outline);
-        } else {
-            self.ctx.stroke_path(path);
-        }
-        if clip_path.is_some() {
-            self.ctx.pop_clip();
-        }
+        let bbox = || path.bounding_box();
+        self.with_paint(&props.paint, bbox, true, |r| {
+            if let Some(outline) = single_segment_outline(path, r.ctx.stroke()) {
+                r.ctx.set_fill_rule(convert_fill_rule(FillRule::NonZero));
+                r.ctx.fill_path(&outline);
+            } else {
+                r.ctx.stroke_path(path);
+            }
+        });
     }
 
     pub(super) fn fill_path(&mut self, path: &BezPath, props: DrawProps<'_>, fill_rule: FillRule) {
-        self.ctx.set_fill_rule(convert_fill_rule(fill_rule));
-        self.apply_draw_props(&props);
+        let bbox = || path.bounding_box();
+        self.fill(&props, fill_rule, bbox, |ctx| ctx.fill_path(path));
+    }
 
-        let clip_path = self.set_paint(&props.paint, || path.bounding_box(), false);
-        if let Some(clip_path) = clip_path.as_ref() {
-            self.push_clip_path_inner(clip_path, fill_rule);
-        }
-
-        self.ctx.fill_path(path);
-
-        if clip_path.is_some() {
-            self.ctx.pop_clip();
-        }
+    fn fill(
+        &mut self,
+        props: &DrawProps<'_>,
+        fill_rule: FillRule,
+        bbox: impl Fn() -> Rect,
+        draw: impl FnOnce(&mut RenderContext),
+    ) {
+        self.apply_draw_props(props);
+        self.with_paint(&props.paint, bbox, false, |r| {
+            r.ctx.set_fill_rule(convert_fill_rule(fill_rule));
+            draw(r.ctx);
+        });
     }
 
     pub(super) fn draw_path<'a>(
@@ -111,10 +112,6 @@ impl Renderer<'_> {
             DrawMode::Stroke(s) => {
                 Self::stroke_path(self, path, props, s, false);
             }
-            DrawMode::FillAndStroke(f, s) => {
-                Self::fill_path(self, path, props.clone(), *f);
-                Self::stroke_path(self, path, props, s, false);
-            }
             DrawMode::Invisible => {}
         }
     }
@@ -127,47 +124,15 @@ impl Renderer<'_> {
     ) {
         match draw_mode {
             DrawMode::Fill(fill_rule) => {
-                self.ctx.set_fill_rule(convert_fill_rule(*fill_rule));
-                self.apply_draw_props(&props);
-
-                let clip_path = self.set_paint(&props.paint, || *rect, false);
-                if let Some(clip_path) = clip_path.as_ref() {
-                    self.push_clip_path_inner(clip_path, *fill_rule);
-                }
-
-                self.ctx.fill_rect(rect);
-
-                if clip_path.is_some() {
-                    self.ctx.pop_clip();
-                }
+                self.fill(&props, *fill_rule, || *rect, |ctx| ctx.fill_rect(rect));
             }
             DrawMode::Stroke(s) => {
                 let path = rect.to_path(0.1);
                 Self::stroke_path(self, &path, props, s, false);
             }
-            DrawMode::FillAndStroke(fill_rule, stroke_props) => {
-                self.draw_rect(rect, props.clone(), &DrawMode::Fill(*fill_rule));
-                let path = rect.to_path(0.1);
-                Self::stroke_path(self, &path, props, stroke_props, false);
-            }
             DrawMode::Invisible => {}
         }
     }
-}
-
-pub(crate) fn max_factor(transform: &Affine) -> f32 {
-    let scale_skew_transform = {
-        let c = transform.as_coeffs();
-        Affine::new([c[0], c[1], c[2], c[3], 0.0, 0.0])
-    };
-
-    let x_advance = scale_skew_transform * Point::new(1.0, 0.0);
-    let y_advance = scale_skew_transform * Point::new(0.0, 1.0);
-
-    x_advance
-        .to_vec2()
-        .length()
-        .max(y_advance.to_vec2().length()) as f32
 }
 
 fn single_segment_outline(path: &BezPath, stroke: &kurbo::Stroke) -> Option<BezPath> {

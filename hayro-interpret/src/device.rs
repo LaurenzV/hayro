@@ -1,6 +1,5 @@
 use crate::font::GlyphRun;
-use crate::x_object::soft_mask::SoftMask;
-use crate::{BlendMode, ClipPath, FillRule, Image};
+use crate::{ClipPath, FillRule, Image, TransparencyGroup};
 use crate::{DrawMode, DrawProps, ImageDrawProps};
 use hayro_syntax::object::Dict;
 use kurbo::{BezPath, Rect, Shape};
@@ -19,14 +18,7 @@ pub trait Device<'a> {
         });
     }
     /// Push a new transparency group to the blend stack.
-    fn push_transparency_group(
-        &mut self,
-        opacity: f32,
-        mask: Option<SoftMask<'a>>,
-        blend_mode: BlendMode,
-        isolated: bool,
-        knockout: bool,
-    );
+    fn push_transparency_group(&mut self, group: TransparencyGroup<'a>);
     /// Draw a run of positioned glyphs.
     fn draw_glyph_run(
         &mut self,
@@ -56,15 +48,7 @@ pub struct DummyDevice;
 impl Device<'_> for DummyDevice {
     fn draw_path(&mut self, _: &BezPath, _: DrawProps<'_>, _: &DrawMode) {}
     fn push_clip_path(&mut self, _: &ClipPath) {}
-    fn push_transparency_group(
-        &mut self,
-        _: f32,
-        _: Option<SoftMask<'_>>,
-        _: BlendMode,
-        _: bool,
-        _: bool,
-    ) {
-    }
+    fn push_transparency_group(&mut self, _: TransparencyGroup<'_>) {}
     fn draw_glyph_run(&mut self, _: &GlyphRun<'_, '_>, _: DrawProps<'_>, _: &DrawMode) {}
     fn draw_image(&mut self, _: Image<'_, '_>, _: ImageDrawProps<'_>) {}
     fn pop_clip(&mut self) {}

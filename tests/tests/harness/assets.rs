@@ -1,23 +1,12 @@
 use crate::WORKSPACE_PATH;
+use crate::fonts::fallback_fonts;
 use crate::harness::runner::{Outcome, Test};
 use crate::harness::ui::Ui;
 use std::collections::{BTreeSet, HashMap};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
-
-const BASE_URL: &str = "https://hayro-assets.dev";
-const DOWNLOAD_THREADS: usize = 8;
-
-pub(crate) const FALLBACK_FONTS: [&str; 6] = [
-    "assets/NotoSansCJKjp-Bold.otf",
-    "assets/NotoSansCJKjp-Regular.otf",
-    "assets/NotoSansCJKkr-Bold.otf",
-    "assets/NotoSansCJKkr-Regular.otf",
-    "assets/NotoSansCJKsc-Bold.otf",
-    "assets/NotoSansCJKsc-Regular.otf",
-];
 
 pub(crate) fn fetch(tests: &[Test], offline: bool, ui: &mut Ui) -> HashMap<String, Outcome> {
     let missing: BTreeSet<&str> = tests
@@ -64,16 +53,8 @@ pub(crate) fn fetch(tests: &[Test], offline: bool, ui: &mut Ui) -> HashMap<Strin
         .collect()
 }
 
-fn url(file: &str) -> Option<String> {
-    if let Some(path) = file.strip_prefix("downloads/") {
-        Some(format!("{BASE_URL}/{path}"))
-    } else if FALLBACK_FONTS.contains(&file) {
-        let name = file.strip_prefix("assets/")?;
-        Some(format!("{BASE_URL}/fonts/{name}"))
-    } else {
-        None
-    }
-}
+const BASE_URL: &str = "https://hayro-assets.dev";
+const DOWNLOAD_THREADS: usize = 8;
 
 static AGENT: LazyLock<ureq::Agent> = LazyLock::new(|| {
     ureq::Agent::config_builder()
@@ -83,9 +64,20 @@ static AGENT: LazyLock<ureq::Agent> = LazyLock::new(|| {
         .into()
 });
 
-pub(crate) fn download_reference(hash: &str, file: &Path) -> Result<u64, String> {
+pub(crate) fn download_reference(hash: &str, destination: &Path) -> Result<u64, String> {
     let url = format!("{BASE_URL}/references/{hash}.png");
-    download_one(&AGENT, &url, &file.to_string_lossy())
+    download_one(&AGENT, &url, destination)
+}
+
+fn url(file: &str) -> Option<String> {
+    if let Some(path) = file.strip_prefix("downloads/") {
+        Some(format!("{BASE_URL}/{path}"))
+    } else if fallback_fonts().any(|font| font == file) {
+        let name = file.strip_prefix("assets/")?;
+        Some(format!("{BASE_URL}/fonts/{name}"))
+    } else {
+        None
+    }
 }
 
 fn download<'a>(downloads: &[(&'a str, String)], ui: &mut Ui) -> Vec<(&'a str, String)> {
@@ -106,7 +98,8 @@ fn download<'a>(downloads: &[(&'a str, String)], ui: &mut Ui) -> Vec<(&'a str, S
             let next = &next;
             scope.spawn(move || {
                 while let Some((file, url)) = downloads.get(next.fetch_add(1, Ordering::Relaxed)) {
-                    let _ = sender.send((*file, download_one(agent, url, file)));
+                    let destination = WORKSPACE_PATH.join(file);
+                    let _ = sender.send((*file, download_one(agent, url, &destination)));
                 }
             });
         }
@@ -132,9 +125,10 @@ fn download<'a>(downloads: &[(&'a str, String)], ui: &mut Ui) -> Vec<(&'a str, S
     failures
 }
 
-fn download_one(agent: &ureq::Agent, url: &str, file: &str) -> Result<u64, String> {
-    let destination = WORKSPACE_PATH.join(file);
-    let partial = WORKSPACE_PATH.join(format!("{file}.part"));
+fn download_one(agent: &ureq::Agent, url: &str, destination: &Path) -> Result<u64, String> {
+    let mut partial = destination.as_os_str().to_owned();
+    partial.push(".part");
+    let partial = PathBuf::from(partial);
 
     if let Some(parent) = destination.parent() {
         std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
@@ -147,7 +141,7 @@ fn download_one(agent: &ureq::Agent, url: &str, file: &str) -> Result<u64, Strin
     let result = std::io::copy(&mut reader, &mut output)
         .map_err(|e| e.to_string())
         .and_then(|size| {
-            std::fs::rename(&partial, &destination).map_err(|e| e.to_string())?;
+            std::fs::rename(&partial, destination).map_err(|e| e.to_string())?;
             Ok(size)
         });
 
