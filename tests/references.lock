@@ -532,6 +532,7 @@ raster/custom/stream_jpx_raw_device_n.png d156d0389cf75e1ee3b909eb8867e590
 raster/custom/stream_jpx_raw_subsampled_rgb.png d035aea087b6a26c8f35060b9b7b2e0d
 raster/custom/stroke_hairline_large_ctm.png 7fbd8bc22e72625f7d49569489d2c0d3
 raster/custom/stroke_properties.png 4ace2e438b3a97d8e13aa5456d1586d0
+raster/custom/stroke_zero_length_caps.png 892a93e3a909608466ca89270f7bf5f9
 raster/custom/stroke_zero_length_lines.png 166b0b8c7e5152aecc0823983950ea2c
 raster/custom/text_fading.png b1f4ed53409dffeefb456bb3180312e8
 raster/custom/text_filled_complex_paint.png 9f15516e22fa97be79da2062b5912181
@@ -577,7 +578,7 @@ raster/pdfbox/1348.png a698ce4b76b577bf8d69096d11a21124
 raster/pdfbox/1416_p0.png 796f385774bbf741c2f06e6898b14dd5
 raster/pdfbox/1416_p1.png 516c2831a5107e3d76603e6007cde568
 raster/pdfbox/142.png 045e4c953b408f760d57a74526c5b84a
-raster/pdfbox/1442.png 155da8dbbb8338497d8042e17238c9ca
+raster/pdfbox/1442.png 50aca32165d429e70e850a4543c03790
 raster/pdfbox/1451.png 90dd2f31831f219f118733bf27d8db56
 raster/pdfbox/1570_p0.png 0a604fb65795270b03898cd5bd9be527
 raster/pdfbox/1570_p1.png 475f07c4b1093cb9921dd38d795cd0bd
@@ -651,7 +652,7 @@ raster/pdfbox/1915_7.png d288ef1316edb07230394f134878f730
 raster/pdfbox/1915_8.png 94e14f4175bb638ce81922b4a02fdab8
 raster/pdfbox/1915_9.png 9d796c8544bfa37bbb0773b11938c8ad
 raster/pdfbox/1918.png f33c973f5e75811e9a1af8c0b9265ed6
-raster/pdfbox/1927.png abe51c1723314a29f0ab495ee7cf6401
+raster/pdfbox/1927.png f690d55593a4f483c9d2f29ebc3269bc
 raster/pdfbox/1931.png 00ff1a02834451f037cfa66a69eb79e0
 raster/pdfbox/1934.png b7e24c1debf1173d9cba1dbafe99b1de
 raster/pdfbox/1936_1_p0.png 13fe894cc442ea540a156280d5209460
@@ -1044,7 +1045,7 @@ raster/pdfbox/5079.png faa1e6a4d192e62cf429d1ec741f6ccb
 raster/pdfbox/5097_p0.png eb3ee53d96b0981027e18801a8ddaef7
 raster/pdfbox/5097_p1.png af1810c33ef689c06eae26ad955ba526
 raster/pdfbox/5115.png 7ca96d3ba0a3a41b98189f367e8f0a52
-raster/pdfbox/5134.png 21b5e57a714ef3764de4f3e8fcca0d59
+raster/pdfbox/5134.png e3fd753701b53c7eb64e3d26e7014023
 raster/pdfbox/5140.png e54c07f5f52a8453a4ccd26e6ed572d6
 raster/pdfbox/5250_1.png 7a112c4f645e3b54a029daf0b3738eeb
 raster/pdfbox/5251.png 4424cb46fe006665f62a22a3de41159a
@@ -1657,8 +1658,8 @@ raster/pdfjs/issue1169_p0.png 72fd5323734dd767c2efd4c1e7b65a33
 raster/pdfjs/issue1169_p1.png d110d5892f6922ecaf3e1f40a48465ad
 raster/pdfjs/issue1169_p2.png a99ca9f4d31738df1f3f2da5f91bad21
 raster/pdfjs/issue1169_p3.png 8ad5f00258ffecaa4c2c12e9d22d34e9
-raster/pdfjs/issue1169_p4.png dac2b45ebc862585bbc5fbab8777091d
-raster/pdfjs/issue1169_p5.png 84898e46d44cf2937423b1ba449b7db2
+raster/pdfjs/issue1169_p4.png e406185a837d5e1286a6bb404fba8fb0
+raster/pdfjs/issue1169_p5.png be99bf41ad1dbf4c1957b0858cf806a1
 raster/pdfjs/issue1169_p6.png 864beaf6ff9f7652dab3eb43d3a9188f
 raster/pdfjs/issue1171.png 20dbb5849b0a405d3fd9d11a855b8720
 raster/pdfjs/issue11718.png 068b5d92701713c840553279193e1fca
@@ -1692,7 +1693,7 @@ raster/pdfjs/issue12705.png c9a2b6e093c4d991566c08bb6d4cad31
 raster/pdfjs/issue12714.png 8ec6ce1197c2dc2dd0e5b878eb2a6466
 raster/pdfjs/issue12752.png a0c20f5e8ebb9ea36e768de92befd2cd
 raster/pdfjs/issue12798.png 0d880f65b6a3230503d17765f5ab2a24
-raster/pdfjs/issue12810.png afdce3d45a29955db54ef7cda195ea23
+raster/pdfjs/issue12810.png bfab53c2681e6ee68cbbef93982420cd
 raster/pdfjs/issue12823.png 37156c34fd7a6dee8a88daed0a22a0e0
 raster/pdfjs/issue12841.png fbc466875e303bf0887d7e06f905bc18
 raster/pdfjs/issue13051.png 0c40e7961884c729c9e8c6d7d7277ce6
@@ -2022,8 +2023,8 @@ raster/pdfjs/issue4881.png 649da0114d95e2791ac776a63610c65b
 raster/pdfjs/issue4883.png b60dc5edd686fe3d11666ced7fa95be5
 raster/pdfjs/issue4890.png e4a00c8b51cdae777d3b12f8b417e41d
 raster/pdfjs/issue4909.png 335fdeb6ae843db088d4c909fbc0e460
-raster/pdfjs/issue4926_p0.png a3d37b8943f436e539079ddbfb0d60d4
-raster/pdfjs/issue4926_p1.png 1f526cfcb86d67a54df69900fba42cf1
+raster/pdfjs/issue4926_p0.png 13087529515dab6bb5395119bffef208
+raster/pdfjs/issue4926_p1.png cc02032d7e854310cdd3c1746def41bd
 raster/pdfjs/issue4926_p2.png bf69302dd01f8f0f4a4fbbafc355d71b
 raster/pdfjs/issue4934.png 8935aa96f01d0ae45cd2138ae16148c6
 raster/pdfjs/issue5010.png faef48bcf47f32af075e74745c9c08c2
@@ -2309,6 +2310,7 @@ svg/custom/resvg_masking_mask_with_clip_path.png 8582611f2e1325ae660f94098c86979
 svg/custom/shading_mesh_same_dict.png 1a579a8fbf5fa5abf22c1079fd45c2d9
 svg/custom/shading_pattern_cache_key.png 639ceb659c78d09041040591c0fec93b
 svg/custom/stroke_properties.png f6af12bce4cc8486d21fe75370e84fda
+svg/custom/stroke_zero_length_caps.png 5c8a159bbdeb5277bfe5d6c3e0539fed
 svg/custom/stroke_zero_length_lines.png a4acebe57a277344a25bea46911ada66
 svg/custom/text_rendering_stroking_clipping.png b289ce836d506ae963afcc4e9843d78b
 svg/pdfbox/2726.png 266c62a53638b1934144e274c8e60d73

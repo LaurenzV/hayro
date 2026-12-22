@@ -513,6 +513,10 @@
     "svg": true
   },
   {
+    "id": "stroke_zero_length_caps",
+    "svg": true
+  },
+  {
     "id": "stroke_zero_length_lines",
     "svg": true
   },
