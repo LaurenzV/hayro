@@ -36,16 +36,19 @@ impl<'a> Pattern<'a> {
         ctx: &Context<'a>,
         paint: &PaintState<'a>,
     ) -> Option<Self> {
-        match object {
-            Object::Dict(dict) => Some(Self::Shading(ShadingPattern::new(
+        let mut pattern = match object {
+            Object::Dict(dict) => Self::Shading(ShadingPattern::new(
                 &dict,
                 &ctx.interpreter_cache.object_cache,
-            )?)),
-            Object::Stream(stream) => Some(Self::Tiling(Box::new(TilingPattern::new(
-                stream, ctx, paint,
-            )?))),
-            _ => None,
-        }
+            )?),
+            Object::Stream(stream) => {
+                Self::Tiling(Box::new(TilingPattern::new(stream, ctx, paint)?))
+            }
+            _ => return None,
+        };
+        pattern.pre_concat_transform(ctx.root_transform());
+
+        Some(pattern)
     }
 
     pub(crate) fn pre_concat_transform(&mut self, transform: Affine) {

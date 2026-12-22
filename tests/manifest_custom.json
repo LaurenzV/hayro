@@ -716,6 +716,11 @@
     "id": "pattern_tiling_uncolored_text",
     "svg": true
   },
+  {
+    "id": "pattern_tiling_inherited_by_form",
+    "svg": true,
+    "comment": "not clear from the spec (ISO 32000-2 8.7.2) how a pattern inherited by a form is placed, viewers disagree"
+  },
   "text_no_explicit_font_quote_operators",
   "ocg_hidden_text_clip",
   "shading_operator_uncolored"

@@ -154,21 +154,22 @@ pub(crate) fn draw_shading<'a>(
 
     let transfer_function = context.compositing().transfer_function.clone();
 
-    context.save_state();
-    context.push_root_transform();
-    let paint = context.paint_mut(PaintTarget::Fill);
-    paint.pattern = Some(Pattern::Shading(ShadingPattern {
+    let mut pattern = Pattern::Shading(ShadingPattern {
         shading: Arc::new(shading),
         matrix: Affine::IDENTITY,
         opacity: 1.0,
         transfer_function,
-    }));
+    });
+    pattern.pre_concat_transform(context.ctm());
+
+    context.save_state();
+    let paint = context.paint_mut(PaintTarget::Fill);
+    paint.pattern = Some(pattern);
     paint.color_space = ColorSpace::pattern();
 
     let inverted_bbox = (context.ctm().inverse() * bbox.to_path(0.1)).into();
     fill_path_impl(context, device, FillRule::NonZero, Some(&inverted_bbox));
 
-    context.pop_root_transform();
     context.restore_state(device);
 }
 
