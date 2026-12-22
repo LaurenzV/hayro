@@ -11,7 +11,7 @@ pub(super) static BUNDLE: LazyLock<Bundle> = LazyLock::new(|| {
     let mut decompressed = Vec::new();
     let mut reader = compressed.as_slice();
 
-    brotli::BrotliDecompress(&mut reader, &mut decompressed)
+    brotli_decompressor::BrotliDecompress(&mut reader, &mut decompressed)
         .ok()
         .unwrap();
 
