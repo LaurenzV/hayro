@@ -8,12 +8,21 @@ rust-version = { workspace = true }
 readme = "README.md"
 repository = { workspace = true }
 license = { workspace = true }
+exclude = ["/tests/"]
+autotests = false
 
 [dependencies]
 hayro-syntax = { workspace = true, features = ["std", "brotli"] }
 pdf-writer = { workspace = true }
 flate2 = { workspace = true }
 rustc-hash = { workspace = true }
+
+[dev-dependencies]
+hayro-test-support = { workspace = true }
+
+[[test]]
+name = "tests"
+path = "tests/main.rs"
 
 [lints]
 workspace = true

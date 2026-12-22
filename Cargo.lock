@@ -684,6 +684,7 @@ version = "0.10.0"
 dependencies = [
  "base64 0.22.1",
  "hayro-interpret",
+ "hayro-test-support",
  "image",
  "kurbo",
  "rustc-hash",
@@ -739,6 +740,7 @@ version = "0.11.0"
 dependencies = [
  "flate2",
  "hayro-syntax",
+ "hayro-test-support",
  "pdf-writer",
  "rustc-hash",
 ]

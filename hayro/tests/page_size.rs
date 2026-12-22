@@ -16,3 +16,10 @@ fn too_wide() {
 fn too_high() {
     render(page(9, 95276));
 }
+
+#[test]
+fn smaller_than_a_pixel() {
+    let pixmap = render(PdfBuilder::new().page("/MediaBox [0 0 0.8 0.8]").build());
+
+    assert_eq!((pixmap.width(), pixmap.height()), (1, 1));
+}

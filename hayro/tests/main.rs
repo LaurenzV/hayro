@@ -1,6 +1,8 @@
 //! Renders pages with the public API of `hayro`.
 
+mod image;
 mod page_size;
+mod shading;
 
 use hayro::hayro_interpret::InterpreterSettings;
 use hayro::hayro_syntax::Pdf;

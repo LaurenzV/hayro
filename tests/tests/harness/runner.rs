@@ -18,14 +18,6 @@ impl Test {
     pub(crate) fn new(
         name: impl Into<String>,
         files: Vec<String>,
-        run: impl Fn() -> Outcome + Send + Sync + 'static,
-    ) -> Self {
-        Self::with_report(name, files, move || (run(), vec![]))
-    }
-
-    pub(crate) fn with_report(
-        name: impl Into<String>,
-        files: Vec<String>,
         run: impl Fn() -> (Outcome, Vec<Page>) + Send + Sync + 'static,
     ) -> Self {
         Self {
@@ -33,13 +25,6 @@ impl Test {
             files,
             run: Box::new(run),
         }
-    }
-
-    pub(crate) fn unit(name: impl Into<String>, run: impl Fn() + Send + Sync + 'static) -> Self {
-        Self::new(name, vec![], move || {
-            run();
-            Outcome::Passed
-        })
     }
 
     pub(crate) fn suite(&self) -> &str {
