@@ -512,6 +512,10 @@
     "id": "stroke_properties",
     "svg": true
   },
+  {
+    "id": "stroke_zero_length_lines",
+    "svg": true
+  },
   "encrypted_rc4_rev2",
   "encrypted_rc4_rev3",
   "encrypted_aes_128",

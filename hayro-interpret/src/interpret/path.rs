@@ -30,18 +30,12 @@ impl CurrentPath {
         self.path.move_to(p);
     }
 
-    pub(crate) fn line_to(&mut self, mut p: Point) {
+    pub(crate) fn line_to(&mut self, p: Point) {
         if self.path.elements().is_empty() {
             return;
         }
 
-        let last_point = self.last_point;
         self.last_point = p;
-        if last_point == p {
-            // Add a small delta so that zero width lines can still have a round stroke.
-            p.x += 0.0001;
-        }
-
         self.path.line_to(p);
     }
 
