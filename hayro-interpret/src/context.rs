@@ -14,12 +14,11 @@ use crate::{
     StrokeProps,
 };
 use hayro_syntax::content::ops::Transform;
-use hayro_syntax::object::Dict;
-use hayro_syntax::object::Name;
+use hayro_syntax::object::{Dict, Name, ObjectIdentifier};
 use hayro_syntax::page::Resources;
 use hayro_syntax::xref::XRef;
 use kurbo::{Affine, Rect, Shape};
-use smallvec::smallvec;
+use smallvec::{SmallVec, smallvec};
 use std::sync::Arc;
 
 /// A per-page interpretation context that borrows shared data from an [`InterpreterCache`].
@@ -32,7 +31,7 @@ pub struct Context<'a> {
     pub(crate) interpreter_cache: InterpreterCache<'a>,
     pub(crate) xref: &'a XRef,
     pub(crate) ocg_state: OcgState,
-    nesting_depth: u32,
+    active_streams: ActiveStreams,
     pub(crate) is_uncolored: bool,
     pub(crate) shape_paints: Option<(Paint<'a>, Paint<'a>)>,
     pub(crate) glyph_scratch: Vec<PositionedGlyph<'a>>,
@@ -57,7 +56,7 @@ impl<'a> Context<'a> {
             settings,
             xref,
             ocg_config: Arc::new(ocg_config),
-            depth: 0,
+            active_streams: ActiveStreams::new(),
         };
 
         Self::from_seed(seed, State::new(initial_transform), bbox)
@@ -69,7 +68,7 @@ impl<'a> Context<'a> {
             settings: self.settings.clone(),
             xref: self.xref,
             ocg_config: self.ocg_state.config().clone(),
-            depth: self.nesting_depth.saturating_add(1),
+            active_streams: self.active_streams.clone(),
         }
     }
 
@@ -252,18 +251,20 @@ impl<'a> Context<'a> {
         self.stack.len()
     }
 
-    pub(crate) fn begin_nested_interpretation(&mut self) -> bool {
-        if self.nesting_depth >= MAX_NESTED_INTERPRETATION_DEPTH {
+    pub(crate) fn begin_nested_interpretation(&mut self, stream: ObjectIdentifier) -> bool {
+        if self.active_streams.len() >= MAX_NESTED_INTERPRETATION_DEPTH
+            || self.active_streams.contains(&stream)
+        {
             return false;
         }
 
-        self.nesting_depth += 1;
+        self.active_streams.push(stream);
 
         true
     }
 
     pub(crate) fn end_nested_interpretation(&mut self) {
-        self.nesting_depth = self.nesting_depth.saturating_sub(1);
+        self.active_streams.pop();
     }
 
     pub(crate) fn fallback_font(&self) -> Option<TextStateFont<'a>> {
@@ -295,7 +296,7 @@ impl<'a> Context<'a> {
             settings,
             xref,
             ocg_config,
-            depth,
+            active_streams,
         } = seed;
 
         Self {
@@ -307,7 +308,7 @@ impl<'a> Context<'a> {
             path: CurrentPath::default(),
             interpreter_cache: cache,
             ocg_state: OcgState::new(ocg_config),
-            nesting_depth: depth,
+            active_streams,
             is_uncolored: false,
             shape_paints: None,
             glyph_scratch: Vec::new(),
@@ -373,17 +374,15 @@ pub(crate) struct NestedContext<'a> {
     settings: InterpreterSettings,
     xref: &'a XRef,
     ocg_config: Arc<OcgConfig>,
-    depth: u32,
+    active_streams: ActiveStreams,
 }
 
 impl<'a> NestedContext<'a> {
-    pub(crate) fn context(&self, state: State<'a>, bbox: Rect) -> Option<Context<'a>> {
-        if self.depth > MAX_NESTED_INTERPRETATION_DEPTH {
-            return None;
-        }
-
-        Some(Context::from_seed(self.clone(), state, bbox))
+    pub(crate) fn context(&self, state: State<'a>, bbox: Rect) -> Context<'a> {
+        Context::from_seed(self.clone(), state, bbox)
     }
 }
 
-const MAX_NESTED_INTERPRETATION_DEPTH: u32 = 50;
+const MAX_NESTED_INTERPRETATION_DEPTH: usize = 50;
+
+type ActiveStreams = SmallVec<[ObjectIdentifier; 4]>;

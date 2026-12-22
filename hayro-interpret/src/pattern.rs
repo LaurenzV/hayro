@@ -162,7 +162,12 @@ impl<'a> TilingPattern<'a> {
         }
 
         let bbox = initial_transform.transform_rect_bbox(self.bbox);
-        let mut context = self.nested.context(state, bbox)?;
+        let mut context = self.nested.context(state, bbox);
+
+        if !context.begin_nested_interpretation(self.stream.obj_id()) {
+            return None;
+        }
+
         context.is_uncolored = self.stencil_color.is_some();
 
         let decoded = self.stream.decoded_data().ok()?;
