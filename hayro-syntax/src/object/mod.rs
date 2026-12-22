@@ -12,7 +12,7 @@ pub use crate::object::r#ref::{MaybeRef, ObjRef};
 pub use crate::object::stream::Stream;
 pub use crate::object::string::String;
 use crate::reader::Reader;
-use crate::reader::{Readable, ReaderContext, ReaderExt, Skippable};
+use crate::reader::{Origin, Readable, ReaderExt, Skippable};
 use core::fmt::{Debug, Display, Formatter};
 
 mod bool;
@@ -188,18 +188,18 @@ impl Skippable for Object<'_> {
 }
 
 impl<'a> Readable<'a> for Object<'a> {
-    fn read(r: &mut Reader<'a>, ctx: &ReaderContext<'a>) -> Option<Self> {
+    fn read(r: &mut Reader<'a>, origin: Origin<'a>) -> Option<Self> {
         let object = match r.peek_byte()? {
-            b'n' => Self::Null(Null::read(r, ctx)?),
-            b't' | b'f' => Self::Boolean(bool::read(r, ctx)?),
-            b'/' => Self::Name(Name::read(r, ctx)?),
+            b'n' => Self::Null(Null::read(r, origin)?),
+            b't' | b'f' => Self::Boolean(bool::read(r, origin)?),
+            b'/' => Self::Name(Name::read(r, origin)?),
             b'<' => match r.peek_bytes(2)? {
-                b"<<" => Self::Dict(Dict::read(r, ctx)?),
-                _ => Self::String(String::read(r, ctx)?),
+                b"<<" => Self::Dict(Dict::read(r, origin)?),
+                _ => Self::String(String::read(r, origin)?),
             },
-            b'(' => Self::String(String::read(r, ctx)?),
-            b'.' | b'+' | b'-' | b'0'..=b'9' => Self::Number(Number::read(r, ctx)?),
-            b'[' => Self::Array(Array::read(r, ctx)?),
+            b'(' => Self::String(String::read(r, origin)?),
+            b'.' | b'+' | b'-' | b'0'..=b'9' => Self::Number(Number::read(r, origin)?),
+            b'[' => Self::Array(Array::read(r, origin)?),
             // See the comment in `skip`.
             _ => {
                 skip_stray_token(r)?;
@@ -210,14 +210,14 @@ impl<'a> Readable<'a> for Object<'a> {
         Some(object)
     }
 
-    fn read_indirect(r: &mut Reader<'a>, ctx: &ReaderContext<'a>) -> Option<Self> {
+    fn read_indirect(r: &mut Reader<'a>, origin: Origin<'a>) -> Option<Self> {
         if r.peek_bytes(2) == Some(b"<<") {
             let mut cloned = r.clone();
-            let dict = Dict::read(&mut cloned, ctx)?;
+            let dict = Dict::read(&mut cloned, origin)?;
             cloned.skip_white_spaces_and_comments();
 
             if cloned.forward_tag(b"stream").is_some() {
-                return Some(Self::Stream(Stream::read_indirect(r, ctx)?));
+                return Some(Self::Stream(Stream::read_indirect(r, origin)?));
             }
 
             r.jump(cloned.offset());
@@ -225,7 +225,7 @@ impl<'a> Readable<'a> for Object<'a> {
             return Some(Self::Dict(dict));
         }
 
-        Self::read(r, ctx)
+        Self::read(r, origin)
     }
 }
 
@@ -261,7 +261,7 @@ impl ObjectIdentifier {
 }
 
 impl Readable<'_> for ObjectIdentifier {
-    fn read(r: &mut Reader<'_>, _: &ReaderContext<'_>) -> Option<Self> {
+    fn read(r: &mut Reader<'_>, _: Origin<'_>) -> Option<Self> {
         let obj_number = r.read_without_context::<u32>()?;
         r.skip_white_spaces_and_comments();
         let gen_number = r.read_without_context::<i32>()?;
@@ -348,11 +348,11 @@ mod macros {
 mod tests {
     use crate::object::{Array, Dict, FromBytes, Name, Null, Number, Object, Stream, String};
     use crate::reader::Reader;
-    use crate::reader::{ReaderContext, ReaderExt};
+    use crate::reader::{Origin, ReaderExt};
 
     fn object_impl(data: &[u8]) -> Option<Object<'_>> {
         let mut r = Reader::new(data);
-        r.read_indirect::<Object<'_>>(&ReaderContext::dummy())
+        r.read_indirect::<Object<'_>>(Origin::Detached)
     }
 
     #[test]
@@ -451,7 +451,7 @@ mod tests {
         // bytes and `Object` from 40 to 48 bytes. Replace their `SmallVec` with a type of
         // our own so that the sizes no longer depend on that feature.
         assert!(size_of::<Object<'_>>() <= 48);
-        assert_eq!(size_of::<Array<'_>>(), 32);
+        assert_eq!(size_of::<Array<'_>>(), 40);
         assert_eq!(size_of::<Dict<'_>>(), 8);
         assert!(size_of::<Name<'_>>() <= 40);
         assert_eq!(size_of::<Null>(), 0);

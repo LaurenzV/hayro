@@ -1,7 +1,7 @@
 use crate::object::r#ref::MaybeRef;
 use crate::object::{Object, ObjectLike};
 use crate::reader::Reader;
-use crate::reader::{Readable, ReaderContext, ReaderExt};
+use crate::reader::{Origin, Readable, ReaderExt};
 use core::fmt::Debug;
 
 impl<'a, T, U> Readable<'a> for (T, U)
@@ -9,11 +9,11 @@ where
     T: ObjectLike<'a>,
     U: ObjectLike<'a>,
 {
-    fn read(r: &mut Reader<'a>, ctx: &ReaderContext<'a>) -> Option<Self> {
+    fn read(r: &mut Reader<'a>, origin: Origin<'a>) -> Option<Self> {
         r.skip_white_spaces_and_comments();
-        let t = r.read::<MaybeRef<T>>(ctx)?.resolve(ctx)?;
+        let t = r.read::<MaybeRef<T>>(origin)?.resolve(origin)?;
         r.skip_white_spaces_and_comments();
-        let u = r.read::<MaybeRef<U>>(ctx)?.resolve(ctx)?;
+        let u = r.read::<MaybeRef<U>>(origin)?.resolve(origin)?;
         Some((t, u))
     }
 }
@@ -43,13 +43,13 @@ where
     U: ObjectLike<'a>,
     V: ObjectLike<'a>,
 {
-    fn read(r: &mut Reader<'a>, ctx: &ReaderContext<'a>) -> Option<Self> {
+    fn read(r: &mut Reader<'a>, origin: Origin<'a>) -> Option<Self> {
         r.skip_white_spaces_and_comments();
-        let t = r.read::<MaybeRef<T>>(ctx)?.resolve(ctx)?;
+        let t = r.read::<MaybeRef<T>>(origin)?.resolve(origin)?;
         r.skip_white_spaces_and_comments();
-        let u = r.read::<MaybeRef<U>>(ctx)?.resolve(ctx)?;
+        let u = r.read::<MaybeRef<U>>(origin)?.resolve(origin)?;
         r.skip_white_spaces_and_comments();
-        let v = r.read::<MaybeRef<V>>(ctx)?.resolve(ctx)?;
+        let v = r.read::<MaybeRef<V>>(origin)?.resolve(origin)?;
 
         Some((t, u, v))
     }
@@ -83,15 +83,15 @@ where
     V: ObjectLike<'a>,
     W: ObjectLike<'a>,
 {
-    fn read(r: &mut Reader<'a>, ctx: &ReaderContext<'a>) -> Option<Self> {
+    fn read(r: &mut Reader<'a>, origin: Origin<'a>) -> Option<Self> {
         r.skip_white_spaces_and_comments();
-        let t = r.read::<MaybeRef<T>>(ctx)?.resolve(ctx)?;
+        let t = r.read::<MaybeRef<T>>(origin)?.resolve(origin)?;
         r.skip_white_spaces_and_comments();
-        let u = r.read::<MaybeRef<U>>(ctx)?.resolve(ctx)?;
+        let u = r.read::<MaybeRef<U>>(origin)?.resolve(origin)?;
         r.skip_white_spaces_and_comments();
-        let v = r.read::<MaybeRef<V>>(ctx)?.resolve(ctx)?;
+        let v = r.read::<MaybeRef<V>>(origin)?.resolve(origin)?;
         r.skip_white_spaces_and_comments();
-        let w = r.read::<MaybeRef<W>>(ctx)?.resolve(ctx)?;
+        let w = r.read::<MaybeRef<W>>(origin)?.resolve(origin)?;
 
         Some((t, u, v, w))
     }
@@ -128,17 +128,17 @@ where
     W: ObjectLike<'a>,
     X: ObjectLike<'a>,
 {
-    fn read(r: &mut Reader<'a>, ctx: &ReaderContext<'a>) -> Option<Self> {
+    fn read(r: &mut Reader<'a>, origin: Origin<'a>) -> Option<Self> {
         r.skip_white_spaces_and_comments();
-        let t = r.read::<MaybeRef<T>>(ctx)?.resolve(ctx)?;
+        let t = r.read::<MaybeRef<T>>(origin)?.resolve(origin)?;
         r.skip_white_spaces_and_comments();
-        let u = r.read::<MaybeRef<U>>(ctx)?.resolve(ctx)?;
+        let u = r.read::<MaybeRef<U>>(origin)?.resolve(origin)?;
         r.skip_white_spaces_and_comments();
-        let v = r.read::<MaybeRef<V>>(ctx)?.resolve(ctx)?;
+        let v = r.read::<MaybeRef<V>>(origin)?.resolve(origin)?;
         r.skip_white_spaces_and_comments();
-        let w = r.read::<MaybeRef<W>>(ctx)?.resolve(ctx)?;
+        let w = r.read::<MaybeRef<W>>(origin)?.resolve(origin)?;
         r.skip_white_spaces_and_comments();
-        let x = r.read::<MaybeRef<X>>(ctx)?.resolve(ctx)?;
+        let x = r.read::<MaybeRef<X>>(origin)?.resolve(origin)?;
 
         Some((t, u, v, w, x))
     }

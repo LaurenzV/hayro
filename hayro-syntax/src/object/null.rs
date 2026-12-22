@@ -1,7 +1,7 @@
 use crate::object::Object;
 use crate::object::macros::object;
 use crate::reader::Reader;
-use crate::reader::{Readable, ReaderContext, Skippable};
+use crate::reader::{Origin, Readable, Skippable};
 use crate::trivia::is_regular_character;
 use core::fmt::{Display, Formatter};
 
@@ -26,8 +26,8 @@ impl Skippable for Null {
 }
 
 impl Readable<'_> for Null {
-    fn read(r: &mut Reader<'_>, ctx: &ReaderContext<'_>) -> Option<Self> {
-        Self::skip(r, ctx.in_content_stream())?;
+    fn read(r: &mut Reader<'_>, origin: Origin<'_>) -> Option<Self> {
+        Self::skip(r, origin.in_content_stream())?;
 
         Some(Self)
     }

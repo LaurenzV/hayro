@@ -1,6 +1,6 @@
 use crate::object::Array;
 use crate::object::{Object, ObjectLike};
-use crate::reader::{Readable, ReaderContext, ReaderExt};
+use crate::reader::{Origin, Readable, ReaderExt};
 
 use crate::reader::Reader;
 
@@ -51,8 +51,8 @@ impl Rect {
 }
 
 impl<'a> Readable<'a> for Rect {
-    fn read(r: &mut Reader<'a>, ctx: &ReaderContext<'a>) -> Option<Self> {
-        let arr = r.read::<Array<'_>>(ctx)?;
+    fn read(r: &mut Reader<'a>, origin: Origin<'a>) -> Option<Self> {
+        let arr = r.read::<Array<'_>>(origin)?;
         from_arr(&arr)
     }
 }

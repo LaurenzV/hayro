@@ -4,12 +4,12 @@ use crate::content::{TypedIter, UntypedIter};
 use crate::object::Array;
 use crate::object::Dict;
 use crate::object::Name;
+use crate::object::ObjectIdentifier;
 use crate::object::Rect;
 use crate::object::Stream;
 use crate::object::array::ArrayIter;
 use crate::object::dict::keys::*;
 use crate::object::{MaybeRef, Object};
-use crate::reader::ReaderContext;
 use crate::sync::{FxHashSet, OnceLock};
 use crate::transform::Transform;
 use crate::util::FloatExt;
@@ -31,20 +31,20 @@ impl<'a> Pages<'a> {
         self.xref
     }
 
-    fn new(pages_dict: &Dict<'a>, ctx: &ReaderContext<'a>, xref: &'a XRef) -> Option<Self> {
+    fn new(pages_dict: &Dict<'a>, xref: &'a XRef) -> Option<Self> {
         let mut pages = vec![];
         let pages_ctx = PagesContext::new();
-        resolve_pages(pages_dict, &mut pages, pages_ctx, ctx)?;
+        resolve_pages(pages_dict, &mut pages, pages_ctx, xref)?;
 
         Some(Self { pages, xref })
     }
 
-    fn new_brute_force(ctx: &ReaderContext<'a>, xref: &'a XRef) -> Option<Self> {
+    fn new_brute_force(xref: &'a XRef) -> Option<Self> {
         let mut pages = vec![];
 
         for object in xref.objects() {
             if let Some(dict) = object.into_dict()
-                && let Some(page) = Page::new(&dict, &PagesContext::new(), ctx, true)
+                && let Some(page) = Page::new(&dict, &PagesContext::new(), xref, true)
             {
                 pages.push(page);
             }
@@ -85,7 +85,7 @@ pub struct Page<'a> {
     rotation: Rotation,
     page_streams: OnceLock<Option<Box<[u8]>>>,
     resources: Resources<'a>,
-    ctx: ReaderContext<'a>,
+    xref: &'a XRef,
 }
 
 impl<'a> Page<'a> {
@@ -186,7 +186,7 @@ impl<'a> Page<'a> {
 
     /// Get the xref table (of the document the page belongs to).
     pub fn xref(&self) -> &'a XRef {
-        self.ctx.xref()
+        self.xref
     }
 
     /// Return a typed iterator over the operators of the page's content stream.
@@ -239,7 +239,7 @@ impl<'a> Page<'a> {
     fn new(
         dict: &Dict<'a>,
         ctx: &PagesContext<'a>,
-        reader_ctx: &ReaderContext<'a>,
+        xref: &'a XRef,
         brute_force: bool,
     ) -> Option<Self> {
         if brute_force && !dict.contains_key(CONTENTS) {
@@ -278,7 +278,7 @@ impl<'a> Page<'a> {
             rotation,
             page_streams: OnceLock::new(),
             resources,
-            ctx: reader_ctx.clone(),
+            xref,
         })
     }
 
@@ -377,7 +377,6 @@ impl<'a> Resources<'a> {
 
 pub(crate) mod cached {
     use crate::page::Pages;
-    use crate::reader::ReaderContext;
     use crate::xref::XRef;
     use core::ops::Deref;
 
@@ -405,11 +404,10 @@ pub(crate) mod cached {
             //   to the self-lifetime in `pages()`.
             let xref_reference: &'static XRef = unsafe { core::mem::transmute(xref.deref()) };
 
-            let ctx = ReaderContext::new(xref_reference, false);
             let pages = xref_reference
-                .get_with(xref.trailer_data().pages_ref, &ctx)
-                .and_then(|p| Pages::new(&p, &ctx, xref_reference))
-                .or_else(|| Pages::new_brute_force(&ctx, xref_reference))?;
+                .get(xref.trailer_data().pages_ref)
+                .and_then(|p| Pages::new(&p, xref_reference))
+                .or_else(|| Pages::new_brute_force(xref_reference))?;
 
             Some(Self { pages, _xref: xref })
         }
@@ -443,13 +441,17 @@ fn resolve_pages<'a>(
     pages_dict: &Dict<'a>,
     entries: &mut Vec<Page<'a>>,
     ctx: PagesContext<'a>,
-    reader_ctx: &ReaderContext<'a>,
+    xref: &'a XRef,
 ) -> Option<()> {
     let mut visited = FxHashSet::default();
+    // Inline nodes have no identifier, so a cycle through them only shows in their `Kids`.
+    let mut visited_kids = FxHashSet::default();
 
     if let Some(id) = pages_dict.obj_id() {
         visited.insert(id);
     }
+
+    visited_kids.extend(pages_dict.get_ref(KIDS).map(ObjectIdentifier::from));
 
     let mut stack = vec![PageTreeFrame::new(pages_dict, ctx)?];
 
@@ -466,9 +468,7 @@ fn resolve_pages<'a>(
                     continue;
                 }
 
-                reader_ctx
-                    .xref()
-                    .get_with::<Dict<'a>>(id.into(), reader_ctx)
+                xref.get::<Dict<'a>>(id.into())
             }
             MaybeRef::NotRef(object) => object.into_dict(),
         };
@@ -479,13 +479,20 @@ fn resolve_pages<'a>(
 
         match dict.get::<Name<'_>>(TYPE).as_deref() {
             Some(PAGES) => {
+                let kids = dict.get_ref(KIDS).map(ObjectIdentifier::from);
+
+                if kids.is_some_and(|kids| visited_kids.contains(&kids)) {
+                    continue;
+                }
+
                 if let Some(child) = PageTreeFrame::new(&dict, frame.ctx.clone()) {
+                    visited_kids.extend(kids);
                     stack.push(child);
                 }
             }
             // Lenient: treat a missing or unknown `Type` as a page (corpus 0083781).
             _ => {
-                if let Some(page) = Page::new(&dict, &frame.ctx, reader_ctx, false) {
+                if let Some(page) = Page::new(&dict, &frame.ctx, xref, false) {
                     entries.push(page);
                 }
             }
@@ -513,5 +520,43 @@ impl<'a> PageTreeFrame<'a> {
             kids: dict.get::<Array<'a>>(KIDS)?.raw_iter(),
             ctx,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::pdf::Pdf;
+
+    fn page_count(objects: &str) -> usize {
+        let data = format!(
+            "%PDF-1.7\n1 0 obj <</Type/Catalog/Pages 2 0 R>> endobj\n{objects}\ntrailer <</Root 1 0 R>>"
+        );
+
+        Pdf::new(data.into_bytes()).unwrap().pages().len()
+    }
+
+    #[test]
+    fn page_tree_cycle_through_inline_nodes() {
+        let count = page_count(
+            "2 0 obj <</Type/Pages/Kids 3 0 R>> endobj
+3 0 obj [<</Type/Page>> <</Type/Pages/Kids 4 0 R>>] endobj
+4 0 obj [<</Type/Pages/Kids 3 0 R>> <</Type/Pages/Kids 4 0 R>> <</Type/Page>>] endobj",
+        );
+
+        assert_eq!(count, 2);
+    }
+
+    #[test]
+    fn page_tree_nodes_with_shared_kids() {
+        let mut objects = String::from("2 0 obj <</Type/Pages/Kids 3 0 R>> endobj\n");
+
+        for id in 3..43 {
+            let node = format!("<</Type/Pages/Kids {} 0 R>>", id + 1);
+            objects += &format!("{id} 0 obj [{node} {node}] endobj\n");
+        }
+
+        objects += "43 0 obj [<</Type/Page>>] endobj";
+
+        assert_eq!(page_count(&objects), 1);
     }
 }
