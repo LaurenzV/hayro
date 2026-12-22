@@ -1,5 +1,5 @@
-use super::ToRgb;
 use super::icc::ICCProfile;
+use super::{InPlaceError, ToRgb};
 use hayro_syntax::object::Dict;
 use hayro_syntax::object::dict::keys::{RANGE, WHITE_POINT};
 use moxcms::{ColorProfile, Xyzd};
@@ -36,7 +36,7 @@ impl ToRgb for Lab {
         self.profile.convert(input, output)
     }
 
-    fn convert_in_place(&self, input: &mut [u8]) -> Option<()> {
+    fn convert_in_place(&self, input: &mut [u8]) -> Result<(), InPlaceError> {
         self.profile.convert_in_place(input)
     }
 }

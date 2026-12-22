@@ -1,6 +1,6 @@
 use super::mask::decode_mask;
 use super::{DecodeContext, decode_context, decode_u8_samples, fix_image_length, unpack_samples};
-use crate::color::{ColorComponents, ToLuma, ToRgb};
+use crate::color::{ColorComponents, InPlaceError, ToLuma, ToRgb};
 use crate::function::ActiveTransferFunction;
 use crate::x_object::image::ImageXObject;
 use crate::{ImageData, LumaData, RgbData};
@@ -146,15 +146,14 @@ impl<'a, 'b> ImageDecoder<'a, 'b> {
     }
 
     fn convert_to_rgb(&self, mut decoded: Vec<u8>) -> Option<RgbData> {
-        if self
-            .ctx
-            .color_space
-            .convert_in_place(&mut decoded)
-            .is_none()
-        {
-            let mut output = vec![0; self.ctx.width as usize * self.ctx.height as usize * 3];
-            self.ctx.color_space.convert(&decoded, &mut output)?;
-            decoded = output;
+        match self.ctx.color_space.convert_in_place(&mut decoded) {
+            Ok(()) => {}
+            Err(InPlaceError::Unsupported) => {
+                let mut output = vec![0; self.ctx.width as usize * self.ctx.height as usize * 3];
+                self.ctx.color_space.convert(&decoded, &mut output)?;
+                decoded = output;
+            }
+            Err(InPlaceError::Failed) => return None,
         }
 
         Some(RgbData {

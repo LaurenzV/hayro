@@ -1,4 +1,4 @@
-use super::ToRgb;
+use super::{InPlaceError, ToRgb};
 use hayro_syntax::object::Dict;
 use hayro_syntax::object::dict::keys::{BLACK_POINT, GAMMA, MATRIX, WHITE_POINT};
 
@@ -174,11 +174,11 @@ impl ToRgb for CalRgb {
         Some(())
     }
 
-    fn convert_in_place(&self, input: &mut [u8]) -> Option<()> {
+    fn convert_in_place(&self, input: &mut [u8]) -> Result<(), InPlaceError> {
         for input in input.as_chunks_mut::<3>().0 {
             *input = self.convert_pixel(*input);
         }
 
-        Some(())
+        Ok(())
     }
 }

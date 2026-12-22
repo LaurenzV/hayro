@@ -1,4 +1,4 @@
-use super::{ToLuma, ToRgb};
+use super::{InPlaceError, ToLuma, ToRgb};
 use moxcms::{
     ColorProfile, DataColorSpace, InPlaceTransformExecutor, Layout, Transform8BitExecutor,
     TransformOptions,
@@ -138,12 +138,15 @@ impl ToRgb for ICCProfile {
         Some(())
     }
 
-    fn convert_in_place(&self, input: &mut [u8]) -> Option<()> {
+    fn convert_in_place(&self, input: &mut [u8]) -> Result<(), InPlaceError> {
         if !self.is_srgb() {
-            self.transform_in_place_u8()?.transform(input).ok()?;
+            self.transform_in_place_u8()
+                .ok_or(InPlaceError::Unsupported)?
+                .transform(input)
+                .map_err(|_| InPlaceError::Failed)?;
         }
 
-        Some(())
+        Ok(())
     }
 }
 
