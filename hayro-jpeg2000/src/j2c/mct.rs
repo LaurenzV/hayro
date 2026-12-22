@@ -95,47 +95,34 @@ fn apply_inner_impl<S: Simd>(
     s2: &mut [f32],
 ) {
     let lanes = S::LANES;
-    match transform {
-        WaveletTransform::Irreversible97 => {
-            for ((y0, y1), y2) in s0
-                .chunks_exact_mut(lanes)
-                .zip(s1.chunks_exact_mut(lanes))
-                .zip(s2.chunks_exact_mut(lanes))
-            {
-                let y_0 = F32Vec::from_slice(simd, y0);
-                let y_1 = F32Vec::from_slice(simd, y1);
-                let y_2 = F32Vec::from_slice(simd, y2);
 
-                let i0 = y_2.mul_add(F32Vec::splat(simd, 1.402), y_0);
-                let i1 = y_2.mul_add(
+    for ((s0, s1), s2) in s0
+        .chunks_exact_mut(lanes)
+        .zip(s1.chunks_exact_mut(lanes))
+        .zip(s2.chunks_exact_mut(lanes))
+    {
+        let y0 = F32Vec::from_slice(simd, s0);
+        let y1 = F32Vec::from_slice(simd, s1);
+        let y2 = F32Vec::from_slice(simd, s2);
+
+        let (i0, i1, i2) = match transform {
+            WaveletTransform::Irreversible97 => (
+                y2.mul_add(F32Vec::splat(simd, 1.402), y0),
+                y2.mul_add(
                     F32Vec::splat(simd, -0.71414),
-                    y_1.mul_add(F32Vec::splat(simd, -0.34413), y_0),
-                );
-                let i2 = y_1.mul_add(F32Vec::splat(simd, 1.772), y_0);
+                    y1.mul_add(F32Vec::splat(simd, -0.34413), y0),
+                ),
+                y1.mul_add(F32Vec::splat(simd, 1.772), y0),
+            ),
+            WaveletTransform::Reversible53 => {
+                let i1 = y0 - ((y2 + y1) * 0.25).floor();
 
-                i0.store(y0);
-                i1.store(y1);
-                i2.store(y2);
+                (y2 + i1, i1, y1 + i1)
             }
-        }
-        WaveletTransform::Reversible53 => {
-            for ((y0, y1), y2) in s0
-                .chunks_exact_mut(lanes)
-                .zip(s1.chunks_exact_mut(lanes))
-                .zip(s2.chunks_exact_mut(lanes))
-            {
-                let y_0 = F32Vec::from_slice(simd, y0);
-                let y_1 = F32Vec::from_slice(simd, y1);
-                let y_2 = F32Vec::from_slice(simd, y2);
+        };
 
-                let i1 = y_0 - ((y_2 + y_1) * 0.25).floor();
-                let i0 = y_2 + i1;
-                let i2 = y_1 + i1;
-
-                i0.store(y0);
-                i1.store(y1);
-                i2.store(y2);
-            }
-        }
+        i0.store(s0);
+        i1.store(s1);
+        i2.store(s2);
     }
 }
