@@ -698,5 +698,6 @@
     "id": "pattern_tiling_uncolored_text",
     "svg": true
   },
-  "text_no_explicit_font_quote_operators"
+  "text_no_explicit_font_quote_operators",
+  "ocg_hidden_text_clip"
 ]
