@@ -606,7 +606,7 @@ mod tests {
     use super::{ColorSpace, MAX_COLOR_SPACE_DEPTH};
     use crate::cache::Cache;
     use hayro_syntax::Pdf;
-    use hayro_syntax::object::{Object, ObjectIdentifier};
+    use hayro_syntax::object::{FromBytes, Object, ObjectIdentifier};
     use hayro_test_support::PdfBuilder;
 
     fn color_space_of_chain(len: u32) -> Option<ColorSpace> {
@@ -640,20 +640,26 @@ mod tests {
 
     #[test]
     fn indexed_with_lookup_string_reference() {
-        let pdf = Pdf::new(
-            b"%PDF-1.7\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n\
-2 0 obj\n<< /Type /Pages /Kids [] /Count 0 >>\nendobj\n\
-3 0 obj\n[/Indexed /DeviceRGB 0 4 0 R]\nendobj\n\
-4 0 obj\n<FF0000>\nendobj\n\
-trailer\n<< /Root 1 0 R >>\n%%EOF\n"
-                .to_vec(),
-        )
-        .unwrap();
+        let builder = PdfBuilder::new()
+            .object(4, "[/Indexed /DeviceRGB 0 5 0 R]")
+            .object(5, "<FF0000>");
+
+        let pdf = Pdf::new(builder.build()).unwrap();
         let object = pdf
             .xref()
-            .get::<Object<'_>>(ObjectIdentifier::new(3, 0))
+            .get::<Object<'_>>(ObjectIdentifier::new(4, 0))
             .unwrap();
 
         assert!(ColorSpace::new(object, &Cache::new()).is_some());
+    }
+
+    #[test]
+    fn color_with_missing_components() {
+        for name in [&b"/DeviceRGB"[..], b"/Pattern"] {
+            let color_space =
+                ColorSpace::new(Object::from_bytes(name).unwrap(), &Cache::new()).unwrap();
+
+            color_space.to_rgba(&[1.0], 1.0);
+        }
     }
 }

@@ -142,4 +142,12 @@ mod tests {
         assert_eq!(func.eval_one(&[0.5]), Some(vec![15.0]));
         assert_eq!(func.eval_one(&[1.0]), Some(vec![20.0]));
     }
+
+    #[test]
+    fn reversed_domain() {
+        let dict = Dict::from_bytes(b"<< /FunctionType 2 /Domain [1 0] /N 1 >>").unwrap();
+        let func = Function::new(&Object::Dict(dict)).unwrap();
+
+        func.eval_one(&[0.5]).unwrap();
+    }
 }
