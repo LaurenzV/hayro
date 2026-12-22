@@ -1,6 +1,6 @@
 use crate::{Renderer, convert_fill_rule, max_scale};
 use hayro_interpret::{DrawMode, DrawProps, FillRule, StrokeProps};
-use kurbo::{BezPath, Rect, Shape};
+use kurbo::{BezPath, PathEl, Rect, Shape};
 use std::f64::consts::SQRT_2;
 use vello_cpu::RenderContext;
 
@@ -38,7 +38,6 @@ impl Renderer<'_> {
             kurbo::Dashes::new()
         };
 
-        // TODO: Degenerate subpaths shouldn't be painted with square caps (ISO 32000-2 8.5.3.2).
         let stroke = kurbo::Stroke {
             width: line_width as f64,
             join,
@@ -109,6 +108,11 @@ impl Renderer<'_> {
             DrawMode::Fill(f) => {
                 Self::fill_path(self, path, props, *f);
             }
+            // PDF paints no square caps on zero-length subpaths (ISO 32000-2 8.5.3.2), kurbo does.
+            DrawMode::Stroke(s) if s.line_cap == kurbo::Cap::Square => {
+                let path = without_zero_length_subpaths(path);
+                Self::stroke_path(self, &path, props, s, false);
+            }
             DrawMode::Stroke(s) => {
                 Self::stroke_path(self, path, props, s, false);
             }
@@ -135,8 +139,20 @@ impl Renderer<'_> {
     }
 }
 
+fn without_zero_length_subpaths(path: &BezPath) -> BezPath {
+    path.elements()
+        .chunk_by(|_, next| !matches!(next, PathEl::MoveTo(_)))
+        .filter(|subpath| {
+            let bbox = BezPath::from_vec(subpath.to_vec()).control_box();
+            bbox.width() > 0.0 || bbox.height() > 0.0
+        })
+        .flatten()
+        .copied()
+        .collect()
+}
+
 fn single_segment_outline(path: &BezPath, stroke: &kurbo::Stroke) -> Option<BezPath> {
-    use kurbo::{Cap, PathEl};
+    use kurbo::Cap;
 
     if !stroke.dash_pattern.is_empty() || stroke.start_cap != stroke.end_cap {
         return None;

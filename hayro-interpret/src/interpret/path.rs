@@ -67,7 +67,7 @@ impl CurrentPath {
 
     pub(crate) fn close(&mut self) {
         // Avoids artifacts (issue 157), though it causes odd lines in pdftc_900k_0907.
-        if self.path.elements().last() != Some(&PathEl::ClosePath) && !self.path.is_empty() {
+        if !matches!(self.path.elements().last(), None | Some(PathEl::ClosePath)) {
             self.path.close_path();
             self.last_point = self.sub_path_start;
         }
