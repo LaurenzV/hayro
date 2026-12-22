@@ -125,7 +125,9 @@ impl<'a> SvgRenderer<'a> {
     // Defs are written in `finish`, so this first runs `f` on a throwaway writer to register them.
     fn with_dummy(&mut self, f: impl FnOnce(&mut Self)) {
         let mut old_xml = std::mem::replace(&mut self.xml, XmlWriter::new(Options::default()));
+        let old_clips = std::mem::take(&mut self.active_clips);
         f(self);
+        self.active_clips = old_clips;
         std::mem::swap(&mut self.xml, &mut old_xml);
     }
 
@@ -509,5 +511,53 @@ trailer << /Root 1 0 R >>\n%%EOF"
         );
 
         assert!(svg.contains("background-color: rgba(255, 0, 0, 0.2);"));
+    }
+
+    #[test]
+    fn tiling_pattern_inside_clip() {
+        let pdf = Pdf::new(
+            b"%PDF-1.4\n\
+1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n\
+2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj\n\
+3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents 4 0 R \
+/Resources << /Pattern << /P 5 0 R >> >> >> endobj\n\
+4 0 obj << /Length 86 >>\nstream\n\
+q 10 10 180 180 re W n /Pattern cs /P scn 0 0 200 200 re f 1 .4 0 rg 0 0 200 16 re f Q\n\
+endstream endobj\n\
+5 0 obj << /Type /Pattern /PatternType 1 /PaintType 1 /TilingType 1 \
+/BBox [0 0 40 40] /XStep 40 /YStep 40 /Resources << >> /Length 42 >>\nstream\n\
+0 0 20 20 re W n 0 .4 .8 rg 0 0 40 40 re f\n\
+endstream endobj\n\
+trailer << /Root 1 0 R >>\n%%EOF"
+                .to_vec(),
+        )
+        .unwrap();
+        let svg = convert(
+            &pdf.pages()[0],
+            &RenderCache::new(),
+            &InterpreterSettings::default(),
+            &SvgRenderSettings::default(),
+        );
+
+        fn clip_refs(svg: &str) -> Vec<&str> {
+            svg.split("clip-path=\"url(#")
+                .skip(1)
+                .map(|s| s.split_once(')').unwrap().0)
+                .collect()
+        }
+
+        let (page, rest) = svg.split_once(r#"<defs id="clip-path">"#).unwrap();
+        let (clips, patterns) = rest.split_once("</defs>").unwrap();
+        let [outer, bbox, inner]: [&str; 3] = clips
+            .split("<clipPath id=\"")
+            .skip(1)
+            .map(|s| s.split_once('"').unwrap().0)
+            .collect::<Vec<_>>()
+            .try_into()
+            .unwrap();
+
+        assert_eq!(clip_refs(page), [outer, outer]);
+        assert_eq!(clip_refs(patterns), [inner]);
+        assert_eq!(clip_refs(clips), [bbox]);
     }
 }
