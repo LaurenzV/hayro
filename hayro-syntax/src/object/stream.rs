@@ -126,12 +126,8 @@ impl<'a> Stream<'a> {
     }
 
     pub(super) fn read(r: &mut Reader<'a>, dict: Dict<'a>) -> Option<Self> {
-        // The length can't be a stream, and trying to read one could recurse endlessly.
-        let length = dict
-            .get_raw(LENGTH)
-            .and_then(|length| dict.origin().resolve_direct(length)?.cast::<u32>());
-        let data = length
-            .and_then(|length| r.attempt(|r| read_data(r, length as usize)))
+        let data = stream_length(&dict)
+            .and_then(|length| r.attempt(|r| read_data(r, length)))
             .or_else(|| find_data(r))?;
 
         Some(Self { dict, data })
@@ -293,6 +289,19 @@ pub(crate) fn skip_stream_start(r: &mut Reader<'_>) -> Option<()> {
     r.read_eol()
 }
 
+pub(crate) fn stream_length(dict: &Dict<'_>) -> Option<usize> {
+    // The length can't be a stream, and trying to read one could recurse endlessly.
+    let length = dict.origin().resolve_direct(dict.get_raw(LENGTH)?)?;
+    Some(length.cast::<u32>()? as usize)
+}
+
+pub(crate) fn trim_stream_end(mut data: &[u8]) -> &[u8] {
+    while data.last().copied().is_some_and(is_white_space_character) {
+        data = &data[..data.len() - 1];
+    }
+    data
+}
+
 struct FiltersAndParams<'a> {
     filters: SmallVec<[Filter; 2]>,
     params: SmallVec<[Dict<'a>; 2]>,
@@ -313,21 +322,7 @@ fn find_data<'a>(r: &mut Reader<'a>) -> Option<&'a [u8]> {
     let end = find_needle(tail, b"endstream")?;
     r.skip_bytes(end + b"endstream".len())?;
 
-    Some(&tail[..trim_trailing_ascii_whitespace(&tail[..end])])
-}
-
-fn trim_trailing_ascii_whitespace(data: &[u8]) -> usize {
-    let mut end = data.len();
-
-    while data
-        .get(end.wrapping_sub(1))
-        .copied()
-        .is_some_and(is_white_space_character)
-    {
-        end -= 1;
-    }
-
-    end
+    Some(trim_stream_end(&tail[..end]))
 }
 
 #[cfg(test)]

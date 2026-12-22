@@ -5,18 +5,18 @@ use crate::crypto::{DecryptionError, DecryptionTarget, Decryptor};
 use crate::data::Data;
 use crate::metadata::Metadata;
 use crate::object::dict::keys::{
-    AUTHOR, CATALOG, CREATION_DATE, CREATOR, ENCRYPT, FIRST, ID, INDEX, INFO, KEYWORDS, LENGTH,
-    METADATA, MOD_DATE, N, OBJ_STM, OCPROPERTIES, PAGES, PREV, PRODUCER, ROOT, SIZE, SUBJECT,
-    TITLE, TYPE, VERSION, W, XREF_STM,
+    AUTHOR, CATALOG, CREATION_DATE, CREATOR, ENCRYPT, FIRST, ID, INDEX, INFO, KEYWORDS, METADATA,
+    MOD_DATE, N, OBJ_STM, OCPROPERTIES, PAGES, PREV, PRODUCER, ROOT, SIZE, SUBJECT, TITLE, TYPE,
+    VERSION, W, XREF_STM,
 };
-use crate::object::stream::skip_stream_start;
+use crate::object::stream::{skip_stream_start, stream_length, trim_stream_end};
 use crate::object::{
     self, Array, DateTime, Dict, FromObject, MaybeRef, Name, Object, ObjectIdentifier, Origin,
     Stream,
 };
 use crate::pdf::PdfVersion;
 use crate::reader::Reader;
-use crate::sync::{Arc, FxHashMap, RwLock, RwLockExt};
+use crate::sync::{Arc, FxHashMap, FxHashSet, RwLock, RwLockExt};
 use crate::trivia::is_white_space_character;
 use crate::util::{find_needle, findr_needle};
 use alloc::boxed::Box;
@@ -510,11 +510,15 @@ fn fallback_xref_map_inner<'a>(
 
     let mut last_obj_num = None;
     let mut more_stream_ends = true;
+    let mut more_endstreams = true;
+    let mut next_endstream = None;
+    let mut last_decoded_endstream = None;
+    let mut whitespace = FxHashMap::default();
+    let mut comments_end = 0;
+    let mut stream_after_comments = false;
 
     loop {
         let cur_pos = r.offset();
-
-        let mut old_r = r.clone();
 
         if r.peek_byte().is_some_and(|b: u8| b.is_ascii_digit()) {
             if let Some(obj_id) = ObjectIdentifier::read_header(&mut r) {
@@ -533,7 +537,18 @@ fn fallback_xref_map_inner<'a>(
                 && let Some(dict) = r.attempt(|r| Dict::read(r, origin))
             {
                 let mut stream_data = r.clone();
-                let followed_by_stream = skip_stream_start(&mut stream_data).is_some();
+                stream_data.skip_white_spaces();
+                let followed_by_stream = if stream_data.peek_byte() == Some(b'%') {
+                    if stream_data.offset() < comments_end {
+                        stream_data.jump(comments_end);
+                    } else {
+                        stream_after_comments = skip_stream_start(&mut stream_data).is_some();
+                        comments_end = stream_data.offset();
+                    }
+                    stream_after_comments
+                } else {
+                    skip_stream_start(&mut stream_data).is_some()
+                };
 
                 if dict.contains_key(ROOT) {
                     trailer_dicts.push(dict.clone());
@@ -545,12 +560,53 @@ fn fallback_xref_map_inner<'a>(
                     root_ref = last_obj_num;
                 }
 
+                // Stream data can contain `<<` by chance, which would be probed as a dict.
+                let is_obj_stream = dict_type.as_deref() == Some(OBJ_STM);
+                let mut skip_stream = || {
+                    let length = stream_length(&dict);
+                    if let Some((end, bytes)) =
+                        stream_end_from_length(&stream_data, length, &mut whitespace)
+                    {
+                        r.jump(end);
+                        return is_obj_stream.then_some(bytes);
+                    }
+
+                    let end = more_stream_ends.then(|| find_stream_end(&stream_data))?;
+                    more_stream_ends = end.is_some();
+                    r.jump(end?);
+                    if !is_obj_stream {
+                        return None;
+                    }
+
+                    let start = stream_data.offset();
+                    let end = if r.peek_tag(b"endstream").is_some() {
+                        r.offset()
+                    } else {
+                        // Look past an embedded endobj without skipping later objects in the outer scan.
+                        if more_endstreams && next_endstream.is_none_or(|pos| pos < start) {
+                            next_endstream = find_needle(&data.as_ref()[start..], b"endstream")
+                                .map(|pos| start + pos);
+                            more_endstreams = next_endstream.is_some();
+                        }
+                        let pos = next_endstream?;
+                        if last_decoded_endstream == Some(pos) {
+                            return None;
+                        }
+                        last_decoded_endstream = Some(pos);
+                        pos
+                    };
+                    let bytes = &data.as_ref()[start..end];
+                    let trimmed = trim_stream_end(bytes);
+                    let len = length
+                        .filter(|n| (trimmed.len()..=bytes.len()).contains(n))
+                        .unwrap_or(trimmed.len());
+                    Some(&bytes[..len])
+                };
+
                 if followed_by_stream
-                    && dict_type.as_deref() == Some(OBJ_STM)
-                    && let Some(stream) = Object::read_indirect(&mut old_r, origin)
-                        .and_then(Object::cast::<Stream<'_>>)
+                    && let Some(bytes) = skip_stream()
                     && let Some(last_obj_num) = last_obj_num
-                    && let Some(obj_stream) = ObjectStream::new(&stream)
+                    && let Some(obj_stream) = ObjectStream::new(&Stream::new(bytes, dict))
                 {
                     for (idx, (obj_num, range)) in obj_stream.members.iter().enumerate() {
                         if range.is_none() {
@@ -570,19 +626,6 @@ fn fallback_xref_map_inner<'a>(
                         }
                     }
                 }
-
-                // Stream data can contain `<<` by chance, which would be probed as a dict.
-                if followed_by_stream {
-                    let end = stream_end_from_length(&stream_data, &dict).or_else(|| {
-                        let end = more_stream_ends.then(|| find_stream_end(&stream_data))?;
-                        more_stream_ends = end.is_some();
-                        end
-                    });
-
-                    if let Some(end) = end {
-                        r.jump(end);
-                    }
-                }
             } else {
                 let old_pos = r.offset;
                 r.forward_while(|b| !is_white_space_character(b));
@@ -597,29 +640,23 @@ fn fallback_xref_map_inner<'a>(
         }
     }
 
-    let mut trailer_dict = None;
-
-    for dict in trailer_dicts {
+    let mut trailer_pos = None;
+    let mut checked_roots = FxHashSet::default();
+    let mut stream_roots = FxHashMap::<u32, Vec<_>>::default();
+    for (pos, dict) in trailer_dicts.iter().enumerate().rev() {
         let Some(root) = dict.get_raw(ROOT) else {
             continue;
         };
 
         let has_catalog = match root {
+            MaybeRef::Ref(r) if !checked_roots.insert(ObjectIdentifier::from(r)) => continue,
             MaybeRef::Ref(r) => match xref_map.get(&r.into()) {
                 Some(EntryType::Normal(offset)) => {
                     read_indirect_at(data, *offset, origin).is_some_and(is_catalog)
                 }
                 Some(EntryType::ObjStream(obj_num, idx)) => {
-                    if let Some(EntryType::Normal(offset)) =
-                        xref_map.get(&ObjectIdentifier::new(*obj_num, 0))
-                        && let Some(stream) = read_indirect_at(data, *offset, origin)
-                            .and_then(Object::cast::<Stream<'_>>)
-                        && let Some(object_stream) = ObjectStream::new(&stream)
-                    {
-                        object_stream.get(*idx, origin).is_some_and(is_catalog)
-                    } else {
-                        false
-                    }
+                    stream_roots.entry(*obj_num).or_default().push((pos, *idx));
+                    continue;
                 }
                 None => false,
             },
@@ -627,10 +664,28 @@ fn fallback_xref_map_inner<'a>(
         };
 
         if has_catalog {
-            trailer_dict = Some(dict);
+            trailer_pos = Some(pos);
+            break;
         }
     }
 
+    // Check each stream once without keeping its decoded data across streams.
+    for (num, roots) in stream_roots {
+        if Some(roots[0].0) > trailer_pos
+            && let Some(EntryType::Normal(offset)) = xref_map.get(&ObjectIdentifier::new(num, 0))
+            && let Some(stream) =
+                read_indirect_at(data, *offset, origin).and_then(Object::cast::<Stream<'_>>)
+            && let Some(objects) = ObjectStream::new(&stream)
+            && let Some((pos, _)) = roots
+                .into_iter()
+                .find(|&(_, idx)| objects.get(idx, origin).is_some_and(is_catalog))
+        {
+            trailer_pos = max(trailer_pos, Some(pos));
+        }
+    }
+
+    let trailer_dict = trailer_pos.map(|pos| trailer_dicts.swap_remove(pos));
+    drop(trailer_dicts);
     let has_encryption = trailer_dict
         .as_ref()
         .is_some_and(|t| t.contains_key(ENCRYPT));
@@ -680,13 +735,33 @@ fn read_indirect_at<'a>(
     Object::read_indirect(&mut r, origin.with_id(id))
 }
 
-fn stream_end_from_length(data: &Reader<'_>, dict: &Dict<'_>) -> Option<usize> {
+fn stream_end_from_length<'a>(
+    data: &Reader<'a>,
+    length: Option<usize>,
+    whitespace: &mut FxHashMap<usize, usize>,
+) -> Option<(usize, &'a [u8])> {
     let mut r = data.clone();
-    r.read_bytes(dict.get::<u32>(LENGTH)? as usize)?;
-    let _ = r.read_eol();
+    let bytes = r.read_bytes(length?)?;
+    // Unrelated lengths can point anywhere in the same whitespace run.
+    const STRIDE: usize = 256;
+    let first = r.offset().next_multiple_of(STRIDE);
+    let mut end = None;
+    while r.peek_byte().is_some_and(is_white_space_character) {
+        if r.offset().is_multiple_of(STRIDE)
+            && let Some(&cached) = whitespace.get(&r.offset())
+        {
+            end = Some(cached);
+            break;
+        }
+        r.forward();
+    }
+    let end = end.unwrap_or(r.offset());
+    for pos in (first..r.offset()).step_by(STRIDE) {
+        whitespace.insert(pos, end);
+    }
+    r.jump(end);
     r.peek_tag(b"endstream")?;
-
-    Some(r.offset())
+    Some((end, bytes))
 }
 
 // Also stops at `endobj`, so that a stream without `endstream` doesn't hide the objects after it.
@@ -1206,6 +1281,97 @@ mod tests {
             let (xref_map, _) = fallback_xref_map(&data, b"");
             assert!(xref_map.contains_key(&ObjectIdentifier::new(2, 0)));
             assert!(xref_map.contains_key(&ObjectIdentifier::new(3, 0)));
+        }
+
+        let data = PdfData::from(
+            b"2 0 obj << /Type /ObjStm /Length 6 /N 1 /First 4 >> stream\n3 0 42\nendobj\n\
+              4 0 obj << /Type /Catalog /Pages 1 0 R >> endobj\n\
+              5 0 obj << /Length 3 >> stream\nabc\nendstream\nendobj\ntrailer << /Root 4 0 R >>"
+                .to_vec(),
+        );
+        let (map, trailer) = fallback_xref_map(&data, b"");
+        assert!(map.contains_key(&ObjectIdentifier::new(4, 0)));
+        assert!(map.contains_key(&ObjectIdentifier::new(5, 0)));
+        assert!(matches!(trailer, Some(XRefInput::TrailerDictData(_))));
+        assert_eq!(
+            fallback(data, b"").unwrap().root_id(),
+            ObjectIdentifier::new(4, 0)
+        );
+    }
+
+    #[test]
+    fn fallback_percent_in_string_before_object_stream() {
+        for value in ["( <<>> % )", "[(100%)]"] {
+            let data = format!(
+                "1 0 obj {value} endobj 2 0 obj << /Type /ObjStm /Length 6 /N 1 /First 4 >> stream\n3 0 42\nendstream\nendobj"
+            );
+            let (map, _) = fallback_xref_map(&data.into_bytes().into(), b"");
+            assert_eq!(
+                map[&ObjectIdentifier::new(3, 0)],
+                EntryType::ObjStream(2, 0)
+            );
+        }
+    }
+
+    #[test]
+    fn fallback_endobj_in_object_stream() {
+        let endobj = "3 0 4 10 (endobj)  << /Pages 1 0 R >>";
+        for (body, length) in [
+            (endobj, "5 0 R"),
+            (endobj, "37"),
+            ("3 0 4 12 (endstream) << /Pages 1 0 R >>", "39"),
+        ] {
+            let data = format!(
+                "2 0 obj << /Type /ObjStm /Length {length} /N 2 /First 9 >> stream\n\
+                 {body} \t\nendstream\nendobj\n5 0 obj {} endobj\ntrailer << /Root 4 0 R >>",
+                body.len()
+            );
+            let data = PdfData::from(data.into_bytes());
+            let (map, trailer) = fallback_xref_map(&data, b"");
+            assert_eq!(
+                map.get(&ObjectIdentifier::new(4, 0)),
+                Some(&EntryType::ObjStream(2, 1))
+            );
+            assert!(matches!(trailer, Some(XRefInput::TrailerDictData(_))));
+        }
+    }
+
+    #[test]
+    fn fallback_last_valid_trailer_across_object_streams() {
+        let data = PdfData::from(
+            b"1 0 obj << /Pages 8 0 R >> endobj\n\
+              2 0 obj << /Type /ObjStm /N 2 /First 8 >> stream\n3 0 4 3 42 << /Pages 8 0 R >>\nendstream\nendobj\n\
+              5 0 obj << /Type /ObjStm /N 1 /First 4 >> stream\n6 0 << /Pages 8 0 R >>\nendstream\nendobj\n\
+              trailer << /Root 1 0 R >>\ntrailer << /Root 4 0 R >>\n\
+              trailer << /Root 6 0 R >>\ntrailer << /Root 3 0 R >>"
+                .to_vec(),
+        );
+        assert_eq!(
+            fallback(data, b"").unwrap().root_id(),
+            ObjectIdentifier::new(6, 0)
+        );
+    }
+
+    #[test]
+    fn fallback_skips_overlapping_comments() {
+        let data = PdfData::from(b"<<>> % <<>> % <<>> % <<>> %\n1 0 obj null endobj".to_vec());
+        let (map, _) = fallback_xref_map(&data, b"");
+        assert!(map.contains_key(&ObjectIdentifier::new(1, 0)));
+    }
+
+    #[test]
+    fn fallback_encrypted_indirect_length_and_filter() {
+        let pdf = std::fs::read("../tests/pdfs/custom/encrypted_rc4_rev2.pdf").unwrap();
+        for padding in ["\n", " \t\n"] {
+            let mut data = pdf.clone();
+            data.extend(
+                b"\n88 0 obj << /Type /ObjStm /Length 8 0 R /Filter 10 0 R /N 1 /First 4 >> stream\n\
+                  \x54\xd1\xee\xad\xfc\x29\xd3\xc7\x20",
+            );
+            data.extend(padding.as_bytes());
+            data.extend(b"endstream\nendobj\n8 0 obj 9 endobj\n10 0 obj /ASCIIHexDecode endobj");
+            let xref = fallback(data.into(), b"").unwrap();
+            assert_eq!(xref.get::<u32>(ObjectIdentifier::new(9, 0)), Some(0));
         }
     }
 
