@@ -45,8 +45,8 @@ input:focus, select:focus { border-color: var(--accent); box-shadow: 0 0 0 3px v
 .item::before { content: ""; position: absolute; left: 3px; top: 9px; bottom: 9px; width: 3px; border-radius: 3px; background: var(--sev); }
 .item:hover { background: var(--raised); }
 .item.active { background: var(--select); }
-.item .name { font-family: var(--mono); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.item .pixels { grid-column: 1; color: var(--muted); font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.item .name, .tile .name { font-family: var(--mono); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.item .pixels, .tile .pixels { grid-column: 1; color: var(--muted); font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .badge { grid-row: 1 / span 2; grid-column: 2; font: 600 11px var(--mono); padding: 2px 7px; border-radius: 6px; color: var(--sev); background: var(--sev-bg); }
 .sev1 { --sev: var(--d1); --sev-bg: var(--d1-bg); }
 .sev2 { --sev: var(--d2); --sev-bg: var(--d2-bg); }
@@ -80,6 +80,28 @@ figcaption { font-size: 11px; font-weight: 600; letter-spacing: .06em; text-tran
 .footer span { display: inline-flex; gap: 6px; align-items: center; }
 .swatch { width: 10px; height: 10px; border-radius: 3px; background: var(--sev); }
 .empty { color: var(--muted); margin: auto; }
+
+#bar-controls, #sizes, #grid-blink { display: none; }
+main.grid-mode { grid-template-columns: 1fr; }
+main.grid-mode aside, main.grid-mode #heading { display: none; }
+main.grid-mode #bar-controls { display: block; flex: 1; }
+main.grid-mode #sizes { display: inline-flex; }
+main.grid-mode.blink-mode #grid-blink { display: inline-flex; align-items: center; gap: 8px; }
+.bar .controls { padding: 0; border: 0; grid-template-columns: minmax(160px, 320px) auto; justify-content: start; }
+.phase { font-size: 11px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; padding: 3px 9px; border-radius: 6px; background: var(--raised); border: 1px solid var(--border); color: var(--muted); min-width: 84px; text-align: center; }
+.phase.actual { background: var(--accent-bg); border-color: transparent; color: var(--accent); }
+#grid { --tile-min: 280px; --thumb-h: 320px; flex: 1; min-height: 0; overflow-y: auto; padding: 20px; display: grid; grid-template-columns: repeat(auto-fill, minmax(var(--tile-min), 1fr)); gap: 16px; grid-auto-rows: max-content; align-content: start; }
+#grid.size-S { --tile-min: 180px; --thumb-h: 210px; }
+#grid.size-L { --tile-min: 440px; --thumb-h: 520px; }
+.tile { font: inherit; color: inherit; text-align: left; padding: 0; display: flex; flex-direction: column; background: var(--panel); border: 1px solid var(--border); border-radius: 10px; overflow: hidden; cursor: pointer; box-shadow: var(--shadow); }
+.tile.active { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent-bg), var(--shadow); }
+.tile .stripe { height: 4px; background: var(--sev); }
+.tile .thumb { height: var(--thumb-h); background: var(--raised); display: flex; gap: 6px; padding: 10px; }
+.tile .pane { position: relative; flex: 1; min-width: 0; }
+.tile .pane img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; }
+#grid.show-actual .pane .ref.blink, #grid:not(.show-actual) .pane .act.blink { visibility: hidden; }
+.tile .message { margin: 0; flex: 1; overflow: hidden; border-radius: 6px; padding: 8px 10px; font-size: 11px; }
+.tile .caption { display: grid; grid-template-columns: 1fr auto; gap: 2px 10px; align-items: center; padding: 8px 10px 10px; border-top: 1px solid var(--border); }
 </style>
 </head>
 <body>
@@ -102,10 +124,24 @@ figcaption { font-size: 11px; font-weight: 600; letter-spacing: .06em; text-tran
   <section id="view">
     <div class="bar">
       <div class="heading" id="heading"></div>
+      <div id="bar-controls"></div>
+      <div class="segmented" id="layouts">
+        <button data-layout="list">List</button>
+        <button data-layout="grid">Grid</button>
+      </div>
+      <div class="segmented" id="sizes">
+        <button data-size="S">S</button>
+        <button data-size="M">M</button>
+        <button data-size="L">L</button>
+      </div>
       <div class="segmented">
         <button data-mode="side">Side by side</button>
         <button data-mode="diff">Diff</button>
         <button data-mode="blink">Blink</button>
+      </div>
+      <div id="grid-blink">
+        <span class="phase" id="grid-phase"></span>
+        <button id="grid-pause"></button>
       </div>
       <span class="pos" id="pos"></span>
     </div>
@@ -125,9 +161,15 @@ for (const test of data.tests) {
 }
 
 const BLINK_INTERVAL = 500;
-const state = { mode: 'side', filtered: [], index: 0, showActual: false, paused: false, timer: null };
-try { state.mode = localStorage.getItem('hayro-report-mode') || state.mode; } catch (_) {}
+const state = { mode: 'side', layout: 'list', size: 'M', filtered: [], index: 0, showActual: false, paused: false, timer: null };
+try {
+  state.mode = localStorage.getItem('hayro-report-mode') || state.mode;
+  state.layout = localStorage.getItem('hayro-report-layout') || state.layout;
+  state.size = localStorage.getItem('hayro-report-size') || state.size;
+} catch (_) {}
 if (!['side', 'diff', 'blink'].includes(state.mode)) state.mode = 'side';
+if (!['list', 'grid'].includes(state.layout)) state.layout = 'list';
+if (!['S', 'M', 'L'].includes(state.size)) state.size = 'M';
 
 const pageCount = entries.filter(e => e.page && !e.page.missing).length;
 $('stats').innerHTML =
@@ -185,6 +227,13 @@ function renderList() {
 function select(i) {
   if (state.filtered.length === 0) return;
   state.index = Math.max(0, Math.min(state.filtered.length - 1, i));
+  if (state.layout === 'grid') {
+    const tiles = $('grid').children;
+    for (let j = 0; j < tiles.length; j++) tiles[j].classList.toggle('active', j === state.index);
+    tiles[state.index]?.scrollIntoView({ block: 'nearest' });
+    history.replaceState(null, '', '#' + encodeURIComponent(key(state.filtered[state.index])));
+    return;
+  }
   const items = $('list').children;
   for (let j = 0; j < items.length; j++) items[j].classList.toggle('active', j === state.index);
   items[state.index]?.scrollIntoView({ block: 'nearest' });
@@ -229,6 +278,18 @@ function renderView() {
   clearInterval(state.timer);
   state.timer = null;
   document.querySelectorAll('[data-mode]').forEach(b => b.classList.toggle('active', b.dataset.mode === state.mode));
+  document.querySelectorAll('[data-layout]').forEach(b => b.classList.toggle('active', b.dataset.layout === state.layout));
+  document.querySelectorAll('[data-size]').forEach(b => b.classList.toggle('active', b.dataset.size === state.size));
+  const main = document.querySelector('main');
+  main.classList.toggle('grid-mode', state.layout === 'grid');
+  main.classList.toggle('blink-mode', state.mode === 'blink');
+  const controls = document.querySelector('.controls');
+  const home = state.layout === 'grid' ? $('bar-controls') : document.querySelector('aside');
+  if (controls.parentElement !== home) home.prepend(controls);
+  if (state.layout === 'grid') {
+    renderGrid();
+    return;
+  }
   const heading = $('heading');
   const stage = $('stage');
   heading.textContent = '';
@@ -305,7 +366,84 @@ function renderView() {
   fit();
 }
 
+function renderGrid() {
+  const stage = $('stage');
+  stage.textContent = '';
+  $('pos').textContent = `${fmt(state.filtered.length)} pages`;
+  if (state.filtered.length === 0) {
+    stage.innerHTML = '<div class="empty">No failures match the current filter.</div>';
+    return;
+  }
+  const grid = document.createElement('div');
+  grid.id = 'grid';
+  grid.className = `size-${state.size}`;
+  state.filtered.forEach((entry, i) => grid.append(tile(entry, i)));
+  stage.append(grid);
+  grid.children[state.index]?.scrollIntoView({ block: 'nearest' });
+  history.replaceState(null, '', '#' + encodeURIComponent(key(state.filtered[state.index])));
+  showBlink();
+  if (state.mode === 'blink' && !state.paused) state.timer = setInterval(flip, BLINK_INTERVAL);
+}
+
+function tile(entry, i) {
+  const el = document.createElement('button');
+  el.className = `tile ${severity(entry)}` + (i === state.index ? ' active' : '');
+  el.title = label(entry);
+  el.innerHTML = '<div class="stripe"></div><div class="thumb"></div><div class="caption"><span class="name"></span><span class="badge"></span><span class="pixels"></span></div>';
+  el.querySelector('.name').textContent = label(entry);
+  el.querySelector('.badge').textContent = badge(entry);
+  el.querySelector('.badge').title = badgeTitle(entry);
+  el.querySelector('.pixels').textContent = !entry.page ? 'failed without a rendering'
+    : entry.page.missing ? `${missingLabel} reference` : `${fmt(entry.page.pixels)} pixels`;
+  const thumb = el.querySelector('.thumb');
+  const pane = (...images) => {
+    const div = document.createElement('div');
+    div.className = 'pane';
+    div.append(...images);
+    thumb.append(div);
+  };
+  const thumbImg = (src, cls) => {
+    const image = img(src, cls);
+    image.loading = 'lazy';
+    image.decoding = 'async';
+    return image;
+  };
+  const p = entry.page;
+  if (!p) {
+    const pre = document.createElement('pre');
+    pre.className = 'message';
+    pre.textContent = entry.test.message;
+    thumb.append(pre);
+  } else if (p.missing) {
+    pane(thumbImg(p.actual));
+  } else if (state.mode === 'side') {
+    pane(thumbImg(p.reference));
+    pane(thumbImg(p.actual));
+  } else if (state.mode === 'diff') {
+    pane(thumbImg(p.reference, 'dimmed'), thumbImg(p.diff));
+  } else {
+    pane(thumbImg(p.reference, 'ref blink'), thumbImg(p.actual, 'act blink'));
+  }
+  el.onclick = () => {
+    state.index = i;
+    setLayout('list');
+  };
+  return el;
+}
+
+function gridColumns() {
+  const grid = $('grid');
+  return grid ? getComputedStyle(grid).gridTemplateColumns.split(' ').length : 1;
+}
+
 function showBlink() {
+  if (state.layout === 'grid') {
+    $('grid')?.classList.toggle('show-actual', state.showActual);
+    $('grid-phase').textContent = state.showActual ? 'Actual' : 'Reference';
+    $('grid-phase').classList.toggle('actual', state.showActual);
+    $('grid-pause').textContent = state.paused ? 'Play' : 'Pause';
+    return;
+  }
   const fig = $('stage').querySelector('figure');
   if (!fig) return;
   const [reference, actual] = fig.querySelectorAll('img');
@@ -318,6 +456,7 @@ function showBlink() {
 }
 
 function blinking() {
+  if (state.layout === 'grid') return state.mode === 'blink' && state.filtered.length > 0;
   const entry = state.filtered[state.index];
   return state.mode === 'blink' && entry && entry.page && !entry.page.missing;
 }
@@ -345,6 +484,20 @@ function togglePause() {
   if (blinking()) pause(!state.paused);
 }
 
+function setLayout(layout) {
+  state.layout = layout;
+  state.showActual = false;
+  try { localStorage.setItem('hayro-report-layout', layout); } catch (_) {}
+  renderList();
+  renderView();
+}
+
+function setSize(size) {
+  state.size = size;
+  try { localStorage.setItem('hayro-report-size', size); } catch (_) {}
+  renderView();
+}
+
 function setMode(mode) {
   if (mode === 'blink' && state.mode !== 'blink') state.paused = false;
   state.mode = mode;
@@ -353,6 +506,9 @@ function setMode(mode) {
 }
 
 document.querySelectorAll('[data-mode]').forEach(b => b.onclick = () => setMode(b.dataset.mode));
+document.querySelectorAll('[data-layout]').forEach(b => b.onclick = () => setLayout(b.dataset.layout));
+document.querySelectorAll('[data-size]').forEach(b => b.onclick = () => setSize(b.dataset.size));
+$('grid-pause').onclick = togglePause;
 const current = () => state.filtered[state.index] && key(state.filtered[state.index]);
 $('filter').oninput = () => applyFilter(current());
 $('sort').onchange = () => applyFilter(current());
@@ -363,13 +519,25 @@ document.addEventListener('keydown', (e) => {
   const typing = e.target.tagName === 'INPUT';
   if (typing && (e.key === 'Escape' || e.key === 'Enter')) { e.target.blur(); return; }
   if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
-    select(state.index + (e.key === 'ArrowDown' ? 1 : -1));
+    const step = state.layout === 'grid' ? gridColumns() : 1;
+    select(state.index + (e.key === 'ArrowDown' ? step : -step));
     e.preventDefault();
     return;
   }
   if (typing || e.target.tagName === 'SELECT') return;
+  if (state.layout === 'grid' && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) {
+    select(state.index + (e.key === 'ArrowRight' ? 1 : -1));
+    e.preventDefault();
+    return;
+  }
+  if (state.layout === 'grid' && e.key === 'Enter' && state.filtered.length) {
+    setLayout('list');
+    e.preventDefault();
+    return;
+  }
   const modes = { '1': 'side', '2': 'diff', '3': 'blink' };
   if (modes[e.key]) setMode(modes[e.key]);
+  else if (e.key === 'g') setLayout(state.layout === 'grid' ? 'list' : 'grid');
   else if (e.key === ' ') { if (state.mode !== 'blink') setMode('blink'); else togglePause(); e.preventDefault(); }
   else if (e.key === '/') { $('filter').focus(); e.preventDefault(); }
 });
