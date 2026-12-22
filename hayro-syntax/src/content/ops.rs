@@ -1,109 +1,257 @@
 //! Content stream operators.
 
-use crate::content::{INLINE_COLOR_COMPONENTS, Instruction, OperatorTrait, Stack};
+use crate::content::{Instruction, Operand, Operator};
 use crate::object;
-use crate::object::Array;
-use crate::object::Name;
-use crate::object::Number;
-use crate::object::Object;
-use crate::object::Stream;
+use crate::object::{Array, Name, Number, Object, Stream};
 use core::fmt::{Display, Formatter};
 use smallvec::{SmallVec, smallvec};
 
-use crate::content::macros::{op_all, op_impl, op0, op1, op2, op3, op4, op6};
+const INLINE_COLOR_COMPONENTS: usize = 4;
 
-include!("ops_generated.rs");
+macro_rules! operators {
+    ($($code:literal => $name:ident $(<$($l:lifetime),+>)? $(($($operands:tt)+))?,)+) => {
+        $(define_operator!($name $(<$($l),+>)? $(($($operands)+))?);)+
 
-#[derive(Debug, Clone, PartialEq)]
-pub struct StrokeColorNamed<'b, 'a>(
-    pub SmallVec<[Number; INLINE_COLOR_COMPONENTS]>,
-    pub Option<&'b Name<'a>>,
-);
-
-impl Display for StrokeColorNamed<'_, '_> {
-    fn fmt(&self, f: &mut Formatter<'_>) -> core::fmt::Result {
-        fmt_named_color(f, "StrokeColorNamed", &self.0, self.1)
-    }
-}
-
-op_impl!(
-    StrokeColorNamed<'b, 'a>,
-    "SCN",
-    u8::MAX as usize,
-    |stack: &'b Stack<'a>| {
-        let (nums, name) = parse_named_color(stack.as_slice())?;
-        Some(StrokeColorNamed(nums, name))
-    }
-);
-
-#[derive(Debug, PartialEq, Clone)]
-pub struct NonStrokeColorNamed<'b, 'a>(
-    pub SmallVec<[Number; INLINE_COLOR_COMPONENTS]>,
-    pub Option<&'b Name<'a>>,
-);
-
-impl Display for NonStrokeColorNamed<'_, '_> {
-    fn fmt(&self, f: &mut Formatter<'_>) -> core::fmt::Result {
-        fmt_named_color(f, "NonStrokeColorNamed", &self.0, self.1)
-    }
-}
-
-op_impl!(
-    NonStrokeColorNamed<'b, 'a>,
-    "scn",
-    u8::MAX as usize,
-    |stack: &'b Stack<'a>| {
-        let (nums, name) = parse_named_color(stack.as_slice())?;
-        Some(NonStrokeColorNamed(nums, name))
-    }
-);
-
-fn fmt_named_color(
-    f: &mut Formatter<'_>,
-    operator: &str,
-    numbers: &[Number],
-    name: Option<&Name<'_>>,
-) -> core::fmt::Result {
-    f.write_str(operator)?;
-    if !numbers.is_empty() || name.is_some() {
-        f.write_str("(")?;
-        for (index, number) in numbers.iter().enumerate() {
-            if index > 0 {
-                f.write_str(" ")?;
-            }
-            Display::fmt(number, f)?;
+        #[derive(Debug, PartialEq, Clone)]
+        pub enum TypedInstruction<'b, 'a> {
+            $($name($name $(<$($l),+>)?),)+
+            Fallback(&'b Operator<'a>),
         }
-        if let Some(name) = name {
-            if !numbers.is_empty() {
-                f.write_str(" ")?;
+
+        impl<'b, 'a> TypedInstruction<'b, 'a> {
+            #[inline(always)]
+            pub(crate) fn dispatch(instruction: &Instruction<'b, 'a>) -> Option<Self> {
+                let operands = instruction.operands.as_slice();
+
+                Some(match instruction.operator.as_ref() {
+                    $($code => Self::$name(read_operator!(operands, $name $(($($operands)+))?)),)+
+                    _ => Self::Fallback(instruction.operator),
+                })
             }
-            Display::fmt(name, f)?;
         }
-        f.write_str(")")?;
-    }
-    Ok(())
+
+        impl Display for TypedInstruction<'_, '_> {
+            fn fmt(&self, f: &mut Formatter<'_>) -> core::fmt::Result {
+                match self {
+                    $(Self::$name(operator) => Display::fmt(operator, f),)+
+                    Self::Fallback(operator) => write!(f, "Fallback({operator})"),
+                }
+            }
+        }
+    };
 }
 
-fn parse_named_color<'b, 'a>(
-    objects: &'b [Object<'a>],
+macro_rules! define_operator {
+    ($name:ident) => {
+        #[derive(Debug, PartialEq, Clone)]
+        pub struct $name;
+
+        impl Display for $name {
+            fn fmt(&self, f: &mut Formatter<'_>) -> core::fmt::Result {
+                f.write_str(stringify!($name))
+            }
+        }
+    };
+    ($name:ident(..Number)) => {
+        #[derive(Debug, PartialEq, Clone)]
+        pub struct $name(pub SmallVec<[Number; INLINE_COLOR_COMPONENTS]>);
+
+        impl Display for $name {
+            fn fmt(&self, f: &mut Formatter<'_>) -> core::fmt::Result {
+                fmt_operator(f, stringify!($name), self.0.iter().map(|n| n as &dyn Display))
+            }
+        }
+    };
+    ($name:ident<$b:lifetime, $a:lifetime>(..Number, Option<Name>)) => {
+        #[derive(Debug, PartialEq, Clone)]
+        pub struct $name<$b, $a>(
+            pub SmallVec<[Number; INLINE_COLOR_COMPONENTS]>,
+            pub Option<&$b Name<$a>>,
+        );
+
+        impl Display for $name<'_, '_> {
+            fn fmt(&self, f: &mut Formatter<'_>) -> core::fmt::Result {
+                let numbers = self.0.iter().map(|n| n as &dyn Display);
+                let name = self.1.iter().map(|n| n as &dyn Display);
+
+                fmt_operator(f, stringify!($name), numbers.chain(name))
+            }
+        }
+    };
+    ($name:ident $(<$($l:lifetime),+>)? ($($operand:ident: $ty:ty),+)) => {
+        #[derive(Debug, PartialEq, Clone)]
+        pub struct $name $(<$($l),+>)? ($(pub $ty),+);
+
+        impl $(<$($l),+>)? Display for $name $(<$($l),+>)? {
+            fn fmt(&self, f: &mut Formatter<'_>) -> core::fmt::Result {
+                let Self($($operand),+) = self;
+                let operands: &[&dyn Display] = &[$($operand),+];
+
+                fmt_operator(f, stringify!($name), operands.iter().copied())
+            }
+        }
+    };
+}
+
+macro_rules! read_operator {
+    ($operands:ident, $name:ident) => {
+        $name
+    };
+    ($operands:ident, $name:ident(..Number)) => {
+        $name(
+            $operands
+                .iter()
+                .map(Operand::from_object)
+                .collect::<Option<_>>()?,
+        )
+    };
+    ($operands:ident, $name:ident(..Number, Option<Name>)) => {{
+        let (numbers, name) = read_named_color($operands)?;
+        $name(numbers, name)
+    }};
+    ($operands:ident, $name:ident($($operand:ident: $ty:ty),+)) => {{
+        // With garbage operands, prefer those closest to the operator.
+        let count = [$(stringify!($operand)),+].len();
+        let mut operands = $operands[$operands.len().saturating_sub(count)..].iter();
+        $(let $operand = Operand::from_object(operands.next()?)?;)+
+        $name($($operand),+)
+    }};
+}
+
+operators! {
+    b"BX" => BeginCompatibility,
+    b"EX" => EndCompatibility,
+
+    b"q" => SaveState,
+    b"Q" => RestoreState,
+    b"cm" => Transform(a: Number, b: Number, c: Number, d: Number, e: Number, f: Number),
+    b"w" => LineWidth(width: Number),
+    b"J" => LineCap(cap: Number),
+    b"j" => LineJoin(join: Number),
+    b"M" => MiterLimit(limit: Number),
+    b"d" => DashPattern<'b, 'a>(array: &'b Array<'a>, phase: Number),
+    b"ri" => RenderingIntent<'b, 'a>(intent: &'b Name<'a>),
+    b"i" => FlatnessTolerance(flatness: Number),
+    b"gs" => SetGraphicsState<'b, 'a>(name: &'b Name<'a>),
+
+    b"m" => MoveTo(x: Number, y: Number),
+    b"l" => LineTo(x: Number, y: Number),
+    b"c" => CubicTo(x1: Number, y1: Number, x2: Number, y2: Number, x3: Number, y3: Number),
+    b"v" => CubicStartTo(x2: Number, y2: Number, x3: Number, y3: Number),
+    b"y" => CubicEndTo(x1: Number, y1: Number, x3: Number, y3: Number),
+    b"h" => ClosePath,
+    b"re" => RectPath(x: Number, y: Number, width: Number, height: Number),
+
+    b"S" => StrokePath,
+    b"s" => CloseAndStrokePath,
+    b"f" => FillPathNonZero,
+    b"F" => FillPathNonZeroCompatibility,
+    b"f*" => FillPathEvenOdd,
+    b"B" => FillAndStrokeNonZero,
+    b"B*" => FillAndStrokeEvenOdd,
+    b"b" => CloseFillAndStrokeNonZero,
+    b"b*" => CloseFillAndStrokeEvenOdd,
+    b"n" => EndPath,
+
+    b"W" => ClipNonZero,
+    b"W*" => ClipEvenOdd,
+
+    b"CS" => ColorSpaceStroke<'b, 'a>(name: &'b Name<'a>),
+    b"cs" => ColorSpaceNonStroke<'b, 'a>(name: &'b Name<'a>),
+    b"SC" => StrokeColor(..Number),
+    b"SCN" => StrokeColorNamed<'b, 'a>(..Number, Option<Name>),
+    b"sc" => NonStrokeColor(..Number),
+    b"scn" => NonStrokeColorNamed<'b, 'a>(..Number, Option<Name>),
+    b"G" => StrokeColorDeviceGray(gray: Number),
+    b"g" => NonStrokeColorDeviceGray(gray: Number),
+    b"RG" => StrokeColorDeviceRgb(r: Number, g: Number, b: Number),
+    b"rg" => NonStrokeColorDeviceRgb(r: Number, g: Number, b: Number),
+    b"K" => StrokeColorCmyk(c: Number, m: Number, y: Number, k: Number),
+    b"k" => NonStrokeColorCmyk(c: Number, m: Number, y: Number, k: Number),
+
+    b"sh" => Shading<'b, 'a>(name: &'b Name<'a>),
+    b"Do" => XObject<'b, 'a>(name: &'b Name<'a>),
+    b"BI" => InlineImage<'b, 'a>(image: &'b Stream<'a>),
+
+    b"Tc" => CharacterSpacing(spacing: Number),
+    b"Tw" => WordSpacing(spacing: Number),
+    b"Tz" => HorizontalScaling(scale: Number),
+    b"TL" => TextLeading(leading: Number),
+    b"Tf" => TextFont<'b, 'a>(name: &'b Name<'a>, size: Number),
+    b"Tr" => TextRenderingMode(mode: Number),
+    b"Ts" => TextRise(rise: Number),
+
+    b"BT" => BeginText,
+    b"ET" => EndText,
+
+    b"Td" => NextLine(x: Number, y: Number),
+    b"TD" => NextLineAndSetLeading(x: Number, y: Number),
+    b"Tm" => SetTextMatrix(a: Number, b: Number, c: Number, d: Number, e: Number, f: Number),
+    b"T*" => NextLineUsingLeading,
+
+    b"Tj" => ShowText<'b, 'a>(text: &'b object::String<'a>),
+    b"'" => NextLineAndShowText<'b, 'a>(text: &'b object::String<'a>),
+    b"\"" => ShowTextWithParameters<'b, 'a>(
+        word_spacing: Number,
+        character_spacing: Number,
+        text: &'b object::String<'a>
+    ),
+    b"TJ" => ShowTexts<'b, 'a>(array: &'b Array<'a>),
+
+    b"d0" => ColorGlyph(wx: Number, wy: Number),
+    b"d1" => ShapeGlyph(wx: Number, wy: Number, x0: Number, y0: Number, x1: Number, y1: Number),
+
+    b"MP" => MarkedContentPoint<'b, 'a>(tag: &'b Name<'a>),
+    b"DP" => MarkedContentPointWithProperties<'b, 'a>(
+        tag: &'b Name<'a>,
+        properties: &'b Object<'a>
+    ),
+    b"BMC" => BeginMarkedContent<'b, 'a>(tag: &'b Name<'a>),
+    b"BDC" => BeginMarkedContentWithProperties<'b, 'a>(
+        tag: &'b Name<'a>,
+        properties: &'b Object<'a>
+    ),
+    b"EMC" => EndMarkedContent,
+}
+
+fn read_named_color<'b, 'a>(
+    operands: &'b [Object<'a>],
 ) -> Option<(
     SmallVec<[Number; INLINE_COLOR_COMPONENTS]>,
     Option<&'b Name<'a>>,
 )> {
-    let mut nums = smallvec![];
+    let mut numbers = smallvec![];
     let mut name = None;
 
-    for o in objects {
-        match o {
-            Object::Number(n) => nums.push(*n),
+    for operand in operands {
+        match operand {
+            Object::Number(n) => numbers.push(*n),
             Object::Name(n) => name = Some(n),
-            _ => {
-                return None;
-            }
+            _ => return None,
         }
     }
 
-    Some((nums, name))
+    Some((numbers, name))
+}
+
+fn fmt_operator<'a>(
+    f: &mut Formatter<'_>,
+    name: &str,
+    operands: impl Iterator<Item = &'a dyn Display>,
+) -> core::fmt::Result {
+    let mut separator = "(";
+    f.write_str(name)?;
+
+    for operand in operands {
+        write!(f, "{separator}{operand}")?;
+        separator = " ";
+    }
+
+    if separator == " " {
+        f.write_str(")")?;
+    }
+
+    Ok(())
 }
 
 #[cfg(test)]
