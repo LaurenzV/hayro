@@ -101,17 +101,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "brotli"
-version = "9.1.6"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3f0a0059e8bade81e72d4f7f1c4a13f23b8463f325e2c847b0eb144fd795d8d2"
-dependencies = [
- "alloc-no-stdlib",
- "alloc-stdlib",
- "brotli-decompressor",
-]
-
-[[package]]
 name = "brotli-decompressor"
 version = "6.4.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -605,7 +594,7 @@ dependencies = [
 name = "hayro-cmap"
 version = "0.1.2"
 dependencies = [
- "brotli",
+ "brotli-decompressor",
  "hayro-postscript",
 ]
 
@@ -704,6 +693,7 @@ name = "hayro-syntax"
 version = "0.10.0"
 dependencies = [
  "aes",
+ "brotli-decompressor",
  "cbc",
  "hayro-ccitt",
  "hayro-jbig2",

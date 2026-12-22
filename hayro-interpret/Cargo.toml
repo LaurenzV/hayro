@@ -13,7 +13,7 @@ readme = "README.md"
 hayro-cmap = { workspace = true }
 hayro-font = { workspace = true }
 hayro-postscript = { workspace = true }
-hayro-syntax = { workspace = true, features = ["std", "images", "unsafe"] }
+hayro-syntax = { workspace = true, features = ["std", "images", "brotli", "unsafe"] }
 kurbo = { workspace = true }
 smallvec = { workspace = true }
 moxcms = { workspace = true, features = ["in_place"] }
