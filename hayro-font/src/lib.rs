@@ -456,21 +456,17 @@ mod tests {
         use hayro_syntax::Pdf;
         use hayro_syntax::object::Dict;
         use hayro_syntax::object::dict::keys::FONT;
+        use hayro_test_support::PdfBuilder;
         use std::sync::Arc;
 
-        let pdf_bytes = b"%PDF-1.4\n\
-1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n\
-2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj\n\
-3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 200 100]\n\
-  /Resources << /Font <<\n\
-    /F1 << /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>\n\
-    /F2 << /Type /Font /Subtype /Type1 /BaseFont /Symbol >>\n\
-  >> >>\n\
-  /Contents 4 0 R >> endobj\n\
-4 0 obj << /Length 0 >> stream\nendstream\nendobj\n\
-trailer << /Root 1 0 R >>\n%%EOF";
+        let builder = PdfBuilder::with_content(
+            "",
+            "/Font << \
+             /F1 << /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >> \
+             /F2 << /Type /Font /Subtype /Type1 /BaseFont /Symbol >> >>",
+        );
 
-        let pdf = Pdf::new(pdf_bytes.to_vec()).unwrap();
+        let pdf = Pdf::new(builder.build()).unwrap();
         let fonts = pdf.pages()[0]
             .raw()
             .get::<Dict<'_>>(b"Resources")

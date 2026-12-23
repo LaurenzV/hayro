@@ -617,6 +617,7 @@ dependencies = [
  "bitflags",
  "hayro-cmap",
  "hayro-syntax",
+ "hayro-test-support",
  "kurbo",
  "phf",
  "rustc-hash",
