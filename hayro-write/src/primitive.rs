@@ -6,10 +6,9 @@ use hayro_syntax::object::dict::keys::{
     REF, STRUCT_PARENT, STRUCT_PARENTS,
 };
 use hayro_syntax::object::{MaybeRef, Null, Number, Stream};
-use hayro_syntax::object::{Object, array, dict};
-use pdf_writer::{Chunk, Dict, Obj, Ref};
+use hayro_syntax::object::{Object, array};
+use pdf_writer::{Chunk, Obj, Ref};
 use std::ops::Deref;
-use std::ops::DerefMut;
 
 pub(crate) trait WriteDirect {
     fn write_direct(&self, obj: Obj<'_>, _: &mut ExtractionContext<'_>);
@@ -84,7 +83,9 @@ impl WriteDirect for object::Dict<'_> {
     fn write_direct(&self, obj: Obj<'_>, ctx: &mut ExtractionContext<'_>) {
         let mut dict = obj.dict();
 
-        write_dict(self, &mut dict, ctx, &[]);
+        for (name, val) in self.entries() {
+            val.write_direct(dict.insert(pdf_writer::Name(&name)), ctx);
+        }
     }
 }
 
@@ -120,17 +121,23 @@ fn write_stream(stream: &Stream<'_>, chunk: &mut Chunk, id: Ref, ctx: &mut Extra
     let mut obj = chunk.stream(id, &data);
     let dict = stream.dict();
 
-    if stream.filters().first() != Some(&Filter::Crypt) {
-        write_dict(dict, obj.deref_mut(), ctx, &[LENGTH]);
-        return;
+    let has_crypt = stream.filters().first() == Some(&Filter::Crypt);
+
+    for (name, val) in dict.entries() {
+        let name = name.deref();
+
+        if IGNORED_STREAM_KEYS.contains(&name)
+            || (has_crypt && [FILTER, DECODE_PARMS, DP].contains(&name))
+        {
+            continue;
+        }
+
+        val.write_direct(obj.insert(pdf_writer::Name(name)), ctx);
     }
 
-    write_dict(
-        dict,
-        obj.deref_mut(),
-        ctx,
-        &[LENGTH, FILTER, DECODE_PARMS, DP],
-    );
+    if !has_crypt {
+        return;
+    }
 
     for (key, sources) in [(FILTER, &[FILTER][..]), (DECODE_PARMS, &[DECODE_PARMS, DP])] {
         let rest: Vec<_> = sources
@@ -148,7 +155,8 @@ fn write_stream(stream: &Stream<'_>, chunk: &mut Chunk, id: Ref, ctx: &mut Extra
     }
 }
 
-const IGNORE_KEYS: &[&[u8]] = &[
+const IGNORED_STREAM_KEYS: &[&[u8]] = &[
+    LENGTH,
     METADATA,
     STRUCT_PARENT,
     OC,
@@ -160,20 +168,3 @@ const IGNORE_KEYS: &[&[u8]] = &[
     STRUCT_PARENTS,
     OPI,
 ];
-
-fn write_dict(
-    hayro_dict: &dict::Dict<'_>,
-    pdf_dict: &mut Dict<'_>,
-    ctx: &mut ExtractionContext<'_>,
-    skip: &[&[u8]],
-) {
-    for (name, val) in hayro_dict.entries() {
-        if skip.contains(&name.deref()) {
-            continue;
-        }
-
-        if !IGNORE_KEYS.contains(&name.deref()) {
-            val.write_direct(pdf_dict.insert(pdf_writer::Name(name.deref())), ctx);
-        }
-    }
-}

@@ -45,7 +45,7 @@ const XOBJECT_TESTS: &[WriteTest] = &[
 ];
 
 pub(crate) fn tests() -> Vec<Test> {
-    let units: [(&str, fn()); 5] = [
+    let units: [(&str, fn()); 7] = [
         (
             "write::dont_cache_page_references",
             dont_cache_page_references,
@@ -58,6 +58,8 @@ pub(crate) fn tests() -> Vec<Test> {
             "write::write_xobject_preserves_page_group",
             write_xobject_preserves_page_group,
         ),
+        ("write::nested_xobject_names", nested_xobject_names),
+        ("write::type3_char_proc_name", type3_char_proc_name),
         ("write::write_null_objects", write_null_objects),
         (
             "write::write_without_crypt_filters",
@@ -209,6 +211,69 @@ fn write_without_crypt_filters() {
     assert_eq!(
         rc4.decoded().unwrap().as_ref(),
         b"0.6 0 0.6 rg 150 25 60 60 re f"
+    );
+}
+
+fn nested_xobject_names() {
+    let source = load_pdf("pdfs/custom/write_resource_names.pdf");
+
+    for (extract, is_xobject) in [
+        (extract_pages_to_pdf as Extract, false),
+        (extract_pages_as_xobject_to_pdf, true),
+    ] {
+        let pdf = Pdf::new(extract(&source, &[0])).unwrap();
+        let objects = &pdf.pages()[0].resources().x_objects;
+
+        let forms = if is_xobject {
+            objects
+                .get::<Stream>("O1")
+                .unwrap()
+                .dict()
+                .get::<Dict>("Resources")
+                .unwrap()
+                .get::<Dict>("XObject")
+                .unwrap()
+        } else {
+            objects.clone()
+        };
+
+        for name in ["Direct", "Indirect"] {
+            let form = forms.get::<Stream>(name).unwrap();
+            assert_eq!(form.decoded().unwrap().as_ref(), b"/Ref Do");
+            assert!(!form.dict().contains_key("Metadata"));
+            assert_eq!(
+                form.dict()
+                    .data()
+                    .windows(b"/Length".len())
+                    .filter(|w| *w == b"/Length")
+                    .count(),
+                1
+            );
+
+            let children = form
+                .dict()
+                .get::<Dict>("Resources")
+                .unwrap()
+                .get::<Dict>("XObject")
+                .unwrap();
+
+            for name in ["Ref", "Metadata"] {
+                let child = children.get::<Stream>(name).unwrap();
+                assert_eq!(child.decoded().unwrap().as_ref(), b"0 0 10 10 re f");
+            }
+        }
+    }
+}
+
+fn type3_char_proc_name() {
+    let source = load_pdf("pdfs/custom/write_resource_names.pdf");
+    let pdf = Pdf::new(extract_pages_to_pdf(&source, &[0])).unwrap();
+    let font = pdf.pages()[0].resources().fonts.get::<Dict>("F1").unwrap();
+    let procs = font.get::<Dict>("CharProcs").unwrap();
+    let glyph = procs.get::<Stream>("AF").unwrap();
+    assert_eq!(
+        glyph.decoded().unwrap().as_ref(),
+        b"1000 0 d0 0 0 500 500 re f"
     );
 }
 
