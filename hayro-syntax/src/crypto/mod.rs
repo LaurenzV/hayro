@@ -342,12 +342,14 @@ fn file_key_rev56(
     let owner_string = owner_string.get(..48).ok_or(InvalidEncryption)?;
     let user_string = user_string.get(..48).ok_or(InvalidEncryption)?;
 
+    // The user password is checked first because its hash is cheaper and usually the right one.
     let (key_salt, user_key, encrypted_key) =
-        if hash_rev56(password, &owner_string[32..40], user_string, revision) == owner_string[..32]
+        if hash_rev56(password, &user_string[32..40], &[], revision) == user_string[..32] {
+            (&user_string[40..], &[][..], UE)
+        } else if hash_rev56(password, &owner_string[32..40], user_string, revision)
+            == owner_string[..32]
         {
             (&owner_string[40..], user_string, OE)
-        } else if hash_rev56(password, &user_string[32..40], &[], revision) == user_string[..32] {
-            (&user_string[40..], &[][..], UE)
         } else {
             return Err(PasswordProtected);
         };
