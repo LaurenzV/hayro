@@ -6,9 +6,7 @@ use hayro::hayro_interpret::InterpreterSettings;
 use hayro_syntax::Pdf;
 
 const INVALID_PDFS: &[&str] = &[
-    "issue154", "issue180", "issue203", "issue205", "issue206", "issue208", "issue222", "issue224",
-    "issue234", "issue256", "issue323", "issue324", "issue325", "issue351", "issue352", "issue372",
-    "issue389", "issue390", "issue409", "issue54", "issue56", "issue68", "issue716",
+    "issue256", "issue323", "issue351", "issue389", "issue390", "issue54",
 ];
 
 pub(crate) fn tests() -> Vec<Test> {

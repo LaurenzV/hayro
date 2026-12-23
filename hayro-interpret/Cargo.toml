@@ -8,6 +8,8 @@ authors = { workspace = true }
 repository = { workspace = true }
 license = { workspace = true }
 readme = "README.md"
+exclude = ["/tests/"]
+autotests = false
 
 [dependencies]
 hayro-cmap = { workspace = true }
@@ -31,6 +33,10 @@ default = ["embed-fonts", "embed-cmaps"]
 embed-fonts = ["hayro-font/embed-fonts"]
 # Embed the 61 predefined cmaps into the binary. Adds about ~250KB of brotli-encoded data.
 embed-cmaps = ["hayro-cmap/embed-cmaps"]
+
+[[test]]
+name = "tests"
+path = "tests/main.rs"
 
 [lints]
 workspace = true
