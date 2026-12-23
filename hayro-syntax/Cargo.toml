@@ -8,6 +8,8 @@ rust-version = { workspace = true }
 repository = { workspace = true }
 license = { workspace = true }
 readme = "README.md"
+exclude = ["/tests/"]
+autotests = false
 
 [features]
 default = ["std", "images", "brotli"]
@@ -45,3 +47,8 @@ sha2 = "0.11"
 md5 = "0.8"
 aes = "0.9"
 cbc = "0.2"
+hayro-test-support = { workspace = true }
+
+[[test]]
+name = "tests"
+path = "tests/main.rs"

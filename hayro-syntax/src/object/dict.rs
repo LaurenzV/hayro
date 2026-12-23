@@ -1087,4 +1087,17 @@ mod tests {
         let _ = dict.entries().count();
         let _ = format!("{dict:?}");
     }
+
+    #[test]
+    fn many_keys_with_the_same_fx_hash() {
+        let mut data = b"<<".to_vec();
+
+        for i in 0..60_000 {
+            data.extend(b"/\xd3\x08\xa3\x85\x88j?$");
+            data.extend(format!("{i:08x} {i} ").into_bytes());
+        }
+
+        data.extend(b">>");
+        dict_impl(&data).unwrap();
+    }
 }

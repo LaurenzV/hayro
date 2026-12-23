@@ -9,6 +9,7 @@ use std::collections::BTreeMap;
 #[derive(Debug, Clone)]
 pub struct PdfBuilder {
     objects: BTreeMap<u32, Vec<u8>>,
+    compressed_objects: BTreeMap<u32, (u32, u16)>,
     trailer: String,
 }
 
@@ -17,6 +18,7 @@ impl PdfBuilder {
     pub fn new() -> Self {
         Self {
             objects: BTreeMap::new(),
+            compressed_objects: BTreeMap::new(),
             trailer: "/Root 1 0 R".to_string(),
         }
         .catalog("")
@@ -45,6 +47,7 @@ impl PdfBuilder {
 
     /// Add an object, replacing any previous one with the same number.
     pub fn object(mut self, number: u32, body: impl AsRef<[u8]>) -> Self {
+        self.compressed_objects.remove(&number);
         self.objects.insert(number, body.as_ref().to_vec());
         self
     }
@@ -59,33 +62,109 @@ impl PdfBuilder {
         self.object(number, body)
     }
 
+    /// Add an object stream with the given objects, replacing any previous ones with their numbers.
+    pub fn object_stream(mut self, number: u32, objects: &[(u32, &str)]) -> Self {
+        let mut offsets = String::new();
+        let mut bodies = String::new();
+
+        for (index, (object_number, body)) in (0..).zip(objects) {
+            offsets.push_str(&format!("{object_number} {} ", bodies.len()));
+            bodies.push_str(&format!("{body} "));
+            self.objects.remove(object_number);
+            self.compressed_objects
+                .insert(*object_number, (number, index));
+        }
+
+        self.stream(
+            number,
+            &format!(
+                "/Type /ObjStm /N {} /First {}",
+                objects.len(),
+                offsets.len()
+            ),
+            offsets + &bodies,
+        )
+    }
+
     /// Replace the entries of the trailer, to which the size is added.
     pub fn trailer(mut self, entries: &str) -> Self {
         self.trailer = entries.to_string();
         self
     }
 
-    /// Write the file with a cross-reference table.
+    /// Write the file with a cross-reference table, or a stream if there are object streams.
     pub fn build(&self) -> Vec<u8> {
+        let (mut data, offsets) = self.write_objects();
+        let xref_offset = data.len();
+
+        if self.compressed_objects.is_empty() {
+            self.write_xref_table(&mut data, &offsets);
+        } else {
+            self.write_xref_stream(&mut data, &offsets);
+        }
+
+        data.extend(format!("startxref\n{xref_offset}\n%%EOF\n").into_bytes());
+
+        data
+    }
+
+    fn write_objects(&self) -> (Vec<u8>, BTreeMap<u32, usize>) {
         let mut data = b"%PDF-1.7\n".to_vec();
-        let mut xref = "xref\n0 1\n0000000000 65535 f \n".to_string();
+        let mut offsets = BTreeMap::new();
 
         for (number, body) in &self.objects {
-            xref.push_str(&format!("{number} 1\n{:010} 00000 n \n", data.len()));
+            offsets.insert(*number, data.len());
             write_object(&mut data, *number, body);
         }
 
-        let xref_offset = data.len();
-        let size = self.objects.keys().max().map_or(1, |number| number + 1);
-        data.extend(
-            format!(
-                "{xref}trailer\n<< /Size {size} {} >>\nstartxref\n{xref_offset}\n%%EOF\n",
-                self.trailer
-            )
-            .into_bytes(),
-        );
+        (data, offsets)
+    }
 
-        data
+    fn write_xref_table(&self, data: &mut Vec<u8>, offsets: &BTreeMap<u32, usize>) {
+        data.extend(b"xref\n0 1\n0000000000 65535 f \n");
+
+        for (number, offset) in offsets {
+            data.extend(format!("{number} 1\n{offset:010} 00000 n \n").into_bytes());
+        }
+
+        let size = self.next_number();
+        data.extend(format!("trailer\n<< /Size {size} {} >>\n", self.trailer).into_bytes());
+    }
+
+    fn write_xref_stream(&self, data: &mut Vec<u8>, offsets: &BTreeMap<u32, usize>) {
+        let number = self.next_number();
+        let size = number + 1;
+        let mut entries = Vec::new();
+
+        for number in 0..size {
+            let (kind, field_2, field_3) = if let Some(offset) = offsets.get(&number) {
+                (1, *offset as u32, 0)
+            } else if let Some((stream, index)) = self.compressed_objects.get(&number) {
+                (2, *stream, *index)
+            } else {
+                (0, 0, u16::MAX)
+            };
+
+            entries.push(kind);
+            entries.extend(field_2.to_be_bytes());
+            entries.extend(field_3.to_be_bytes());
+        }
+
+        let mut body = format!(
+            "<< /Type /XRef /Size {size} /W [1 4 2] /Length {} {} >>\nstream\n",
+            entries.len(),
+            self.trailer
+        )
+        .into_bytes();
+        body.extend(entries);
+        body.extend(b"\nendstream");
+        write_object(data, number, &body);
+    }
+
+    fn next_number(&self) -> u32 {
+        let numbers = self.objects.keys().chain(self.compressed_objects.keys());
+
+        numbers.max().map_or(1, |number| number + 1)
     }
 }
 

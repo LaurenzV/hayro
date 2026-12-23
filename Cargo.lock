@@ -700,6 +700,7 @@ dependencies = [
  "hayro-ccitt",
  "hayro-jbig2",
  "hayro-jpeg2000",
+ "hayro-test-support",
  "md5",
  "memchr",
  "miniz_oxide 0.9.1",
