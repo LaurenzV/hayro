@@ -25,6 +25,7 @@ This short example shows you how to load a PDF file and iterate over the content
 pages.
 ```rust
 use hayro_syntax::Pdf;
+use hayro_syntax::content::TypedIter;
 use std::path::PathBuf;
 
 // First load the data that constitutes the PDF file.
@@ -43,7 +44,8 @@ let pdf = Pdf::new(data).unwrap();
 // content stream and print them.
 let pages = pdf.pages();
 for page in pages.iter() {
-    let mut ops = page.typed_operations();
+    let content = page.content();
+    let mut ops = TypedIter::new(&content);
 
     while let Some(op) = ops.next() {
         println!("{op}");
