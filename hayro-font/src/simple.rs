@@ -1,6 +1,7 @@
 use crate::generated::{mac_expert, mac_os_roman, mac_roman, standard, win_ansi};
 use hayro_cmap::{BfString, CMap};
 use hayro_syntax::object::dict::keys::*;
+use hayro_syntax::object::dict::names::*;
 use hayro_syntax::object::{Array, Dict, Name, Object};
 use rustc_hash::FxHashMap;
 
@@ -170,6 +171,7 @@ mod tests {
     use super::{SimpleEncoding, Widths};
     use hayro_syntax::Pdf;
     use hayro_syntax::object::Dict;
+    use hayro_syntax::object::dict::keys::FONT;
     use hayro_test_support::PdfBuilder;
 
     fn pdf_with_font(font: &str) -> Pdf {
@@ -180,7 +182,7 @@ mod tests {
 
     fn widths(font: &str) -> Widths {
         let pdf = pdf_with_font(font);
-        let dict = pdf.pages()[0].raw().get::<Dict<'_>>(b"Font").unwrap();
+        let dict = pdf.pages()[0].raw().get::<Dict<'_>>(FONT).unwrap();
 
         Widths::new(&dict, &dict).unwrap()
     }
@@ -204,7 +206,7 @@ mod tests {
     #[test]
     fn differences_after_huge_code() {
         let pdf = pdf_with_font("/Encoding << /Differences [9223372036854775807 /a /b] >>");
-        let dict = pdf.pages()[0].raw().get::<Dict<'_>>(b"Font").unwrap();
+        let dict = pdf.pages()[0].raw().get::<Dict<'_>>(FONT).unwrap();
         let encoding = SimpleEncoding::new(&dict);
 
         assert_eq!(encoding.glyph_name(255, || None), None);

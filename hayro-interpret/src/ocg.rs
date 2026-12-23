@@ -1,4 +1,5 @@
-use hayro_syntax::object::dict::keys::{BASE_STATE, D, OCGS, OCMD, OCPROPERTIES, OFF, ON, P, TYPE};
+use hayro_syntax::object::dict::keys::{BASE_STATE, D, OCGS, OCPROPERTIES, OFF, ON, P, TYPE};
+use hayro_syntax::object::dict::names::{ALL_OFF, ALL_ON, ANY_OFF, ANY_ON, OCMD};
 use hayro_syntax::object::{Array, Dict, Name, ObjectIdentifier};
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -125,10 +126,10 @@ enum OcmdPolicy {
 impl OcmdPolicy {
     fn from_name(name: &[u8]) -> Option<Self> {
         match name {
-            b"AllOn" => Some(Self::AllOn),
-            b"AnyOn" => Some(Self::AnyOn),
-            b"AnyOff" => Some(Self::AnyOff),
-            b"AllOff" => Some(Self::AllOff),
+            ALL_ON => Some(Self::AllOn),
+            ANY_ON => Some(Self::AnyOn),
+            ANY_OFF => Some(Self::AnyOff),
+            ALL_OFF => Some(Self::AllOff),
             _ => None,
         }
     }

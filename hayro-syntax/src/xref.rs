@@ -4,10 +4,11 @@ use crate::PdfData;
 use crate::crypto::{DecryptionError, DecryptionTarget, Decryptor};
 use crate::metadata::Metadata;
 use crate::object::dict::keys::{
-    AUTHOR, CATALOG, CREATION_DATE, CREATOR, ENCRYPT, FIRST, ID, INDEX, INFO, KEYWORDS, LENGTH,
-    METADATA, MOD_DATE, N, OBJ_STM, OCPROPERTIES, PAGES, PREV, PRODUCER, ROOT, SIZE, SUBJECT,
-    TITLE, TYPE, VERSION, W, XREF_STM,
+    AUTHOR, CREATION_DATE, CREATOR, ENCRYPT, FIRST, ID, INDEX, INFO, KEYWORDS, LENGTH, METADATA,
+    MOD_DATE, N, OCPROPERTIES, PAGES, PREV, PRODUCER, ROOT, SIZE, SUBJECT, TITLE, TYPE, VERSION, W,
+    XREF_STM,
 };
+use crate::object::dict::names::{CATALOG, OBJ_STM};
 use crate::object::stream::skip_stream_start;
 use crate::object::{
     self, Array, DateTime, Dict, FromObject, Name, Object, ObjectIdentifier, Origin, Stream,

@@ -3,8 +3,9 @@ use crate::crypto::md5::md5;
 use crate::crypto::rc4::rc4;
 use crate::object;
 use crate::object::dict::keys::{
-    CF, CFM, ENCRYPT_META_DATA, FILTER, IDENTITY, LENGTH, O, OE, P, R, STM_F, STR_F, U, UE, V,
+    CF, CFM, ENCRYPT_META_DATA, FILTER, LENGTH, O, OE, P, R, STM_F, STR_F, U, UE, V,
 };
+use crate::object::dict::names::{AESV2, AESV3, IDENTITY, NONE, STANDARD, V2};
 use crate::object::{Dict, Name, ObjectIdentifier};
 use crate::sync::HashMap;
 use alloc::vec::Vec;
@@ -101,7 +102,7 @@ impl Decryptor {
     fn with_password(dict: &Dict<'_>, id: &[u8], password: &[u8]) -> Result<Self, DecryptionError> {
         let filter = dict.get::<Name<'_>>(FILTER).ok_or(InvalidEncryption)?;
 
-        if filter.deref() != b"Standard" {
+        if filter.deref() != STANDARD {
             return Err(UnsupportedAlgorithm);
         }
 
@@ -179,10 +180,10 @@ enum Cipher {
 impl Cipher {
     fn from_crypt_filter(dict: &Dict<'_>) -> Option<Self> {
         match dict.get::<Name<'_>>(CFM).as_deref() {
-            None | Some(b"None") => Some(Self::Identity),
-            Some(b"V2") => Some(Self::Rc4),
-            Some(b"AESV2") => Some(Self::Aes128),
-            Some(b"AESV3") => Some(Self::Aes256),
+            None | Some(NONE) => Some(Self::Identity),
+            Some(V2) => Some(Self::Rc4),
+            Some(AESV2) => Some(Self::Aes128),
+            Some(AESV3) => Some(Self::Aes256),
             Some(_) => None,
         }
     }

@@ -23,6 +23,7 @@ use hayro_cmap::{BfString, CMap, CMapName};
 use hayro_syntax::object::Name;
 use hayro_syntax::object::dict::keys::SUBTYPE;
 use hayro_syntax::object::dict::keys::*;
+use hayro_syntax::object::dict::names::*;
 use hayro_syntax::object::{Dict, Stream};
 use kurbo::{BezPath, Vec2};
 use outline::{OutlineFont, OutlineSource};
@@ -455,7 +456,7 @@ mod tests {
         };
         use hayro_syntax::Pdf;
         use hayro_syntax::object::Dict;
-        use hayro_syntax::object::dict::keys::FONT;
+        use hayro_syntax::object::dict::keys::{FONT, RESOURCES};
         use hayro_test_support::PdfBuilder;
         use std::sync::Arc;
 
@@ -469,7 +470,7 @@ mod tests {
         let pdf = Pdf::new(builder.build()).unwrap();
         let fonts = pdf.pages()[0]
             .raw()
-            .get::<Dict<'_>>(b"Resources")
+            .get::<Dict<'_>>(RESOURCES)
             .unwrap()
             .get::<Dict<'_>>(FONT)
             .unwrap();

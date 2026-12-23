@@ -9,6 +9,7 @@ use crate::util::hash128;
 use hayro_syntax::object::Name;
 use hayro_syntax::object::Stream;
 use hayro_syntax::object::dict::keys::*;
+use hayro_syntax::object::dict::names::*;
 use hayro_syntax::object::{Dict, Object};
 use hayro_syntax::page::Resources;
 use kurbo::Affine;

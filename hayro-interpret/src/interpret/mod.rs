@@ -14,6 +14,7 @@ use crate::{InterpreterWarning, RenderContent};
 use hayro_syntax::content::TypedIter;
 use hayro_syntax::content::ops::TypedInstruction;
 use hayro_syntax::object::dict::keys::{ANNOTS, AP, AS, F, N, OC, RECT};
+use hayro_syntax::object::dict::names::OFF_STATE;
 use hayro_syntax::object::{Array, Dict, Name, Number, Object, Rect, Stream, dict_or_stream};
 use hayro_syntax::page::{Page, Resources};
 use kurbo::{Affine, Point};
@@ -366,7 +367,7 @@ fn appearance_stream<'a>(annot: &Dict<'a>) -> Option<Stream<'a>> {
         Object::Dict(states) => annot
             .get::<Name<'_>>(AS)
             .and_then(|state| states.get::<Stream<'_>>(state))
-            .or_else(|| states.get::<Stream<'_>>(b"Off")),
+            .or_else(|| states.get::<Stream<'_>>(OFF_STATE)),
         _ => None,
     }
 }
