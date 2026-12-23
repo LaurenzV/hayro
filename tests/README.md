@@ -1,7 +1,8 @@
 # Hayro test suite
 
-This is the test suite for hayro, which mainly aims to ensure there are no regressions
-in rendering when applying changes to the code base (though some tests are for exampled based on fuzzed PDFs and only serve the purpose of ensuring there are no crashes).
+This directory contains the snapshot tests, which render real-world PDFs and compare the pages against reference images. They ensure that there are no regressions in rendering when applying changes to the code base.
+
+Panics, and behavior that a small PDF can show, are covered by unit tests or by the tests in `<crate>/tests/` instead. They build their PDFs with `PdfBuilder` from the `hayro-test-support` crate in `support`.
 
 ## Introduction
 A number of the PDFs that are used as part of the tests can be found inside of the `pdfs` folder. However, the vast majority are not included in this repository. They are hosted on a Cloudflare R2 object storage and the test runner downloads the ones it needs into the `downloads` folder the first time they are required, together with the CJK fallback fonts in the `assets` folder.
@@ -23,8 +24,8 @@ cargo test -p hayro-tests --release
 The test suite uses its own test runner, which runs all tests in parallel and shows the tests that are currently running as well as all failures as they happen. Arguments after `--` select the tests to run and change how they are run:
 
 ```bash
-# Run all tests whose name contains `pdfjs_` or `load::`.
-cargo test -p hayro-tests --release -- pdfjs_ load::
+# Run all tests whose name contains `pdfjs_` or `write::`.
+cargo test -p hayro-tests --release -- pdfjs_ write::
 # Run a single test.
 cargo test -p hayro-tests --release -- --exact raster::pdfjs_alphatrans
 # List the selected tests without running them.
@@ -54,8 +55,7 @@ Check that `ci/references.lock` only differs from `references.lock` for the page
 To also keep the rendered output of every test (the PNGs, SVGs and PDFs) in the `store` folder, pass `--store`.
 
 ## Test types
-There are currently four different categories of tests:
-- Load tests: They ensure that a file can be loaded/rendered without crashing. Those tests should ideally be run in debug mode.
+There are currently three different types of tests:
 - Raster tests: This category makes up the bulk and ensures that PDFs are rasterized correctly.
 - SVG tests: Those tests are for testing `hayro-svg` by rendering the resulting SVGs with `resvg`. A manifest entry is turned into an SVG test by adding `"svg": true` to it.
 - Write tests: Those are for the `hayro-write` crate, which is considered internal. You can ignore those.

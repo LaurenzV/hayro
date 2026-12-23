@@ -5,7 +5,6 @@ use crate::harness::manifest::entries;
 use crate::harness::report::Page;
 use crate::harness::runner::{Outcome, Test};
 use crate::harness::snapshot::{Suite, check, encode_png};
-use hayro::hayro_interpret::InterpreterSettings;
 use hayro::vello_cpu::Pixels;
 use hayro::vello_cpu::color::palette::css::WHITE;
 use hayro::vello_cpu::peniko::ImageAlphaType;
@@ -82,7 +81,7 @@ pub(crate) fn snapshot_test(
         .chain(fallback_fonts())
         .collect();
 
-    Test::with_report(name, files, move || match try_load_pdf(file, password) {
+    Test::new(name, files, move || match try_load_pdf(file, password) {
         Ok(pdf) => test(&pdf),
         Err(err) => (Outcome::Failed(err), vec![]),
     })
@@ -94,8 +93,26 @@ pub(crate) fn render_pdf(
     render_settings: &RenderSettings,
     range: Option<RangeInclusive<usize>>,
 ) -> Vec<RgbaImage> {
-    render_pages(pdf, &interpreter_settings(), render_settings, range)
-        .into_iter()
+    let cache = RenderCache::new();
+    let interpreter_settings = interpreter_settings();
+    let pixmap_settings = PixmapSettings {
+        bg_color: WHITE,
+        ..Default::default()
+    };
+
+    pdf.pages()
+        .iter()
+        .enumerate()
+        .filter(|(idx, _)| range.as_ref().is_none_or(|range| range.contains(idx)))
+        .map(|(_, page)| {
+            hayro::render(
+                page,
+                &cache,
+                &interpreter_settings,
+                render_settings,
+                &pixmap_settings,
+            )
+        })
         .enumerate()
         .map(|(idx, pixmap)| {
             let (width, height) = (u32::from(pixmap.width()), u32::from(pixmap.height()));
@@ -111,26 +128,6 @@ pub(crate) fn render_pdf(
         .collect()
 }
 
-pub(crate) fn render_pages(
-    pdf: &Pdf,
-    settings: &InterpreterSettings,
-    render_settings: &RenderSettings,
-    range: Option<RangeInclusive<usize>>,
-) -> Vec<hayro::vello_cpu::Pixmap> {
-    let cache = RenderCache::new();
-    let pixmap_settings = PixmapSettings {
-        bg_color: WHITE,
-        ..Default::default()
-    };
-
-    pdf.pages()
-        .iter()
-        .enumerate()
-        .filter(|(idx, _)| range.as_ref().is_none_or(|range| range.contains(idx)))
-        .map(|(_, page)| hayro::render(page, &cache, settings, render_settings, &pixmap_settings))
-        .collect()
-}
-
 pub(crate) fn store(file: &str, data: impl FnOnce() -> Vec<u8>) {
     if !args().store {
         return;
@@ -142,14 +139,6 @@ pub(crate) fn store(file: &str, data: impl FnOnce() -> Vec<u8>) {
     }
 
     std::fs::write(path, data()).unwrap();
-}
-
-pub(crate) fn load_pdf(path: &str) -> Pdf {
-    try_load_pdf(path, "").unwrap()
-}
-
-pub(crate) fn read(path: &str) -> Vec<u8> {
-    std::fs::read(WORKSPACE_PATH.join(path)).unwrap()
 }
 
 fn render_svg(pdf: &Pdf, name: &str, range: Option<RangeInclusive<usize>>) -> Vec<RgbaImage> {

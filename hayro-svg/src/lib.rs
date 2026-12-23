@@ -480,34 +480,3 @@ fn hash128<T: Hash + ?Sized>(value: &T) -> u128 {
     value.hash(&mut state);
     state.finish128().as_u128()
 }
-
-#[cfg(test)]
-mod tests {
-    use super::{RenderCache, SvgRenderSettings, convert};
-    use hayro_interpret::InterpreterSettings;
-    use hayro_interpret::hayro_syntax::Pdf;
-
-    #[test]
-    fn background_alpha() {
-        let pdf = Pdf::new(
-            b"%PDF-1.4\n\
-1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n\
-2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj\n\
-3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 10 10] >> endobj\n\
-trailer << /Root 1 0 R >>\n%%EOF"
-                .to_vec(),
-        )
-        .unwrap();
-        let settings = SvgRenderSettings {
-            bg_color: [255, 0, 0, 51],
-        };
-        let svg = convert(
-            &pdf.pages()[0],
-            &RenderCache::new(),
-            &InterpreterSettings::default(),
-            &settings,
-        );
-
-        assert!(svg.contains("background-color: rgba(255, 0, 0, 0.2);"));
-    }
-}
