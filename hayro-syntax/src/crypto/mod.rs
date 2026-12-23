@@ -1,6 +1,7 @@
 //! Ported from pdf.js.
 
 use crate::crypto::DecryptionError::{InvalidEncryption, PasswordProtected, UnsupportedAlgorithm};
+use crate::crypto::md5::md5;
 use crate::crypto::rc4::Rc4;
 use crate::object;
 use crate::object::dict::keys::{
@@ -83,9 +84,13 @@ impl Decryptor {
 
         match cipher {
             Cipher::Identity => Some(data.to_vec()),
-            Cipher::Rc4 => Some(Rc4::new(&self.object_key(id, false)).decrypt(data)),
+            Cipher::Rc4 => {
+                let key = self.object_key(id, b"");
+                let key_length = (self.key.len() + 5).min(key.len());
+                Some(Rc4::new(&key[..key_length]).decrypt(data))
+            }
             Cipher::Aes128 => {
-                let key = self.object_key(id, true).try_into().ok()?;
+                let key = self.object_key(id, b"sAlT");
                 decrypt_aes(data, |iv, data| aes::decrypt_cbc_128(&key, iv, data))
             }
             Cipher::Aes256 => {
@@ -150,16 +155,11 @@ impl Decryptor {
         })
     }
 
-    fn object_key(&self, id: ObjectIdentifier, aes: bool) -> Vec<u8> {
-        let mut input = self.key.clone();
-        input.extend(&id.obj_number.to_le_bytes()[..3]);
-        input.extend(&id.gen_number.to_le_bytes()[..2]);
+    fn object_key(&self, id: ObjectIdentifier, salt: &[u8]) -> [u8; 16] {
+        let object_number = &id.obj_number.to_le_bytes()[..3];
+        let generation_number = &id.gen_number.to_le_bytes()[..2];
 
-        if aes {
-            input.extend(b"sAlT");
-        }
-
-        md5::calculate(&input)[..(self.key.len() + 5).min(16)].to_vec()
+        md5(&[&self.key, object_number, generation_number, salt].concat())
     }
 }
 
@@ -289,11 +289,11 @@ impl StandardRev234<'_> {
             input.extend([0xff; 4]);
         }
 
-        let mut hash = md5::calculate(&input);
+        let mut hash = md5(&input);
 
         if self.revision >= 3 {
             for _ in 0..50 {
-                hash = md5::calculate(&hash[..self.key_length]);
+                hash = md5(&hash[..self.key_length]);
             }
         }
 
@@ -305,17 +305,17 @@ impl StandardRev234<'_> {
             return rc4_rounds(key, &PASSWORD_PADDING, self.rounds()) == self.user_string;
         }
 
-        let hash = md5::calculate(&[&PASSWORD_PADDING[..], self.id].concat());
+        let hash = md5(&[&PASSWORD_PADDING[..], self.id].concat());
 
         self.user_string.get(..16) == Some(rc4_rounds(key, &hash, self.rounds()).as_slice())
     }
 
     fn user_password_from_owner_password(&self, owner_password: &[u8]) -> Vec<u8> {
-        let mut hash = md5::calculate(&pad_password(owner_password));
+        let mut hash = md5(&pad_password(owner_password));
 
         if self.revision >= 3 {
             for _ in 0..50 {
-                hash = md5::calculate(&hash);
+                hash = md5(&hash);
             }
         }
 
