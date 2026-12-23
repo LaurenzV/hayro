@@ -4,6 +4,7 @@ use crate::strip_subset_prefix;
 use bitflags::bitflags;
 use hayro_cmap::CharacterCollection;
 use hayro_syntax::object::dict::keys::*;
+use hayro_syntax::object::dict::names::*;
 use hayro_syntax::object::{Dict, Name};
 
 /// A query for a font.
@@ -78,7 +79,7 @@ impl FallbackFontQuery {
                 .map(|n| n.as_str().to_string()),
             font_stretch: descriptor
                 .get::<Name<'_>>(FONT_STRETCH)
-                .map(|n| FontStretch::from_name(n.as_str()))
+                .map(|n| FontStretch::from_name(&n))
                 .unwrap_or_default(),
             font_weight: descriptor.get::<u32>(FONT_WEIGHT).unwrap_or(400),
             is_fixed_pitch: flags.contains(FontFlags::FIXED_PITCH) && has_uniform_widths(widths),
@@ -135,16 +136,16 @@ pub enum FontStretch {
 }
 
 impl FontStretch {
-    fn from_name(s: &str) -> Self {
-        match s {
-            "UltraCondensed" => Self::UltraCondensed,
-            "ExtraCondensed" => Self::ExtraCondensed,
-            "Condensed" => Self::Condensed,
-            "SemiCondensed" => Self::SemiCondensed,
-            "SemiExpanded" => Self::SemiExpanded,
-            "Expanded" => Self::Expanded,
-            "ExtraExpanded" => Self::ExtraExpanded,
-            "UltraExpanded" => Self::UltraExpanded,
+    fn from_name(name: &[u8]) -> Self {
+        match name {
+            ULTRA_CONDENSED => Self::UltraCondensed,
+            EXTRA_CONDENSED => Self::ExtraCondensed,
+            CONDENSED => Self::Condensed,
+            SEMI_CONDENSED => Self::SemiCondensed,
+            SEMI_EXPANDED => Self::SemiExpanded,
+            EXPANDED => Self::Expanded,
+            EXTRA_EXPANDED => Self::ExtraExpanded,
+            ULTRA_EXPANDED => Self::UltraExpanded,
             _ => Self::Normal,
         }
     }

@@ -2,6 +2,7 @@ use super::{ColorSpace, ToRgb, U8Lookup, convert_with_lookup, u8_to_f32};
 use crate::cache::Cache;
 use crate::function::{Function, MAX_COMPONENTS};
 use hayro_syntax::object::array::ArrayIter;
+use hayro_syntax::object::dict::names::NONE;
 use hayro_syntax::object::{Array, Name, Object};
 use rustc_hash::FxHashMap;
 use std::ops::Deref;
@@ -24,7 +25,7 @@ impl DeviceN {
             .iter::<Name<'_>>()
             .collect::<Vec<_>>();
         let num_components = u8::try_from(names.len()).ok()?;
-        let all_none = names.iter().all(|n| n.deref() == b"None");
+        let all_none = names.iter().all(|n| n.deref() == NONE);
         let alternate_space = ColorSpace::new_nested(iter.next_as::<Object<'_>>()?, cache, depth)?;
         let tint_transform = Function::new(&iter.next_as::<Object<'_>>()?)?;
 
