@@ -1,7 +1,6 @@
 //! Ported from pdf.js.
 
 use crate::crypto::DecryptionError::{InvalidEncryption, PasswordProtected, UnsupportedAlgorithm};
-use crate::crypto::aes::{AES128Cipher, AES256Cipher};
 use crate::crypto::rc4::Rc4;
 use crate::object;
 use crate::object::dict::keys::{
@@ -88,12 +87,12 @@ impl Decryptor {
             Cipher::Identity => Some(data.to_vec()),
             Cipher::Rc4 => Some(Rc4::new(&self.object_key(id, false)).decrypt(data)),
             Cipher::Aes128 => {
-                let (iv, data) = data.split_first_chunk::<16>()?;
-                Some(AES128Cipher::new(&self.object_key(id, true))?.decrypt_cbc(data, iv, true))
+                let key = self.object_key(id, true).try_into().ok()?;
+                decrypt_aes(data, |iv, data| aes::decrypt_cbc_128(&key, iv, data))
             }
             Cipher::Aes256 => {
-                let (iv, data) = data.split_first_chunk::<16>()?;
-                Some(AES256Cipher::new(&self.key)?.decrypt_cbc(data, iv, true))
+                let key = self.key.as_slice().try_into().ok()?;
+                decrypt_aes(data, |iv, data| aes::decrypt_cbc_256(key, iv, data))
             }
         }
     }
@@ -238,6 +237,23 @@ impl CryptFilters {
     }
 }
 
+fn decrypt_aes(data: &[u8], decrypt: impl FnOnce(&[u8; 16], &[u8]) -> Vec<u8>) -> Option<Vec<u8>> {
+    let (iv, data) = data.split_first_chunk()?;
+    let mut decrypted = decrypt(iv, data);
+
+    if let Some(&padding) = decrypted.last()
+        && (1..=16).contains(&padding)
+    {
+        let length = decrypted.len() - usize::from(padding);
+
+        if decrypted[length..].iter().all(|byte| *byte == padding) {
+            decrypted.truncate(length);
+        }
+    }
+
+    Some(decrypted)
+}
+
 struct StandardRev234<'a> {
     revision: u8,
     key_length: usize,
@@ -330,44 +346,34 @@ fn file_key_rev56(
     let owner_string = owner_string.get(..48).ok_or(InvalidEncryption)?;
     let user_string = user_string.get(..48).ok_or(InvalidEncryption)?;
 
-    let (key_salt, user_key, encrypted_key) = if hash_rev56(
-        password,
-        &owner_string[32..40],
-        user_string,
-        revision,
-    )? == owner_string[..32]
-    {
-        (&owner_string[40..], user_string, OE)
-    } else if hash_rev56(password, &user_string[32..40], &[], revision)? == user_string[..32] {
-        (&user_string[40..], &[][..], UE)
-    } else {
-        return Err(PasswordProtected);
-    };
+    let (key_salt, user_key, encrypted_key) =
+        if hash_rev56(password, &owner_string[32..40], user_string, revision) == owner_string[..32]
+        {
+            (&owner_string[40..], user_string, OE)
+        } else if hash_rev56(password, &user_string[32..40], &[], revision) == user_string[..32] {
+            (&user_string[40..], &[][..], UE)
+        } else {
+            return Err(PasswordProtected);
+        };
 
-    let intermediate_key = hash_rev56(password, key_salt, user_key, revision)?;
+    let intermediate_key = hash_rev56(password, key_salt, user_key, revision);
     let encrypted_key = dict
         .get::<object::String<'_>>(encrypted_key)
+        .filter(|key| key.len() == 32)
         .ok_or(InvalidEncryption)?;
 
-    if encrypted_key.len() != 32 {
-        return Err(InvalidEncryption);
-    }
-
-    let cipher = AES256Cipher::new(&intermediate_key).ok_or(InvalidEncryption)?;
-
-    Ok(cipher.decrypt_cbc(&encrypted_key, &[0; 16], false))
+    Ok(aes::decrypt_cbc_256(
+        &intermediate_key,
+        &[0; 16],
+        &encrypted_key,
+    ))
 }
 
-fn hash_rev56(
-    password: &[u8],
-    salt: &[u8],
-    user_key: &[u8],
-    revision: u8,
-) -> Result<[u8; 32], DecryptionError> {
+fn hash_rev56(password: &[u8], salt: &[u8], user_key: &[u8], revision: u8) -> [u8; 32] {
     let hash = sha256::calculate(&[password, salt, user_key].concat());
 
     if revision == 5 {
-        return Ok(hash);
+        return hash;
     }
 
     let mut k = hash.to_vec();
@@ -375,10 +381,10 @@ fn hash_rev56(
     let mut round = 0_u16;
 
     loop {
-        let k1 = [password, &k, user_key].concat().repeat(64);
-        let cipher = AES128Cipher::new(&k[..16]).ok_or(InvalidEncryption)?;
-        let mut e = cipher.encrypt_cbc(&k1, k[16..32].try_into().unwrap());
-        e.truncate(k1.len());
+        let mut e = [password, &k, user_key].concat().repeat(64);
+        let key = k[..16].try_into().unwrap();
+        let iv = k[16..32].try_into().unwrap();
+        aes::encrypt_cbc_128(key, iv, &mut e);
 
         k = match u128::from_be_bytes(e[..16].try_into().unwrap()) % 3 {
             0 => sha256::calculate(&e).to_vec(),
@@ -393,7 +399,7 @@ fn hash_rev56(
         }
     }
 
-    Ok(k[..32].try_into().unwrap())
+    k[..32].try_into().unwrap()
 }
 
 fn rc4_rounds(key: &[u8], data: &[u8], rounds: impl Iterator<Item = u8>) -> Vec<u8> {
@@ -450,5 +456,42 @@ fn pdf_doc_byte(c: char) -> Option<u8> {
             .position(|&b| b == c)
             .map(|i| 0x18 + i as u8)
             .or_else(|| AT_0X80.iter().position(|&b| b == c).map(|i| 0x80 + i as u8)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::aes::decrypt_cbc_128;
+    use super::decrypt_aes;
+    use aes::Aes128;
+    use cbc::Encryptor;
+    use cbc::cipher::{BlockModeEncrypt, KeyIvInit, block_padding::Pkcs7};
+
+    const KEY: [u8; 16] = [1; 16];
+    const IV: [u8; 16] = [2; 16];
+
+    #[test]
+    fn aes_padding() {
+        for length in 0..=33 {
+            let plaintext = vec![b'a'; length];
+            let mut buffer = [0; 48];
+            buffer[..length].copy_from_slice(&plaintext);
+
+            let encrypted = Encryptor::<Aes128>::new(&KEY.into(), &IV.into())
+                .encrypt_padded::<Pkcs7>(&mut buffer, length)
+                .unwrap();
+
+            let data = [&IV, encrypted].concat();
+            let decrypted = decrypt_aes(&data, |iv, data| decrypt_cbc_128(&KEY, iv, data));
+
+            assert_eq!(decrypted.unwrap(), plaintext);
+        }
+    }
+
+    #[test]
+    fn truncated_aes_data() {
+        for length in 0..64 {
+            decrypt_aes(&vec![0; length], |iv, data| decrypt_cbc_128(&KEY, iv, data));
+        }
     }
 }
