@@ -33,7 +33,6 @@ impl<'a> TypedIter<'a> {
     #[allow(clippy::should_implement_trait)]
     pub fn next(&mut self) -> Option<TypedInstruction<'_, 'a>> {
         let op = self.untyped.next()?;
-        // TODO: Explore whether dispatching can be made more efficient.
         match TypedInstruction::dispatch(&op) {
             Some(op) => Some(op),
             // Abort on invalid path operators to avoid drawing garbage, and skip other operators.
