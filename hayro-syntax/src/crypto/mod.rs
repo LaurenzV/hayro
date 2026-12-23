@@ -1,8 +1,6 @@
-//! Ported from pdf.js.
-
 use crate::crypto::DecryptionError::{InvalidEncryption, PasswordProtected, UnsupportedAlgorithm};
 use crate::crypto::md5::md5;
-use crate::crypto::rc4::Rc4;
+use crate::crypto::rc4::rc4;
 use crate::object;
 use crate::object::dict::keys::{
     CF, CFM, ENCRYPT_META_DATA, FILTER, IDENTITY, LENGTH, O, OE, P, R, STM_F, STR_F, U, UE, V,
@@ -87,7 +85,7 @@ impl Decryptor {
             Cipher::Rc4 => {
                 let key = self.object_key(id, b"");
                 let key_length = (self.key.len() + 5).min(key.len());
-                Some(Rc4::new(&key[..key_length]).decrypt(data))
+                Some(rc4(&key[..key_length], data))
             }
             Cipher::Aes128 => {
                 let key = self.object_key(id, b"sAlT");
@@ -405,7 +403,7 @@ fn rc4_rounds(key: &[u8], data: &[u8], rounds: impl Iterator<Item = u8>) -> Vec<
 
     for round in rounds {
         let key = key.iter().map(|byte| byte ^ round).collect::<Vec<_>>();
-        data = Rc4::new(&key).decrypt(&data);
+        data = rc4(&key, &data);
     }
 
     data
