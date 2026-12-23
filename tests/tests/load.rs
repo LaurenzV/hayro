@@ -9,6 +9,68 @@ use hayro_syntax::object::{DateTime, Dict, ObjectIdentifier, Stream};
 use hayro_syntax::{DecryptionError, LoadPdfError, Pdf};
 use std::sync::Barrier;
 
+const INVALID_PDFS: &[&str] = &[
+    "encrypted_oob_length",
+    "issue1051",
+    "issue152",
+    "issue154",
+    "issue156",
+    "issue178",
+    "issue180",
+    "issue182",
+    "issue202",
+    "issue203",
+    "issue205",
+    "issue206",
+    "issue207",
+    "issue208",
+    "issue222",
+    "issue224",
+    "issue234",
+    "issue256",
+    "issue273_180b",
+    "issue323",
+    "issue324",
+    "issue325",
+    "issue351",
+    "issue352",
+    "issue372",
+    "issue388",
+    "issue389",
+    "issue390",
+    "issue409",
+    "issue472",
+    "issue506",
+    "issue513",
+    "issue515",
+    "issue520",
+    "issue538",
+    "issue54",
+    "issue55",
+    "issue56",
+    "issue563",
+    "issue564",
+    "issue577",
+    "issue578",
+    "issue61",
+    "issue63",
+    "issue645",
+    "issue675",
+    "issue676",
+    "issue677",
+    "issue678",
+    "issue679",
+    "issue68",
+    "issue680",
+    "issue681",
+    "issue682",
+    "issue683",
+    "issue684",
+    "issue705",
+    "issue716",
+    "nested_object_streams",
+];
+
 pub(crate) fn tests() -> Vec<Test> {
     let dir = WORKSPACE_PATH.join("pdfs/load");
     let mut files: Vec<_> = std::fs::read_dir(&dir)
@@ -18,7 +80,7 @@ pub(crate) fn tests() -> Vec<Test> {
     files.sort();
 
     let files = files.into_iter().filter_map(|path| {
-        let loader: fn(&[u8]) = match path.extension()?.to_str()? {
+        let loader: fn(&str, &[u8]) = match path.extension()?.to_str()? {
             "pdf" => load_and_render_pdf,
             "jb2" => load_jbig2,
             "jp2" => load_jpeg2000,
@@ -35,7 +97,7 @@ pub(crate) fn tests() -> Vec<Test> {
             format!("load::{stem}"),
             vec![file.clone()],
             move || {
-                loader(&read(&file));
+                loader(&stem, &read(&file));
                 Outcome::Passed
             },
         ))
@@ -68,8 +130,9 @@ pub(crate) fn tests() -> Vec<Test> {
         .collect()
 }
 
-fn load_and_render_pdf(file: &[u8]) {
+fn load_and_render_pdf(name: &str, file: &[u8]) {
     let pdf = Pdf::new(file.to_vec());
+    assert_eq!(pdf.is_err(), INVALID_PDFS.contains(&name));
 
     if let Ok(pdf) = pdf {
         let _pixmaps = render_pages(
@@ -81,7 +144,7 @@ fn load_and_render_pdf(file: &[u8]) {
     }
 }
 
-fn load_jbig2(file: &[u8]) {
+fn load_jbig2(_: &str, file: &[u8]) {
     if let Ok(file) = hayro_jbig2::File::new(file, &hayro_jbig2::DecodeSettings::default()) {
         for page in file.pages() {
             let _ = page.decode();
@@ -89,7 +152,7 @@ fn load_jbig2(file: &[u8]) {
     }
 }
 
-fn load_jpeg2000(file: &[u8]) {
+fn load_jpeg2000(_: &str, file: &[u8]) {
     use image::ImageDecoder;
 
     let settings = DecodeSettings::default();

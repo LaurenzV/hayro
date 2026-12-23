@@ -327,32 +327,27 @@ mod tests {
     use super::{Function, MAX_FUNCTION_DEPTH};
     use hayro_syntax::Pdf;
     use hayro_syntax::object::{Object, ObjectIdentifier};
+    use hayro_test_support::PdfBuilder;
 
-    fn stitching_chain(len: usize) -> Pdf {
-        let mut data = b"%PDF-1.7\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n\
-2 0 obj\n<< /Type /Pages /Kids [] /Count 0 >>\nendobj\n"
-            .to_vec();
-
-        for i in 0..len {
-            let num = 10 + i;
-            let body = if i + 1 == len {
-                "<< /FunctionType 2 /Domain [0 1] /C0 [0] /C1 [1] /N 1 >>".to_string()
-            } else {
-                format!(
-                    "<< /FunctionType 3 /Domain [0 1] /Functions [{} 0 R] /Bounds [] /Encode [0 1] >>",
-                    num + 1
+    fn function_of_chain(len: u32) -> Option<Function> {
+        let last = 10 + len - 1;
+        let pdf = (10..last)
+            .fold(PdfBuilder::new(), |pdf, number| {
+                pdf.object(
+                    number,
+                    format!(
+                        "<< /FunctionType 3 /Domain [0 1] /Functions [{} 0 R] /Bounds [] /Encode [0 1] >>",
+                        number + 1
+                    ),
                 )
-            };
-            data.extend(format!("{num} 0 obj\n{body}\nendobj\n").as_bytes());
-        }
+            })
+            .object(
+                last,
+                "<< /FunctionType 2 /Domain [0 1] /C0 [0] /C1 [1] /N 1 >>",
+            )
+            .build();
 
-        data.extend(b"trailer\n<< /Root 1 0 R >>\n%%EOF\n");
-
-        Pdf::new(data).unwrap()
-    }
-
-    fn function_of_chain(len: usize) -> Option<Function> {
-        let pdf = stitching_chain(len);
+        let pdf = Pdf::new(pdf).unwrap();
         let object = pdf
             .xref()
             .get::<Object<'_>>(ObjectIdentifier::new(10, 0))
@@ -363,10 +358,10 @@ mod tests {
 
     #[test]
     fn nested_functions_up_to_bound() {
-        let function = function_of_chain(MAX_FUNCTION_DEPTH as usize).unwrap();
+        let function = function_of_chain(u32::from(MAX_FUNCTION_DEPTH)).unwrap();
         assert_eq!(function.eval_one(&[0.25]).unwrap().as_slice(), &[0.25]);
 
-        assert!(function_of_chain(MAX_FUNCTION_DEPTH as usize + 1).is_none());
+        assert!(function_of_chain(u32::from(MAX_FUNCTION_DEPTH) + 1).is_none());
     }
 
     #[test]

@@ -36,8 +36,14 @@
   and by importance within each group.
 
 ## Tests
-- Always run in release mode: `cargo test --release -p hayro-tests`. Add `-- --offline` to skip
-  downloads.
+- Test at the lowest level that shows the behavior: unit tests for private code, `<crate>/tests/`
+  (same layout in every crate) for the public API, `tests/` for real-world PDFs and rendering.
+- Only add a test if it covers a panic, a hang or excessive memory use, or if it pins down how valid
+  input is handled. For the former, running the code is enough, don't assert the exact output.
+- Check that a new test fails without the fix.
+- Build PDFs with `PdfBuilder` from `hayro-test-support` instead of adding files where possible.
+- Always run in release mode: `cargo test --release -p <crate>`. For `hayro-tests`, add
+  `-- --offline` to skip downloads.
 - Commits that change rendering also update `tests/references.lock`: run
   `HAYRO_CI=1 cargo test --release -p hayro-tests`, check that only the expected keys changed in
   `tests/ci/references.lock`, then copy it over. CI runs on macOS, so a page can hash differently

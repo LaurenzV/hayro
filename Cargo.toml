@@ -7,6 +7,7 @@ members = [
     "hayro-syntax",
     "hayro-demo",
     "tests",
+    "tests/support",
     "hayro-write",
     "hayro-svg",
     "hayro-jpeg2000",
@@ -38,6 +39,7 @@ hayro-write = { path = "hayro-write", version = "0.11.0", default-features = fal
 hayro-postscript = { path = "hayro-postscript", version = "0.2.0", default-features = false }
 hayro-cmap = { path = "hayro-cmap", version = "0.1.2", default-features = false }
 hayro-font = { path = "hayro-font", version = "0.6.0", default-features = false }
+hayro-test-support = { path = "tests/support" }
 
 ab_glyph_rasterizer = { version = "0.1.10", default-features = false, features = ["std"] }
 bitflags = { version = "2.10" }
