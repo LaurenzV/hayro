@@ -14,9 +14,7 @@ use core::ops::{Deref, RangeInclusive};
 mod aes;
 mod md5;
 mod rc4;
-mod sha256;
-mod sha384;
-mod sha512;
+mod sha2;
 
 /// An error that occurred during decryption.
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
@@ -370,7 +368,7 @@ fn file_key_rev56(
 }
 
 fn hash_rev56(password: &[u8], salt: &[u8], user_key: &[u8], revision: u8) -> [u8; 32] {
-    let hash = sha256::calculate(&[password, salt, user_key].concat());
+    let hash = sha2::sha256(&[password, salt, user_key].concat());
 
     if revision == 5 {
         return hash;
@@ -387,9 +385,9 @@ fn hash_rev56(password: &[u8], salt: &[u8], user_key: &[u8], revision: u8) -> [u
         aes::encrypt_cbc_128(key, iv, &mut e);
 
         k = match u128::from_be_bytes(e[..16].try_into().unwrap()) % 3 {
-            0 => sha256::calculate(&e).to_vec(),
-            1 => sha384::calculate(&e).to_vec(),
-            _ => sha512::calculate(&e).to_vec(),
+            0 => sha2::sha256(&e).to_vec(),
+            1 => sha2::sha384(&e).to_vec(),
+            _ => sha2::sha512(&e).to_vec(),
         };
 
         round += 1;
