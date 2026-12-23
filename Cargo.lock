@@ -721,8 +721,6 @@ version = "0.1.0"
 dependencies = [
  "console",
  "hayro",
- "hayro-jbig2",
- "hayro-jpeg2000",
  "hayro-svg",
  "hayro-syntax",
  "hayro-write",

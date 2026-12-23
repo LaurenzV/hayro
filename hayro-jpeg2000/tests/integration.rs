@@ -112,3 +112,18 @@ fn colr_cielab_31bit() {
 fn icc_invalid() {
     check_output("integration_icc_invalid", reference("main_rgb"));
 }
+
+#[test]
+fn two_channels_without_alpha() {
+    let _ = decode_output("integration_two_channels_without_alpha");
+}
+
+#[test]
+fn palette_num_components() {
+    let decoded = decode_output("integration_palette_num_components").unwrap();
+
+    assert_eq!(
+        (decoded.width, decoded.height, decoded.channels),
+        (119, 101, 3)
+    );
+}
