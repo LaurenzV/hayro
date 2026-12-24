@@ -194,6 +194,10 @@ impl BitPlaneDecodeContext {
             total_bitplanes.saturating_sub(code_block.missing_bit_planes)
         };
 
+        if u32::from(self.bitplanes) > BITPLANE_BIT_SIZE {
+            bail!(DecodingError::TooManyBitplanes);
+        }
+
         self.max_coding_passes = if self.bitplanes == 0 {
             0
         } else {
@@ -435,7 +439,8 @@ impl CoefficientState {
     }
 }
 
-// We only allow 31 bit planes because we need one bit for the sign.
+// The spec allows more bitplanes (T.800 Equation E-2), but we need one bit for the sign. Raising this
+// requires a wider `Coefficient` and `DECODED_BIT_POSITION_MASK`, and a higher `MAX_BITPLANE_COUNT`.
 pub(crate) const BITPLANE_BIT_SIZE: u32 = size_of::<u32>() as u32 * 8 - 1;
 
 #[inline(always)]
