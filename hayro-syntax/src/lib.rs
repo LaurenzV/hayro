@@ -19,6 +19,7 @@ This short example shows you how to load a PDF file and iterate over the content
 pages.
 ```rust
 use hayro_syntax::Pdf;
+use hayro_syntax::content::TypedIter;
 use std::path::PathBuf;
 
 // First load the data that constitutes the PDF file.
@@ -37,7 +38,8 @@ let pdf = Pdf::new(data).unwrap();
 // content stream and print them.
 let pages = pdf.pages();
 for page in pages.iter() {
-    let mut ops = page.typed_operations();
+    let content = page.content();
+    let mut ops = TypedIter::new(&content);
 
     while let Some(op) = ops.next() {
         println!("{op}");
@@ -76,13 +78,14 @@ The supported features include:
 
 extern crate alloc;
 
-pub(crate) mod sync;
+mod sync;
 
 mod data;
-pub(crate) mod filter;
-pub(crate) mod pdf;
-pub(crate) mod trivia;
-pub(crate) mod util;
+mod filter;
+mod pdf;
+mod reader;
+mod trivia;
+mod util;
 
 pub mod content;
 mod crypto;
@@ -95,10 +98,6 @@ pub mod xref;
 // Public only for hayro-interpret.
 #[doc(hidden)]
 pub mod bit_reader;
-#[doc(hidden)]
-pub mod byte_reader;
-#[doc(hidden)]
-pub mod reader;
 
 pub use data::PdfData;
 pub use filter::*;

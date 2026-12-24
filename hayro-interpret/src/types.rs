@@ -1,18 +1,83 @@
 use crate::CacheKey;
 use crate::color::Color;
 use crate::pattern::Pattern;
-use crate::util::hash128;
+use crate::util::{BezPathExt, Float64Ext, hash128};
 use crate::x_object::ImageXObject;
 use crate::x_object::soft_mask::SoftMask;
 use hayro_syntax::object::Stream;
-use kurbo::{Affine, BezPath, Cap, Join};
+use kurbo::{Affine, BezPath, Cap, Join, PathEl, Rect};
 use smallvec::{SmallVec, smallvec};
+use std::ops::{Deref, DerefMut};
+
+/// A path.
+#[derive(Clone, Debug, Default)]
+pub struct Path(BezPath);
+
+impl Path {
+    /// Return the rectangle that the path describes, if it is an axis-aligned one.
+    pub fn as_rect(&self) -> Option<Rect> {
+        let points = match self.elements() {
+            [
+                PathEl::MoveTo(first),
+                PathEl::LineTo(second),
+                PathEl::LineTo(third),
+                PathEl::LineTo(fourth),
+                PathEl::ClosePath,
+            ] => [*first, *second, *third, *fourth, *first],
+            [
+                PathEl::MoveTo(first),
+                PathEl::LineTo(second),
+                PathEl::LineTo(third),
+                PathEl::LineTo(fourth),
+                PathEl::LineTo(last),
+            ] if first.x.is_nearly_equal(last.x) && first.y.is_nearly_equal(last.y) => {
+                [*first, *second, *third, *fourth, *last]
+            }
+            _ => return None,
+        };
+
+        let mut previous_axis = None;
+
+        for edge in points.windows(2) {
+            let same_x = edge[0].x.is_nearly_equal(edge[1].x);
+            let same_y = edge[0].y.is_nearly_equal(edge[1].y);
+
+            if same_x == same_y || previous_axis == Some(same_x) {
+                return None;
+            }
+
+            previous_axis = Some(same_x);
+        }
+
+        Some(self.fast_bounding_box())
+    }
+}
+
+impl From<BezPath> for Path {
+    fn from(path: BezPath) -> Self {
+        Self(path)
+    }
+}
+
+impl Deref for Path {
+    type Target = BezPath;
+
+    fn deref(&self) -> &BezPath {
+        &self.0
+    }
+}
+
+impl DerefMut for Path {
+    fn deref_mut(&mut self) -> &mut BezPath {
+        &mut self.0
+    }
+}
 
 /// A clip path.
 #[derive(Debug, Clone)]
 pub struct ClipPath {
     /// The clipping path.
-    pub path: BezPath,
+    pub path: Path,
     /// The fill rule.
     pub fill: FillRule,
 }
@@ -37,13 +102,18 @@ impl<'a, 'b> StencilImage<'a, 'b> {
         target_dimension: Option<(u32, u32)>,
     ) {
         if let Some(decoded) = self.image_xobject.decoded_mask(target_dimension) {
-            func(decoded.luma, &self.paint);
+            func(decoded, &self.paint);
         }
     }
 
     /// Return the underlying image stream.
     pub fn stream(&self) -> &Stream<'b> {
         self.image_xobject.stream()
+    }
+
+    /// Return the paint used to fill this stencil.
+    pub fn paint(&self) -> &Paint<'a> {
+        &self.paint
     }
 
     // Hidden: clients should use the dimensions of the decoded data.
@@ -247,6 +317,21 @@ pub struct DrawProps<'a> {
     pub blend_mode: BlendMode,
 }
 
+/// The properties of a transparency group.
+#[derive(Clone)]
+pub struct TransparencyGroup<'a> {
+    /// The opacity of the group.
+    pub opacity: f32,
+    /// The soft mask of the group.
+    pub soft_mask: Option<SoftMask<'a>>,
+    /// The blend mode used to composite the group.
+    pub blend_mode: BlendMode,
+    /// Whether the group is isolated.
+    pub isolated: bool,
+    /// Whether the group is a knockout group.
+    pub knockout: bool,
+}
+
 /// Properties for an image drawing operation.
 #[derive(Clone)]
 pub struct ImageDrawProps<'a> {
@@ -265,8 +350,6 @@ pub enum DrawMode {
     Fill(FillRule),
     /// Draw using a stroke.
     Stroke(StrokeProps),
-    /// Draw using both fill and stroke.
-    FillAndStroke(FillRule, StrokeProps),
     /// Invisible text (for text extraction but not visual rendering).
     Invisible,
 }

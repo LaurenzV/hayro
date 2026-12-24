@@ -1,8 +1,11 @@
 use crate::cid::Type0Font;
 use crate::program::FontProgram;
+use crate::standard_font::StandardFont;
 use crate::true_type::TrueTypeFont;
 use crate::type1::Type1Font;
+use crate::{CharCode, GlyphId};
 use hayro_cmap::BfString;
+use kurbo::Vec2;
 use std::rc::Rc;
 
 /// The data and metadata of an outline font.
@@ -24,6 +27,12 @@ pub struct OutlineFontData {
     pub is_monospace: bool,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum OutlineSource {
+    Program(FontProgram),
+    Standard(StandardFont),
+}
+
 #[derive(Debug, Clone)]
 pub(crate) enum OutlineFont {
     Type1(Rc<Type1Font>),
@@ -32,11 +41,63 @@ pub(crate) enum OutlineFont {
 }
 
 impl OutlineFont {
-    pub(crate) fn program(&self) -> FontProgram {
+    pub(crate) fn map_code(&self, code: CharCode) -> GlyphId {
         match self {
-            Self::Type1(t) => t.program(),
-            Self::TrueType(t) => t.program(),
-            Self::Type0(t) => t.program(),
+            Self::Type1(t) => t.map_code(code.as_u8()),
+            Self::TrueType(t) => t.map_code(code.as_u8()),
+            Self::Type0(t) => t.map_code(code),
+        }
+    }
+
+    pub(crate) fn glyph_stretch(&self, glyph: GlyphId, code: CharCode) -> f64 {
+        match self {
+            Self::Type1(t) => t.glyph_stretch(glyph, code.as_u8()),
+            Self::TrueType(t) => t.glyph_stretch(glyph, code.as_u8()),
+            Self::Type0(t) => t.glyph_stretch(glyph, code),
+        }
+    }
+
+    pub(crate) fn code_advance(&self, code: CharCode) -> Vec2 {
+        match self {
+            Self::Type0(t) => t.code_advance(code),
+            _ => Vec2::new(self.advance_width(code).unwrap_or(0.0) as f64, 0.0),
+        }
+    }
+
+    pub(crate) fn advance_width(&self, code: CharCode) -> Option<f32> {
+        match self {
+            Self::Type1(t) => t.glyph_width(code.as_u8()),
+            Self::TrueType(t) => Some(t.glyph_width(code.as_u8())),
+            Self::Type0(t) => Some(t.code_advance(code).x as f32),
+        }
+    }
+
+    pub(crate) fn origin_displacement(&self, code: CharCode) -> Vec2 {
+        match self {
+            Self::Type0(t) => t.origin_displacement(code),
+            Self::Type1(_) | Self::TrueType(_) => Vec2::default(),
+        }
+    }
+
+    pub(crate) fn read_code(&self, bytes: &[u8]) -> Option<CharCode> {
+        match self {
+            Self::Type0(t) => t.read_code(bytes),
+            Self::Type1(_) | Self::TrueType(_) => bytes.first().copied().map(CharCode::single_byte),
+        }
+    }
+
+    pub(crate) fn is_horizontal(&self) -> bool {
+        match self {
+            Self::Type0(t) => t.is_horizontal(),
+            Self::Type1(_) | Self::TrueType(_) => true,
+        }
+    }
+
+    pub(crate) fn source(&self) -> OutlineSource {
+        match self {
+            Self::Type1(t) => t.source(),
+            Self::TrueType(t) => t.source(),
+            Self::Type0(t) => OutlineSource::Program(t.program()),
         }
     }
 
@@ -49,36 +110,23 @@ impl OutlineFont {
         }
     }
 
-    pub(crate) fn char_code_to_unicode(&self, char_code: u32) -> Option<BfString> {
+    pub(crate) fn char_code_to_unicode(&self, char_code: CharCode) -> Option<BfString> {
         match self {
-            Self::Type1(t) => t.char_code_to_unicode(char_code),
-            Self::TrueType(t) => t.char_code_to_unicode(char_code),
+            Self::Type1(t) => t.char_code_to_unicode(char_code.value),
+            Self::TrueType(t) => t.char_code_to_unicode(char_code.value),
             Self::Type0(t) => t.char_code_to_unicode(char_code),
         }
     }
 
-    pub(crate) fn glyph_advance_width(&self, char_code: u32) -> Option<f32> {
-        match self {
-            Self::Type1(t) => t.glyph_width(char_code as u8),
-            Self::TrueType(t) => Some(t.glyph_width(char_code as u8)),
-            Self::Type0(t) => Some(t.code_advance(char_code).x as f32),
-        }
-    }
-
     pub(crate) fn font_data(&self) -> Option<OutlineFontData> {
-        let cache_key = self.program().content_hash();
+        let OutlineSource::Program(program) = self.source() else {
+            return None;
+        };
+        let cache_key = program.content_hash();
 
         match self {
             Self::Type1(_) => None,
-            Self::TrueType(t) => Some(OutlineFontData {
-                data: t.font_data()?,
-                cache_key,
-                postscript_name: t.postscript_name().map(|s| s.to_string()),
-                weight: t.weight(),
-                is_italic: t.is_italic(),
-                is_serif: t.is_serif(),
-                is_monospace: t.is_monospace(),
-            }),
+            Self::TrueType(t) => t.font_data(cache_key),
             Self::Type0(t) => Some(OutlineFontData {
                 data: t.font_data()?,
                 cache_key,

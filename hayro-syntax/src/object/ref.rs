@@ -1,7 +1,5 @@
-use crate::object::ObjectIdentifier;
-use crate::object::ObjectLike;
+use crate::object::{Object, ObjectIdentifier, Origin};
 use crate::reader::Reader;
-use crate::reader::{Readable, ReaderContext, ReaderExt, Skippable};
 use core::fmt::{Debug, Display, Formatter};
 
 /// A reference to an object.
@@ -20,6 +18,19 @@ impl ObjRef {
             obj_number,
             gen_number,
         }
+    }
+
+    #[inline]
+    pub(crate) fn read(r: &mut Reader<'_>) -> Option<Self> {
+        r.attempt(|r| {
+            let obj_number = r.read_integer()?;
+            r.skip_white_spaces();
+            let gen_number = r.read_integer()?;
+            r.skip_white_spaces();
+            r.forward_tag(b"R")?;
+
+            Some(Self::new(obj_number, gen_number))
+        })
     }
 }
 
@@ -41,40 +52,16 @@ impl From<ObjectIdentifier> for ObjRef {
     }
 }
 
-impl Skippable for ObjRef {
-    fn skip(r: &mut Reader<'_>, _: bool) -> Option<()> {
-        r.skip::<u32>(false)?;
-        r.skip_white_spaces();
-        r.skip::<i32>(false)?;
-        r.skip_white_spaces();
-        r.forward_tag(b"R")?;
-
-        Some(())
-    }
-}
-
-impl Readable<'_> for ObjRef {
-    fn read(r: &mut Reader<'_>, _: &ReaderContext<'_>) -> Option<Self> {
-        let obj_ref = r.read_without_context::<u32>()?;
-        r.skip_white_spaces();
-        let gen_num = r.read_without_context::<i32>()?;
-        r.skip_white_spaces();
-        r.forward_tag(b"R")?;
-
-        Some(Self::new(obj_ref, gen_num))
-    }
-}
-
 /// Either an object or a reference to one.
-#[derive(PartialEq, Eq)]
-pub enum MaybeRef<T> {
+#[derive(PartialEq)]
+pub enum MaybeRef<'a> {
     /// A reference to an object.
     Ref(ObjRef),
     /// An object.
-    NotRef(T),
+    NotRef(Object<'a>),
 }
 
-impl<T> MaybeRef<T> {
+impl<'a> MaybeRef<'a> {
     /// If the object is an object reference, return it.
     pub fn as_obj_ref(&self) -> Option<ObjRef> {
         match self {
@@ -82,36 +69,20 @@ impl<T> MaybeRef<T> {
             Self::NotRef(_) => None,
         }
     }
-}
 
-#[allow(private_bounds)]
-impl<'a, T> MaybeRef<T>
-where
-    T: ObjectLike<'a>,
-{
-    pub(crate) fn resolve(self, ctx: &ReaderContext<'a>) -> Option<T> {
-        match self {
-            Self::Ref(r) => ctx.xref().get_with::<T>(r.into(), ctx),
-            Self::NotRef(t) => Some(t),
+    #[inline]
+    pub(crate) fn read(r: &mut Reader<'a>, origin: Origin<'a>) -> Option<Self> {
+        if origin.has_refs()
+            && let Some(obj_ref) = ObjRef::read(r)
+        {
+            return Some(Self::Ref(obj_ref));
         }
+
+        Object::read(r, origin).map(Self::NotRef)
     }
 }
 
-impl<T> TryFrom<MaybeRef<T>> for ObjRef {
-    type Error = ();
-
-    fn try_from(value: MaybeRef<T>) -> Result<Self, Self::Error> {
-        match value {
-            MaybeRef::Ref(r) => Ok(r),
-            MaybeRef::NotRef(_) => Err(()),
-        }
-    }
-}
-
-impl<T> Debug for MaybeRef<T>
-where
-    T: Debug,
-{
+impl Debug for MaybeRef<'_> {
     fn fmt(&self, f: &mut Formatter<'_>) -> core::fmt::Result {
         match self {
             Self::Ref(r) => write!(f, "{r:?}"),
@@ -120,7 +91,7 @@ where
     }
 }
 
-impl<T: Display> Display for MaybeRef<T> {
+impl Display for MaybeRef<'_> {
     fn fmt(&self, f: &mut Formatter<'_>) -> core::fmt::Result {
         match self {
             Self::Ref(value) => Display::fmt(value, f),
@@ -129,108 +100,55 @@ impl<T: Display> Display for MaybeRef<T> {
     }
 }
 
-impl<T> Skippable for MaybeRef<T>
-where
-    T: Skippable,
-{
-    fn skip(r: &mut Reader<'_>, is_content_stream: bool) -> Option<()> {
-        Self::skip_with_depth(r, is_content_stream, 0)
-    }
-
-    fn skip_with_depth(r: &mut Reader<'_>, is_content_stream: bool, depth: usize) -> Option<()> {
-        r.skip::<ObjRef>(is_content_stream)
-            .or_else(|| r.skip_with_depth::<T>(is_content_stream, depth))
-            .map(|_| {})
-    }
-}
-
-impl<'a, T> Readable<'a> for MaybeRef<T>
-where
-    T: Readable<'a>,
-{
-    fn read(r: &mut Reader<'a>, ctx: &ReaderContext<'a>) -> Option<Self> {
-        if let Some(obj) = r.read::<ObjRef>(ctx) {
-            Some(Self::Ref(obj))
-        } else {
-            Some(Self::NotRef(r.read::<T>(ctx)?))
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
-    use crate::object::{MaybeRef, Number, ObjRef};
+    use crate::object::{MaybeRef, Number, ObjRef, Object};
     use crate::reader::Reader;
-    use crate::reader::ReaderExt;
+
+    fn read(data: &str) -> Option<ObjRef> {
+        ObjRef::read(&mut Reader::new(data.as_bytes()))
+    }
 
     #[test]
     fn display() {
         assert_eq!(format!("{}", ObjRef::new(34, 1)), "34 1 R");
-        assert_eq!(format!("{}", MaybeRef::NotRef(Number::from_i32(12))), "12");
+        let number = Object::Number(Number::from_i32(12));
+        assert_eq!(format!("{}", MaybeRef::NotRef(number)), "12");
     }
 
     #[test]
     fn ref_1() {
-        assert_eq!(
-            Reader::new("34 1 R".as_bytes())
-                .read_without_context::<ObjRef>()
-                .unwrap(),
-            ObjRef::new(34, 1)
-        );
+        assert_eq!(read("34 1 R").unwrap(), ObjRef::new(34, 1));
     }
 
     #[test]
     fn ref_trailing() {
-        assert_eq!(
-            Reader::new("256 0 R (hi)".as_bytes())
-                .read_without_context::<ObjRef>()
-                .unwrap(),
-            ObjRef::new(256, 0)
-        );
+        assert_eq!(read("256 0 R (hi)").unwrap(), ObjRef::new(256, 0));
     }
 
     #[test]
     fn ref_invalid_1() {
-        assert!(
-            Reader::new("256 R".as_bytes())
-                .read_without_context::<ObjRef>()
-                .is_none()
-        );
+        assert!(read("256 R").is_none());
     }
 
     #[test]
     fn ref_invalid_2() {
-        assert!(
-            Reader::new("256 257".as_bytes())
-                .read_without_context::<ObjRef>()
-                .is_none()
-        );
+        assert!(read("256 257").is_none());
     }
 
     #[test]
     fn ref_above_i32_max() {
         assert_eq!(
-            Reader::new("2147483648 0 R".as_bytes())
-                .read_without_context::<ObjRef>()
-                .unwrap(),
+            read("2147483648 0 R").unwrap(),
             ObjRef::new(2_147_483_648, 0)
         );
-        assert_eq!(
-            Reader::new("4294967295 0 R".as_bytes())
-                .read_without_context::<ObjRef>()
-                .unwrap(),
-            ObjRef::new(u32::MAX, 0)
-        );
+        assert_eq!(read("4294967295 0 R").unwrap(), ObjRef::new(u32::MAX, 0));
     }
 
     #[test]
     fn ref_invalid_object_number() {
         for input in ["4294967296 0 R", "-1 0 R"] {
-            assert!(
-                Reader::new(input.as_bytes())
-                    .read_without_context::<ObjRef>()
-                    .is_none()
-            );
+            assert!(read(input).is_none());
         }
     }
 }

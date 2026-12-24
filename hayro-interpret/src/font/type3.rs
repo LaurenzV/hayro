@@ -1,16 +1,14 @@
-use crate::context::Context;
 use crate::device::Device;
 use crate::font::{GlyphRun, Type3Glyph, UNITS_PER_EM};
 use crate::interpret::state::TextState;
-use crate::x_object::soft_mask::SoftMask;
-use crate::{BlendMode, interpret};
 use crate::{ClipPath, DrawMode, DrawProps, ImageDrawProps};
-use crate::{Image, Paint};
+use crate::{Image, Paint, Path};
+use crate::{TransparencyGroup, interpret};
 use hayro_syntax::content::TypedIter;
 use hayro_syntax::content::ops::TypedInstruction;
 use hayro_syntax::object::dict::keys::RESOURCES;
 use hayro_syntax::page::Resources;
-use kurbo::{Affine, BezPath};
+use kurbo::Affine;
 
 pub(crate) fn render_glyph<'a>(
     glyph: &Type3Glyph<'a>,
@@ -30,6 +28,12 @@ pub(crate) fn render_glyph<'a>(
     state.text_state = TextState::default();
 
     let program = glyph.glyph.program()?;
+    let mut context = glyph.nested.context(state, glyph.bbox);
+
+    if !context.begin_nested_interpretation(program.obj_id()) {
+        return None;
+    }
+
     let decoded = program.decoded_data().ok()?;
     let iter = TypedIter::new(decoded.as_ref());
 
@@ -53,16 +57,6 @@ pub(crate) fn render_glyph<'a>(
         is_shape_glyph
     };
 
-    let mut context = Context::new_with(
-        state.ctm,
-        glyph.bbox,
-        &glyph.cache,
-        glyph.xref,
-        glyph.settings.clone(),
-        state,
-        glyph.nesting_depth,
-    );
-
     let resources = program
         .dict()
         .get(RESOURCES)
@@ -70,8 +64,11 @@ pub(crate) fn render_glyph<'a>(
         .map(Resources::new);
     let resources = resources.as_ref().unwrap_or(&glyph.parent_resources);
 
-    if is_shape_glyph {
-        let mut device = Type3ShapeGlyphDevice::new(device, paint.clone());
+    context.is_uncolored = is_shape_glyph || glyph.in_uncolored;
+
+    if is_shape_glyph || glyph.in_shape_glyph {
+        context.shape_paints = Some((paint.clone(), glyph.stroke_paint.clone()));
+        let mut device = Type3ShapeGlyphDevice(device);
         interpret(iter, resources, &mut context, &mut device);
     } else {
         interpret(iter, resources, &mut context, device);
@@ -80,43 +77,19 @@ pub(crate) fn render_glyph<'a>(
     Some(())
 }
 
-struct Type3ShapeGlyphDevice<'a, 'b, T: Device<'a>> {
-    inner: &'b mut T,
-    paint: Paint<'a>,
-}
-
-impl<'a, 'b, T: Device<'a>> Type3ShapeGlyphDevice<'a, 'b, T> {
-    pub(crate) fn new(device: &'b mut T, paint: Paint<'a>) -> Self {
-        Self {
-            inner: device,
-            paint,
-        }
-    }
-}
+struct Type3ShapeGlyphDevice<'b, T>(&'b mut T);
 
 // Only filling, stroking of paths and stencil masks are allowed.
-impl<'a, T: Device<'a>> Device<'a> for Type3ShapeGlyphDevice<'a, '_, T> {
-    fn draw_path(&mut self, path: &BezPath, props: DrawProps<'a>, draw_mode: &DrawMode) {
-        let props = DrawProps {
-            paint: self.paint.clone(),
-            ..props
-        };
-        self.inner.draw_path(path, props, draw_mode);
+impl<'a, T: Device<'a>> Device<'a> for Type3ShapeGlyphDevice<'_, T> {
+    fn draw_path(&mut self, path: &Path, props: DrawProps<'a>, draw_mode: &DrawMode) {
+        self.0.draw_path(path, props, draw_mode);
     }
 
     fn push_clip_path(&mut self, clip_path: &ClipPath) {
-        self.inner.push_clip_path(clip_path);
+        self.0.push_clip_path(clip_path);
     }
 
-    fn push_transparency_group(
-        &mut self,
-        _: f32,
-        _: Option<SoftMask<'_>>,
-        _: BlendMode,
-        _: bool,
-        _: bool,
-    ) {
-    }
+    fn push_transparency_group(&mut self, _: TransparencyGroup<'_>) {}
 
     fn draw_glyph_run(
         &mut self,
@@ -124,19 +97,18 @@ impl<'a, T: Device<'a>> Device<'a> for Type3ShapeGlyphDevice<'a, '_, T> {
         props: DrawProps<'a>,
         draw_mode: &DrawMode,
     ) {
-        self.inner.draw_glyph_run(glyph_run, props, draw_mode);
+        self.0.draw_glyph_run(glyph_run, props, draw_mode);
     }
 
     fn pop_clip(&mut self) {
-        self.inner.pop_clip();
+        self.0.pop_clip();
     }
 
     fn pop_transparency_group(&mut self) {}
 
     fn draw_image(&mut self, image: Image<'a, '_>, props: ImageDrawProps<'a>) {
-        if let Image::Stencil(mut s) = image {
-            s.paint = self.paint.clone();
-            self.inner.draw_image(Image::Stencil(s), props);
+        if matches!(image, Image::Stencil(_)) {
+            self.0.draw_image(image, props);
         }
     }
 }

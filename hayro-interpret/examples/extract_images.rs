@@ -5,9 +5,9 @@
 
 use hayro_interpret::font::GlyphRun;
 use hayro_interpret::{
-    BlendMode, ClipPath, Context, Device, DrawMode, DrawProps, Image, ImageData, ImageDrawProps,
-    InterpreterCache, InterpreterSettings, SoftMask, interpret_page,
-    kurbo::{Affine, BezPath, Rect},
+    ClipPath, Context, Device, DrawMode, DrawProps, Image, ImageData, ImageDrawProps,
+    InterpreterCache, InterpreterSettings, Path, TransparencyGroup, interpret_page,
+    kurbo::{Affine, Rect},
 };
 use hayro_syntax::Pdf;
 use image::{DynamicImage, ImageBuffer};
@@ -54,19 +54,11 @@ impl ImageExtractor {
 /// Implement `Device` for `ImageExtractor`. We can ignore most operations and only
 /// need to implement `draw_rgba_image` and `draw_stencil_image`.
 impl Device<'_> for ImageExtractor {
-    fn draw_path(&mut self, _: &BezPath, _: DrawProps<'_>, _: &DrawMode) {}
+    fn draw_path(&mut self, _: &Path, _: DrawProps<'_>, _: &DrawMode) {}
 
     fn push_clip_path(&mut self, _: &ClipPath) {}
 
-    fn push_transparency_group(
-        &mut self,
-        _: f32,
-        _: Option<SoftMask<'_>>,
-        _: BlendMode,
-        _: bool,
-        _: bool,
-    ) {
-    }
+    fn push_transparency_group(&mut self, _: TransparencyGroup<'_>) {}
 
     fn draw_glyph_run(&mut self, _: &GlyphRun<'_, '_>, _: DrawProps<'_>, _: &DrawMode) {}
 

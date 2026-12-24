@@ -12,29 +12,6 @@ pub(crate) struct Type0 {
     samples: Vec<f32>,
 }
 
-#[derive(Debug)]
-struct SampledInput {
-    domain: Interval,
-    encode: Interval,
-    size: u32,
-    stride: usize,
-}
-
-impl SampledInput {
-    fn sample_position(&self, x: f32) -> (usize, Option<f32>) {
-        let last = self.size - 1;
-        let position = self.domain.map(x, self.encode).max(0.0);
-        let floor = position.floor();
-        let index = (floor as u32).min(last);
-        let fraction = position - floor;
-
-        (
-            index as usize,
-            (index < last && fraction > 0.0).then_some(fraction),
-        )
-    }
-}
-
 impl Type0 {
     pub(crate) fn new(
         stream: &Stream<'_>,
@@ -151,10 +128,53 @@ impl Type0 {
     }
 }
 
+#[derive(Debug)]
+struct SampledInput {
+    domain: Interval,
+    encode: Interval,
+    size: u32,
+    stride: usize,
+}
+
+impl SampledInput {
+    fn sample_position(&self, x: f32) -> (usize, Option<f32>) {
+        let last = self.size - 1;
+        let position = self.domain.map(x, self.encode).max(0.0);
+        let floor = position.floor();
+        let index = (floor as u32).min(last);
+        let fraction = position - floor;
+
+        (
+            index as usize,
+            (index < last && fraction > 0.0).then_some(fraction),
+        )
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::SampledInput;
-    use crate::function::Interval;
+    use crate::function::{Function, Interval};
+    use hayro_syntax::Pdf;
+    use hayro_syntax::object::{Object, ObjectIdentifier};
+    use hayro_test_support::PdfBuilder;
+
+    #[test]
+    fn input_without_samples() {
+        let builder = PdfBuilder::new().stream(
+            4,
+            "/FunctionType 0 /Domain [0 1] /Range [0 1] /Size [0] /BitsPerSample 8",
+            "",
+        );
+
+        let pdf = Pdf::new(builder.build()).unwrap();
+        let function = pdf
+            .xref()
+            .get::<Object<'_>>(ObjectIdentifier::new(4, 0))
+            .unwrap();
+
+        assert!(Function::new(&function).is_none());
+    }
 
     #[test]
     fn sample_index_stays_below_size_when_size_rounds() {

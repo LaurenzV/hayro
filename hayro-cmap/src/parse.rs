@@ -10,16 +10,10 @@ use crate::{
     MAX_NESTING_DEPTH, Metadata, PartitionedRanges, Range, WritingMode,
 };
 
-struct Context<F> {
-    buf: Vec<u8>,
-    get_cmap: F,
-}
-
-pub(crate) fn parse_inner<'a>(
-    data: &[u8],
-    get_cmap: impl Fn(CMapName<'_>) -> Option<&'a [u8]> + Clone + 'a,
-    depth: u32,
-) -> Option<CMap> {
+pub(crate) fn parse_inner<'a, F>(data: &[u8], get_cmap: &F, depth: u32) -> Option<CMap>
+where
+    F: Fn(CMapName<'_>) -> Option<&'a [u8]> + ?Sized,
+{
     if depth >= MAX_NESTING_DEPTH {
         return None;
     }
@@ -29,16 +23,19 @@ pub(crate) fn parse_inner<'a>(
         return bcmap::parse(data, get_cmap, depth);
     }
 
+    parse_text(data, None, &|name| {
+        parse_inner(get_cmap(name)?, get_cmap, depth + 1)
+    })
+}
+
+pub(crate) fn parse_text(
+    data: &[u8],
+    supplied_base: Option<CMap>,
+    get_cmap: &dyn Fn(CMapName<'_>) -> Option<CMap>,
+) -> Option<CMap> {
     let mut scanner = Scanner::new(data);
-    let mut ctx = Context {
-        buf: Vec::new(),
-        get_cmap,
-    };
-    let mut codespace_ranges = Vec::new();
-    let mut ranges = PartitionedRanges::new();
-    let mut notdef_ranges = PartitionedRanges::new();
-    let mut bf_entries = Vec::new();
-    let mut base = None;
+    let mut buf = Vec::new();
+    let mut cmap = CMap::empty();
 
     let mut registry = None;
     let mut ordering = None;
@@ -76,25 +73,35 @@ pub(crate) fn parse_inner<'a>(
         } else {
             match name.as_str() {
                 Some("begincodespacerange") => {
-                    parse_codespace_range(&mut scanner, &mut codespace_ranges, &mut ctx)?;
+                    parse_codespace_range(&mut scanner, &mut cmap.codespace_ranges, &mut buf)?;
                 }
                 Some("begincidrange") => {
-                    parse_range(&mut scanner, &mut ranges, &mut ctx, "endcidrange")?;
+                    parse_range(&mut scanner, &mut cmap.cid_ranges, &mut buf, "endcidrange")?;
                 }
                 Some("begincidchar") => {
-                    parse_char(&mut scanner, &mut ranges, &mut ctx, "endcidchar")?;
+                    parse_char(&mut scanner, &mut cmap.cid_ranges, &mut buf, "endcidchar")?;
                 }
                 Some("beginnotdefrange") => {
-                    parse_range(&mut scanner, &mut notdef_ranges, &mut ctx, "endnotdefrange")?;
+                    parse_range(
+                        &mut scanner,
+                        &mut cmap.notdef_ranges,
+                        &mut buf,
+                        "endnotdefrange",
+                    )?;
                 }
                 Some("beginnotdefchar") => {
-                    parse_char(&mut scanner, &mut notdef_ranges, &mut ctx, "endnotdefchar")?;
+                    parse_char(
+                        &mut scanner,
+                        &mut cmap.notdef_ranges,
+                        &mut buf,
+                        "endnotdefchar",
+                    )?;
                 }
                 Some("beginbfchar") => {
-                    parse_bf_char(&mut scanner, &mut bf_entries, &mut ctx)?;
+                    parse_bf_char(&mut scanner, &mut cmap.bf_entries, &mut buf)?;
                 }
                 Some("beginbfrange") => {
-                    parse_bf_range(&mut scanner, &mut bf_entries, &mut ctx)?;
+                    parse_bf_range(&mut scanner, &mut cmap.bf_entries, &mut buf)?;
                 }
                 Some("usecmap") => {
                     let Some(Token::Name(operand)) = prev else {
@@ -105,22 +112,16 @@ pub(crate) fn parse_inner<'a>(
                         return None;
                     }
 
-                    let nested_data = (ctx.get_cmap)(CMapName::from_bytes(operand.as_bytes()))?;
-
-                    base = Some(Box::new(parse_inner(
-                        nested_data,
-                        ctx.get_cmap.clone(),
-                        depth + 1,
-                    )?));
+                    if supplied_base.is_none() {
+                        cmap.base = Some(Box::new(get_cmap(CMapName::from_bytes(
+                            operand.as_bytes(),
+                        ))?));
+                    }
                 }
                 _ => {}
             }
         }
     }
-
-    ranges.sort();
-    notdef_ranges.sort();
-    bf_entries.sort_by_key(|a| a.range.start);
 
     // PDFJS-3323 has an invalid CIDSystemInfo, which is ignored.
     let character_collection = if let (Some(registry), Some(ordering), Some(supplement)) =
@@ -134,26 +135,23 @@ pub(crate) fn parse_inner<'a>(
         None
     };
 
-    let metadata = Metadata {
+    cmap.metadata = Metadata {
         character_collection,
         name: cmap_name,
         writing_mode,
     };
 
-    Some(CMap {
-        metadata,
-        codespace_ranges,
-        cid_ranges: ranges,
-        notdef_ranges,
-        bf_entries,
-        base,
-    })
+    if let Some(base) = supplied_base {
+        cmap.base = Some(Box::new(base));
+    }
+
+    Some(cmap.finish())
 }
 
-fn parse_writing_mode(scanner: &mut Scanner<'_>) -> Option<WritingMode> {
-    match parse_integer(scanner)? {
-        0 => Some(WritingMode::Horizontal),
-        1 => Some(WritingMode::Vertical),
+fn parse_string_or_name(scanner: &mut Scanner<'_>) -> Option<Vec<u8>> {
+    match scanner.parse_token().ok()? {
+        Token::String(s) => s.decode().ok(),
+        Token::Name(n) => Some(n.as_bytes().to_vec()),
         _ => None,
     }
 }
@@ -165,18 +163,18 @@ fn parse_integer(scanner: &mut Scanner<'_>) -> Option<i64> {
     }
 }
 
-fn parse_string_or_name(scanner: &mut Scanner<'_>) -> Option<Vec<u8>> {
-    match scanner.parse_token().ok()? {
-        Token::String(s) => s.decode().ok(),
-        Token::Name(n) => Some(n.as_bytes().to_vec()),
+fn parse_writing_mode(scanner: &mut Scanner<'_>) -> Option<WritingMode> {
+    match parse_integer(scanner)? {
+        0 => Some(WritingMode::Horizontal),
+        1 => Some(WritingMode::Vertical),
         _ => None,
     }
 }
 
-fn parse_codespace_range<F>(
+fn parse_codespace_range(
     scanner: &mut Scanner<'_>,
     ranges: &mut Vec<CodespaceRange>,
-    ctx: &mut Context<F>,
+    buf: &mut Vec<u8>,
 ) -> Option<()> {
     loop {
         let obj = scanner.parse_token().ok()?;
@@ -185,11 +183,11 @@ fn parse_codespace_range<F>(
             return Some(());
         }
 
-        let low = extract_u32_code(&obj, &mut ctx.buf)?;
-        let n_bytes = u8::try_from(ctx.buf.len()).ok()?;
-        let high = read_u32_code(scanner, &mut ctx.buf)?;
+        let low = extract_u32_code(&obj, buf)?;
+        let n_bytes = u8::try_from(buf.len()).ok()?;
+        let high = read_u32_code(scanner, buf)?;
 
-        if ctx.buf.len() != usize::from(n_bytes) {
+        if buf.len() != usize::from(n_bytes) {
             return None;
         }
 
@@ -201,10 +199,10 @@ fn parse_codespace_range<F>(
     }
 }
 
-fn parse_range<F>(
+fn parse_range(
     scanner: &mut Scanner<'_>,
     ranges: &mut PartitionedRanges,
-    ctx: &mut Context<F>,
+    buf: &mut Vec<u8>,
     end_marker: &str,
 ) -> Option<()> {
     loop {
@@ -214,9 +212,9 @@ fn parse_range<F>(
             return Some(());
         }
 
-        let start = extract_u32_code(&obj, &mut ctx.buf)?;
-        let byte_len = ctx.buf.len();
-        let end = read_u32_code(scanner, &mut ctx.buf)?;
+        let start = extract_u32_code(&obj, buf)?;
+        let byte_len = buf.len();
+        let end = read_u32_code(scanner, buf)?;
         let cid_start = u32::try_from(parse_integer(scanner)?).ok()?;
 
         ranges.push(
@@ -229,10 +227,10 @@ fn parse_range<F>(
     }
 }
 
-fn parse_char<F>(
+fn parse_char(
     scanner: &mut Scanner<'_>,
     ranges: &mut PartitionedRanges,
-    ctx: &mut Context<F>,
+    buf: &mut Vec<u8>,
     end_marker: &str,
 ) -> Option<()> {
     loop {
@@ -242,8 +240,8 @@ fn parse_char<F>(
             return Some(());
         }
 
-        let code = extract_u32_code(&obj, &mut ctx.buf)?;
-        let byte_len = ctx.buf.len();
+        let code = extract_u32_code(&obj, buf)?;
+        let byte_len = buf.len();
         let cid_start = u32::try_from(parse_integer(scanner)?).ok()?;
 
         ranges.push(
@@ -259,10 +257,10 @@ fn parse_char<F>(
     }
 }
 
-fn parse_bf_char<F>(
+fn parse_bf_char(
     scanner: &mut Scanner<'_>,
     entries: &mut Vec<BfRange>,
-    ctx: &mut Context<F>,
+    buf: &mut Vec<u8>,
 ) -> Option<()> {
     loop {
         let obj = scanner.parse_token().ok()?;
@@ -271,11 +269,11 @@ fn parse_bf_char<F>(
             return Some(());
         }
 
-        let code = extract_u32_code(&obj, &mut ctx.buf)?;
+        let code = extract_u32_code(&obj, buf)?;
         let dst = scanner.parse_string().ok()?;
-        dst.decode_into(&mut ctx.buf).ok()?;
+        dst.decode_into(buf).ok()?;
 
-        let Some(dst_base) = decode_be(&ctx.buf) else {
+        let Some(dst_base) = decode_be(buf) else {
             continue;
         };
         entries.push(BfRange {
@@ -288,10 +286,10 @@ fn parse_bf_char<F>(
     }
 }
 
-fn parse_bf_range<F>(
+fn parse_bf_range(
     scanner: &mut Scanner<'_>,
     entries: &mut Vec<BfRange>,
-    ctx: &mut Context<F>,
+    buf: &mut Vec<u8>,
 ) -> Option<()> {
     loop {
         let obj = scanner.parse_token().ok()?;
@@ -300,16 +298,16 @@ fn parse_bf_range<F>(
             return Some(());
         }
 
-        let start = extract_u32_code(&obj, &mut ctx.buf)?;
-        let end = read_u32_code(scanner, &mut ctx.buf)?;
+        let start = extract_u32_code(&obj, buf)?;
+        let end = read_u32_code(scanner, buf)?;
 
         let next = scanner.parse_token().ok()?;
 
         match &next {
             Token::String(s) => {
-                s.decode_into(&mut ctx.buf).ok()?;
+                s.decode_into(buf).ok()?;
 
-                let Some(dst_base) = decode_be(&ctx.buf) else {
+                let Some(dst_base) = decode_be(buf) else {
                     continue;
                 };
                 entries.push(BfRange {
@@ -320,9 +318,9 @@ fn parse_bf_range<F>(
             _ if name_matches(&next, "[") => {
                 for code in start..=end {
                     let s = scanner.parse_string().ok()?;
-                    s.decode_into(&mut ctx.buf).ok()?;
+                    s.decode_into(buf).ok()?;
 
-                    let Some(dst_base) = decode_be(&ctx.buf) else {
+                    let Some(dst_base) = decode_be(buf) else {
                         continue;
                     };
                     entries.push(BfRange {
@@ -341,6 +339,24 @@ fn parse_bf_range<F>(
             _ => return None,
         }
     }
+}
+
+fn name_matches(obj: &Token<'_>, expected: &str) -> bool {
+    matches!(obj, Token::Name(name) if !name.is_literal() && name.as_str() == Some(expected))
+}
+
+#[inline]
+fn extract_u32_code(obj: &Token<'_>, buf: &mut Vec<u8>) -> Option<u32> {
+    let Token::String(s) = obj else { return None };
+    s.decode_into(buf).ok()?;
+    bytes_to_u32(buf)
+}
+
+#[inline]
+fn read_u32_code(scanner: &mut Scanner<'_>, buf: &mut Vec<u8>) -> Option<u32> {
+    let s = scanner.parse_string().ok()?;
+    s.decode_into(buf).ok()?;
+    bytes_to_u32(buf)
 }
 
 fn decode_be(bytes: &[u8]) -> Option<Vec<u16>> {
@@ -366,20 +382,6 @@ fn decode_be(bytes: &[u8]) -> Option<Vec<u16>> {
 }
 
 #[inline]
-fn read_u32_code(scanner: &mut Scanner<'_>, buf: &mut Vec<u8>) -> Option<u32> {
-    let s = scanner.parse_string().ok()?;
-    s.decode_into(buf).ok()?;
-    bytes_to_u32(buf)
-}
-
-#[inline]
-fn extract_u32_code(obj: &Token<'_>, buf: &mut Vec<u8>) -> Option<u32> {
-    let Token::String(s) = obj else { return None };
-    s.decode_into(buf).ok()?;
-    bytes_to_u32(buf)
-}
-
-#[inline]
 fn bytes_to_u32(bytes: &[u8]) -> Option<u32> {
     if bytes.is_empty() || bytes.len() > 4 {
         return None;
@@ -391,8 +393,4 @@ fn bytes_to_u32(bytes: &[u8]) -> Option<u32> {
     }
 
     Some(val)
-}
-
-fn name_matches(obj: &Token<'_>, expected: &str) -> bool {
-    matches!(obj, Token::Name(name) if !name.is_literal() && name.as_str() == Some(expected))
 }

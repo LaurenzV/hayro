@@ -34,3 +34,21 @@ fn raw_ycbcr_guess() {
 fn ict() {
     check("mct_ict", reference("main_rgb").tolerance(3));
 }
+
+#[test]
+fn tile_cod_on() {
+    check("mct_tile_cod_on", reference("main_rgb"));
+}
+
+#[test]
+fn tile_cod_subsampled() {
+    check(
+        "mct_tile_cod_subsampled",
+        reference("main_rgb_sub_2x2_2x2_2x2"),
+    );
+}
+
+#[test]
+fn tile_cod_wavelet() {
+    check("mct_tile_cod_wavelet", reference("main_rgb").tolerance(3));
+}

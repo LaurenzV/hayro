@@ -1,12 +1,11 @@
 use super::mask::decode_mask;
 use super::{DecodeContext, decode_context, decode_u8_samples, fix_image_length, unpack_samples};
-use crate::color::{ColorComponents, ToLuma, ToRgb};
-use crate::interpret::state::ActiveTransferFunction;
+use crate::color::{ToLuma, ToRgb};
+use crate::function::ActiveTransferFunction;
 use crate::x_object::image::ImageXObject;
 use crate::{ImageData, LumaData, RgbData};
 use hayro_syntax::object::Stream;
 use hayro_syntax::object::dict::keys::*;
-use smallvec::SmallVec;
 
 pub(crate) struct DecodedImage {
     pub(crate) image: ImageData,
@@ -24,32 +23,47 @@ struct ImageDecoder<'a, 'b> {
     obj: &'a ImageXObject<'b>,
     ctx: DecodeContext<'b>,
     target_dimension: Option<(u32, u32)>,
-    color_key_mask: Option<SmallVec<[u16; 4]>>,
-    decoded_color_key_mask: Option<LumaData>,
+    color_key_mask: Option<Vec<u16>>,
 }
 
 impl<'a, 'b> ImageDecoder<'a, 'b> {
     fn new(obj: &'a ImageXObject<'b>, target_dimension: Option<(u32, u32)>) -> Option<Self> {
+        let dict = obj.stream.dict();
+        let color_key_mask = dict.get::<Vec<u16>>(MASK);
+        let is_indexed = obj.color_space.as_ref().is_some_and(|cs| cs.is_indexed());
+        let has_equally_sized_mask = dict.get::<u8>(SMASK_IN_DATA) == Some(1)
+            || dict
+                .get::<Stream<'_>>(SMASK)
+                .or_else(|| dict.get::<Stream<'_>>(MASK))
+                .is_some_and(|mask| {
+                    let dict = mask.dict();
+
+                    dict.get::<u32>(WIDTH) == Some(obj.width())
+                        && dict.get::<u32>(HEIGHT) == Some(obj.height())
+                });
+        // Averaging would mix palette indices, color-key samples and pixels hidden by the mask into
+        // visible ones.
+        let target_dimension = target_dimension
+            .filter(|_| !is_indexed && !has_equally_sized_mask && color_key_mask.is_none());
         let ctx = decode_context(obj, target_dimension)?;
-        let color_key_mask = obj.stream.dict().get::<SmallVec<[u16; 4]>>(MASK);
 
         Some(Self {
             obj,
             ctx,
             target_dimension,
             color_key_mask,
-            decoded_color_key_mask: None,
         })
     }
 
     fn decode(mut self) -> Option<DecodedImage> {
-        let mut image = self.decode_image()?;
-        let alpha = self.decode_alpha(&mut image);
+        let (mut image, color_key_mask) = self.decode_image()?;
+        let alpha = self.decode_alpha(&mut image, color_key_mask);
 
         Some(DecodedImage { image, alpha })
     }
 
-    fn decode_image(&mut self) -> Option<ImageData> {
+    // The color-key mask is decoded early when the raw samples are consumed in place.
+    fn decode_image(&mut self) -> Option<(ImageData, Option<LumaData>)> {
         let num_components = self.ctx.color_space.num_components() as usize;
 
         // To prevent a panic when calling the `chunks` method.
@@ -57,47 +71,20 @@ impl<'a, 'b> ImageDecoder<'a, 'b> {
             return None;
         }
 
-        let component_ranges = self.ctx.color_space.component_ranges();
-        let default_decode = self
+        let direct_invert = self
             .ctx
-            .color_space
-            .default_decode_arr(self.ctx.bits_per_component as f32);
-        let inverted_default_decode = self
-            .ctx
-            .color_space
-            .inverted_default_decode_arr(self.ctx.bits_per_component as f32);
-        let inverted_component_ranges = component_ranges
-            .iter()
-            .map(|(min, max)| (*max, *min))
-            .collect::<SmallVec<[(f32, f32); 4]>>();
-        let is_indexed = self.ctx.color_space.is_indexed();
-
-        let direct_invert = if self.ctx.bits_per_component == 8
-            && (self.ctx.decode_arr == component_ranges
-                || is_indexed && self.ctx.decode_arr == default_decode)
-        {
-            Some(false)
-        } else if self.ctx.bits_per_component == 8
-            && (self.ctx.decode_arr == inverted_component_ranges
-                || is_indexed && self.ctx.decode_arr == inverted_default_decode)
-        {
-            Some(true)
-        } else {
-            None
-        };
+            .direct_inversion()
+            .filter(|_| self.ctx.bits_per_component == 8);
+        let mut color_key_mask = None;
 
         let mut components = if let Some(invert) = direct_invert {
-            fix_image_length(
+            self.ctx.height = fix_image_length(
                 self.ctx.decoded.data.to_mut(),
                 self.ctx.width,
-                &mut self.ctx.height,
-                0,
+                self.ctx.height,
                 num_components,
             )?;
-
-            if self.color_key_mask.is_some() {
-                self.decoded_color_key_mask = self.decode_color_key_mask();
-            }
+            color_key_mask = self.decode_color_key_mask();
 
             if invert {
                 for value in self.ctx.decoded.data.to_mut() {
@@ -116,11 +103,10 @@ impl<'a, 'b> ImageDecoder<'a, 'b> {
                 &self.ctx.decode_arr,
             )?;
 
-            fix_image_length(
+            self.ctx.height = fix_image_length(
                 &mut components,
                 self.ctx.width,
-                &mut self.ctx.height,
-                0,
+                self.ctx.height,
                 num_components,
             )?;
 
@@ -138,20 +124,24 @@ impl<'a, 'b> ImageDecoder<'a, 'b> {
                 transfer_function.apply_to(&mut components);
             }
 
-            return Some(ImageData::Luma(LumaData {
+            let luma = LumaData {
                 data: components,
                 width: self.ctx.width,
                 height: self.ctx.height,
                 interpolate: self.obj.interpolate,
                 scale_factors: self.ctx.scale_factors,
-            }));
+            };
+
+            return Some((ImageData::Luma(luma), color_key_mask));
         }
 
         let mut rgb_data = self.convert_to_rgb(components)?;
 
-        self.apply_transfer_function(&mut rgb_data);
+        if let Some(transfer_function) = &self.obj.transfer_function {
+            transfer_function.apply_to(&mut rgb_data.data);
+        }
 
-        Some(ImageData::Rgb(rgb_data))
+        Some((ImageData::Rgb(rgb_data), color_key_mask))
     }
 
     fn convert_to_rgb(&self, mut decoded: Vec<u8>) -> Option<RgbData> {
@@ -175,13 +165,11 @@ impl<'a, 'b> ImageDecoder<'a, 'b> {
         })
     }
 
-    fn apply_transfer_function(&self, rgb_data: &mut RgbData) {
-        if let Some(transfer_function) = &self.obj.transfer_function {
-            transfer_function.apply_to(&mut rgb_data.data);
-        }
-    }
-
-    fn decode_alpha(&mut self, image: &mut ImageData) -> Option<LumaData> {
+    fn decode_alpha(
+        &mut self,
+        image: &mut ImageData,
+        color_key_mask: Option<LumaData>,
+    ) -> Option<LumaData> {
         if let Some((alpha, matte_rgb)) = self.resolve_matte()
             && alpha.width == self.ctx.width
             && alpha.height == self.ctx.height
@@ -201,7 +189,7 @@ impl<'a, 'b> ImageDecoder<'a, 'b> {
                 .image_data
                 .as_mut()
                 .and_then(|image| image.alpha.take())?;
-            fix_image_length(&mut data, self.ctx.width, &mut self.ctx.height, 0, 1)?;
+            self.ctx.height = fix_image_length(&mut data, self.ctx.width, self.ctx.height, 1)?;
 
             Some(LumaData {
                 data,
@@ -217,19 +205,15 @@ impl<'a, 'b> ImageDecoder<'a, 'b> {
         {
             let obj = ImageXObject::new_mask(&s_mask, &self.obj.warning_sink, &self.obj.cache)?;
 
-            decode_mask(&obj, self.target_dimension).map(|decoded| decoded.luma)
-        } else if self.color_key_mask.is_some() {
-            self.decoded_color_key_mask
-                .take()
-                .or_else(|| self.decode_color_key_mask())
+            decode_mask(&obj, self.target_dimension)
         } else {
-            None
+            color_key_mask.or_else(|| self.decode_color_key_mask())
         }
     }
 
     fn resolve_matte(&self) -> Option<(LumaData, [u8; 3])> {
         let s_mask = self.obj.stream.dict().get::<Stream<'_>>(SMASK)?;
-        let matte = s_mask.dict().get::<ColorComponents>(MATTE)?;
+        let matte = s_mask.dict().get::<Vec<f32>>(MATTE)?;
 
         if matte.len() != self.ctx.color_space.num_components() as usize {
             return None;
@@ -240,7 +224,7 @@ impl<'a, 'b> ImageDecoder<'a, 'b> {
         self.ctx.color_space.convert_values(&matte, &mut matte_rgb);
 
         let mask_obj = ImageXObject::new_mask(&s_mask, &self.obj.warning_sink, &self.obj.cache)?;
-        let alpha = decode_mask(&mask_obj, self.target_dimension)?.luma;
+        let alpha = decode_mask(&mask_obj, self.target_dimension)?;
 
         Some((alpha, matte_rgb))
     }
@@ -269,8 +253,7 @@ impl<'a, 'b> ImageDecoder<'a, 'b> {
             data.push(value);
         }
 
-        let mut height = self.ctx.height;
-        fix_image_length(&mut data, self.ctx.width, &mut height, 0, 1)?;
+        let height = fix_image_length(&mut data, self.ctx.width, self.ctx.height, 1)?;
 
         Some(LumaData {
             data,

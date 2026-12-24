@@ -1,82 +1,68 @@
 use crate::SvgRenderer;
 use hayro_interpret::{DrawMode, DrawProps, FillRule};
-use kurbo::{BezPath, PathEl, Rect, Shape};
+use kurbo::{BezPath, Cap, PathEl, Rect, Shape};
+use std::borrow::Cow;
 use std::io;
 use std::io::Write;
 
 impl<'a> SvgRenderer<'a> {
     pub(crate) fn draw_path(&mut self, path: &BezPath, props: DrawProps<'a>, draw_mode: &DrawMode) {
-        let svg_path = path.to_svg_f32();
-
-        self.xml.start_element("path");
-        self.xml.write_attribute("d", &svg_path);
-
-        match draw_mode {
-            DrawMode::Fill(f) => {
-                if *f == FillRule::EvenOdd {
-                    self.xml.write_attribute("fill-rule", "evenodd");
-                }
-                self.write_paint(&props.paint, || path.bounding_box(), props.transform, None);
-            }
-            DrawMode::Stroke(s) => {
-                self.write_stroke_properties(s);
-                self.write_paint(
-                    &props.paint,
-                    || path.bounding_box(),
-                    props.transform,
-                    Some(s),
-                );
-            }
-            DrawMode::FillAndStroke(f, s) => {
-                if *f == FillRule::EvenOdd {
-                    self.xml.write_attribute("fill-rule", "evenodd");
-                }
-                self.write_stroke_properties(s);
-                self.write_fill_and_stroke_paint(
-                    &props.paint,
-                    || path.bounding_box(),
-                    props.transform,
-                    s,
-                );
-            }
-            DrawMode::Invisible => {
-                self.xml.end_element();
-                return;
-            }
+        if matches!(draw_mode, DrawMode::Invisible) {
+            return;
         }
 
+        let path = match draw_mode {
+            // PDF paints no square caps on zero-length subpaths (ISO 32000-2 8.5.3.2), SVG does.
+            DrawMode::Stroke(s) if s.line_cap == Cap::Square => {
+                Cow::Owned(without_zero_length_subpaths(path))
+            }
+            _ => Cow::Borrowed(path),
+        };
+
+        self.xml.start_element("path");
+        self.xml.write_attribute("d", &path.to_svg_f32());
+
+        if matches!(draw_mode, DrawMode::Fill(FillRule::EvenOdd)) {
+            self.xml.write_attribute("fill-rule", "evenodd");
+        }
+
+        self.write_mode_paint(
+            draw_mode,
+            &props.paint,
+            || path.bounding_box(),
+            props.transform,
+        );
         self.write_transform(props.transform);
         self.xml.end_element();
     }
 
     pub(crate) fn draw_rect(&mut self, rect: &Rect, props: DrawProps<'a>, draw_mode: &DrawMode) {
+        if matches!(draw_mode, DrawMode::Invisible) {
+            return;
+        }
+
         self.xml.start_element("rect");
         self.xml.write_attribute("x", &rect.x0);
         self.xml.write_attribute("y", &rect.y0);
         self.xml.write_attribute("width", &rect.width());
         self.xml.write_attribute("height", &rect.height());
 
-        match draw_mode {
-            DrawMode::Fill(_) => {
-                self.write_paint(&props.paint, || *rect, props.transform, None);
-            }
-            DrawMode::Stroke(s) => {
-                self.write_stroke_properties(s);
-                self.write_paint(&props.paint, || *rect, props.transform, Some(s));
-            }
-            DrawMode::FillAndStroke(_, s) => {
-                self.write_stroke_properties(s);
-                self.write_fill_and_stroke_paint(&props.paint, || *rect, props.transform, s);
-            }
-            DrawMode::Invisible => {
-                self.xml.end_element();
-                return;
-            }
-        }
-
+        self.write_mode_paint(draw_mode, &props.paint, || *rect, props.transform);
         self.write_transform(props.transform);
         self.xml.end_element();
     }
+}
+
+fn without_zero_length_subpaths(path: &BezPath) -> BezPath {
+    path.elements()
+        .chunk_by(|_, next| !matches!(next, PathEl::MoveTo(_)))
+        .filter(|subpath| {
+            let bbox = BezPath::from_vec(subpath.to_vec()).control_box();
+            bbox.width() > 0.0 || bbox.height() > 0.0
+        })
+        .flatten()
+        .copied()
+        .collect()
 }
 
 pub(crate) trait BezPathExt {

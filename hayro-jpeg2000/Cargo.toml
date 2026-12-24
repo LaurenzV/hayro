@@ -1,6 +1,6 @@
 [package]
 name = "hayro-jpeg2000"
-version = "0.5.0"
+version = "0.6.0"
 description = "A memory-safe, pure-Rust JPEG 2000 decoder."
 authors = { workspace = true }
 edition = { workspace = true }
@@ -14,6 +14,7 @@ autotests = false
 [dependencies]
 fearless_simd = { workspace = true, optional = true }
 image = { workspace = true, default-features = false, optional = true }
+jxl_simd = { workspace = true, optional = true }
 moxcms = { workspace = true, optional = true }
 
 [features]
@@ -22,6 +23,8 @@ default = ["std", "simd", "image"]
 std = []
 # Enable SIMD via `fearless_simd`.
 simd = ["fearless_simd", "std"]
+# Enable SIMD via `jxl_simd`.
+jxl-simd = ["dep:jxl_simd", "std"]
 # Integration with the `image` crate.
 image = ["dep:image", "dep:moxcms", "std"]
 

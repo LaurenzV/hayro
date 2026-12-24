@@ -186,6 +186,24 @@ fn poc_tile_parts() {
 }
 
 #[test]
+fn components_256() {
+    check_codestream_components(
+        "packets_components_256",
+        1,
+        reference("main_rgba_cycled_256_crop_40_30_8_12"),
+    );
+}
+
+#[test]
+fn poc_start_256() {
+    check_codestream_components(
+        "packets_poc_start_256",
+        1,
+        reference("main_rgba_cycled_257_crop_40_30_8_12"),
+    );
+}
+
+#[test]
 fn mixed_levels_lrcp() {
     check("packets_mixed_levels_lrcp", reference("main_rgb"));
 }
@@ -218,6 +236,11 @@ fn empty_packets() {
 #[test]
 fn eph_empty_packets() {
     check("packets_eph_empty_packets", reference("main_rgba"));
+}
+
+#[test]
+fn tile_cod_without_eph() {
+    check("packets_tile_cod_without_eph", reference("main_r"));
 }
 
 #[test]

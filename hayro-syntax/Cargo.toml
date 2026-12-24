@@ -1,6 +1,6 @@
 [package]
 name = "hayro-syntax"
-version = "0.9.0"
+version = "0.10.0"
 description = "A low-level crate for reading PDF files."
 authors = { workspace = true }
 edition = { workspace = true }
@@ -8,11 +8,14 @@ rust-version = { workspace = true }
 repository = { workspace = true }
 license = { workspace = true }
 readme = "README.md"
+exclude = ["/tests/"]
+autotests = false
 
 [features]
-default = ["std", "images"]
+default = ["std", "images", "brotli"]
 std = ["hayro-ccitt?/std", "hayro-jbig2?/std", "hayro-jpeg2000?/std", "dep:rustc-hash", "zune-jpeg?/std"]
 images = ["dep:zune-jpeg", "dep:hayro-ccitt", "dep:hayro-jbig2", "dep:hayro-jpeg2000"]
+brotli = ["dep:brotli-decompressor"]
 unsafe = [
     "std",
     "dep:zlib-rs",
@@ -30,6 +33,7 @@ miniz_oxide = { workspace = true }
 zlib-rs = { workspace = true, optional = true }
 memchr = { workspace = true, optional = true }
 
+brotli-decompressor = { workspace = true, optional = true }
 zune-jpeg = { workspace = true, optional = true }
 hayro-ccitt = { workspace = true, optional = true }
 hayro-jbig2 = { workspace = true, optional = true }
@@ -39,7 +43,12 @@ hayro-jpeg2000 = { workspace = true, optional = true }
 workspace = true
 
 [dev-dependencies]
-sha2 = "0.10"
+sha2 = "0.11"
 md5 = "0.8"
-aes = "0.8.4"
-cbc = "0.1.2"
+aes = "0.9"
+cbc = "0.2"
+hayro-test-support = { workspace = true }
+
+[[test]]
+name = "tests"
+path = "tests/main.rs"

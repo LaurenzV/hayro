@@ -2,6 +2,28 @@
 
 ## [Unreleased]
 
+## [0.10.0] - 2026-12-07
+
+This release has an [MSRV] of 1.92.
+
+### Changed
+
+- Breaking change: updated the re-exported `hayro-interpret` to 0.10 and `vello_cpu` to 0.4. See the
+  changelog of `hayro-interpret` for details. ([#1826][] by [@LaurenzV][])
+
+### Removed
+
+- The unused `image` dependency. ([#1950][] by [@tlmquintino][])
+
+### Fixed
+
+- Fix several issues with gradients and shadings. ([#1758][] by [@yhay81][], [#1827][], [#1839][] by
+  [@LaurenzV][])
+- Fix the stroke color of uncolored tiling patterns. ([#1885][] by [@Vantrongs][])
+- Stroke dash patterns shorter than a pixel as solid lines. ([#1748][] by [@LaurenzV][])
+- Apply the minimum stroke width inside Type 3 glyphs. ([#1940][] by [@LaurenzV][])
+- Fix an overflow when placing cached glyphs. ([#1932][] by [@tonycoder-hub][])
+
 ## [0.9.0] - 2026-11-02
 
 This release has an [MSRV] of 1.92.
@@ -34,6 +56,8 @@ This release has an [MSRV] of 1.92.
 
 [@alexwine36]: https://github.com/alexwine36
 [@LaurenzV]: https://github.com/LaurenzV
+[@tlmquintino]: https://github.com/tlmquintino
+[@tonycoder-hub]: https://github.com/tonycoder-hub
 [@Vantrongs]: https://github.com/Vantrongs
 [@yhay81]: https://github.com/yhay81
 [@zfsguy]: https://github.com/zfsguy
@@ -54,8 +78,18 @@ This release has an [MSRV] of 1.92.
 [#1705]: https://github.com/LaurenzV/hayro/pull/1705
 [#1706]: https://github.com/LaurenzV/hayro/pull/1706
 [#1709]: https://github.com/LaurenzV/hayro/pull/1709
+[#1748]: https://github.com/LaurenzV/hayro/pull/1748
+[#1758]: https://github.com/LaurenzV/hayro/pull/1758
+[#1826]: https://github.com/LaurenzV/hayro/pull/1826
+[#1827]: https://github.com/LaurenzV/hayro/pull/1827
+[#1839]: https://github.com/LaurenzV/hayro/pull/1839
+[#1885]: https://github.com/LaurenzV/hayro/pull/1885
+[#1932]: https://github.com/LaurenzV/hayro/pull/1932
+[#1940]: https://github.com/LaurenzV/hayro/pull/1940
+[#1950]: https://github.com/LaurenzV/hayro/pull/1950
 
 [MSRV]: ../README.md#minimum-supported-rust-version-msrv
 
-[Unreleased]: https://github.com/LaurenzV/hayro/compare/hayro-v0.9.0...HEAD
+[Unreleased]: https://github.com/LaurenzV/hayro/compare/hayro-v0.10.0...HEAD
+[0.10.0]: https://github.com/LaurenzV/hayro/compare/hayro-v0.9.0...hayro-v0.10.0
 [0.9.0]: https://github.com/LaurenzV/hayro/compare/hayro-v0.8.0...hayro-v0.9.0

@@ -1,7 +1,10 @@
-use super::{ColorSpace, ToRgb, U8Lookup};
+use super::{ColorSpace, ToRgb, U8Lookup, convert_with_lookup, u8_to_f32};
 use crate::cache::Cache;
 use crate::function::{Function, MAX_COMPONENTS};
-use hayro_syntax::object::{Array, Name, Object};
+use hayro_syntax::object::array::ArrayIter;
+use hayro_syntax::object::dict::names::NONE;
+use hayro_syntax::object::{Name, Object};
+use std::ops::Deref;
 
 #[derive(Debug, Clone)]
 pub(crate) struct Separation {
@@ -12,14 +15,12 @@ pub(crate) struct Separation {
 }
 
 impl Separation {
-    pub(super) fn new(array: &Array<'_>, cache: &Cache, depth: u8) -> Option<Self> {
-        let mut iter = array.flex_iter();
-        let _ = iter.next::<Name<'_>>()?;
-        let name = iter.next::<Name<'_>>()?;
-        let alternate_space = ColorSpace::new_nested(iter.next::<Object<'_>>()?, cache, depth)?;
-        let tint_transform = Function::new(&iter.next::<Object<'_>>()?)?;
+    pub(super) fn new(mut iter: ArrayIter<'_>, cache: &Cache, depth: u8) -> Option<Self> {
+        let name = iter.next_as::<Name<'_>>()?;
+        let alternate_space = ColorSpace::new_nested(iter.next_as::<Object<'_>>()?, cache, depth)?;
+        let tint_transform = Function::new(&iter.next_as::<Object<'_>>()?)?;
         // `All` is deliberately not special-cased, matching other viewers.
-        let is_none_separation = name.as_str() == "None";
+        let is_none_separation = name.deref() == NONE;
 
         Some(Self {
             alternate_space,
@@ -29,17 +30,17 @@ impl Separation {
         })
     }
 
+    pub(super) fn is_none(&self) -> bool {
+        self.is_none_separation
+    }
+
     fn convert_inner(&self, input: &[u8], output: &mut [u8]) -> Option<()> {
         let mut values = [0.0; MAX_COMPONENTS];
         let values = &mut values[..self.tint_transform.num_outputs()];
         let mut evaluated = Vec::with_capacity(input.len() * values.len());
 
         for n in input {
-            if self
-                .tint_transform
-                .eval(&[*n as f32 * (1.0 / 255.0)], values)
-                .is_some()
-            {
+            if self.tint_transform.eval(&[u8_to_f32(*n)], values).is_some() {
                 evaluated.extend(self.alternate_space.encode_values(values));
             } else {
                 evaluated.extend(
@@ -60,15 +61,8 @@ impl Separation {
 
 impl ToRgb for Separation {
     fn convert(&self, input: &[u8], output: &mut [u8]) -> Option<()> {
-        let lookup = self.u8_lookup()?;
-        for (input, output) in input.iter().zip(output.as_chunks_mut::<3>().0) {
-            output.copy_from_slice(&lookup[*input as usize]);
-        }
+        convert_with_lookup(self.u8_lookup()?, input, output);
 
         Some(())
-    }
-
-    fn is_none(&self) -> bool {
-        self.is_none_separation
     }
 }

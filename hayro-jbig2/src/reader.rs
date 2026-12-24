@@ -73,13 +73,6 @@ impl<'a> Reader<'a> {
     }
 
     #[inline(always)]
-    pub(crate) fn peek_byte(&self) -> Option<u8> {
-        debug_assert_eq!(self.bit_pos(), 0);
-
-        self.data.get(self.byte_pos()).copied()
-    }
-
-    #[inline(always)]
     pub(crate) fn read_u16(&mut self) -> Option<u16> {
         Some(u16::from_be_bytes(self.read_bytes(2)?.try_into().ok()?))
     }
@@ -134,12 +127,19 @@ impl<'a> Reader<'a> {
     }
 
     #[inline(always)]
-    pub(crate) fn cur_byte(&self) -> Option<u8> {
+    fn peek_byte(&self) -> Option<u8> {
+        debug_assert_eq!(self.bit_pos(), 0);
+
         self.data.get(self.byte_pos()).copied()
     }
 
     #[inline(always)]
-    pub(crate) fn bit_pos(&self) -> usize {
+    fn cur_byte(&self) -> Option<u8> {
+        self.data.get(self.byte_pos()).copied()
+    }
+
+    #[inline(always)]
+    fn bit_pos(&self) -> usize {
         self.cur_pos & 7
     }
 }

@@ -1,9 +1,10 @@
 use alloc::vec;
 use alloc::vec::Vec;
 
-use super::RegionBitmap;
 use super::pattern::PatternDictionary;
-use super::{CombinationOperator, RegionSegmentInfo, Template, parse_region_segment_info};
+use super::{
+    CombinationOperator, RegionSegmentInfo, Template, ceil_log2, parse_region_segment_info,
+};
 use crate::DecodeState;
 use crate::bitmap::{Bitmap, MAX_DIMENSION, WORD_BITS};
 use crate::cancel::{Cancel, WORD_WORK, WorkCounter};
@@ -15,30 +16,6 @@ use crate::reader::Reader;
 pub(crate) fn decode(
     header: &HalftoneRegionHeader<'_>,
     pattern_dict: &PatternDictionary,
-    ctx: &mut DecodeState<'_>,
-) -> Result<RegionBitmap> {
-    let region = &header.region_info;
-
-    let mut htreg = Bitmap::new_with(
-        region.width,
-        region.height,
-        region.x_location,
-        region.y_location,
-        header.flags.initial_pixel_color,
-        &mut ctx.budget,
-    )?;
-
-    decode_into(header, pattern_dict, &mut htreg, ctx)?;
-
-    Ok(RegionBitmap {
-        bitmap: htreg,
-        combination_operator: region.combination_operator,
-    })
-}
-
-pub(crate) fn decode_into(
-    header: &HalftoneRegionHeader<'_>,
-    pattern_dict: &PatternDictionary,
     htreg: &mut Bitmap,
     ctx: &mut DecodeState<'_>,
 ) -> Result<()> {
@@ -47,17 +24,14 @@ pub(crate) fn decode_into(
             header,
             pattern_dict,
             htreg,
-            &mut ctx.budget,
+            ctx.budget,
             ctx.cancel,
         )?)
     } else {
         None
     };
 
-    let bits_per_pixel = (pattern_dict.patterns.len() as u32)
-        .saturating_sub(1)
-        .checked_ilog2()
-        .map_or(0, |n| n + 1);
+    let bits_per_pixel = ceil_log2(pattern_dict.patterns.len() as u32);
 
     let gs_params = GrayScaleParams {
         use_mmr: header.flags.mmr,
@@ -70,20 +44,13 @@ pub(crate) fn decode_into(
     };
     let gi = decode_gray_scale_image(header.data, &gs_params, ctx)?;
 
-    render_patterns(
-        htreg,
-        &gi,
-        header,
-        pattern_dict,
-        &mut ctx.budget,
-        ctx.cancel,
-    )?;
+    render_patterns(htreg, &gi, header, pattern_dict, ctx.budget, ctx.cancel)?;
 
     Ok(())
 }
 
 pub(crate) fn parse<'a>(reader: &mut Reader<'a>, strict: bool) -> Result<HalftoneRegionHeader<'a>> {
-    let region_info = parse_region_segment_info(reader)?;
+    let region_info = parse_region_segment_info(reader, strict)?;
     let flags_byte = reader.read_byte().ok_or(ParseError::UnexpectedEof)?;
     let mmr = flags_byte & 0x01 != 0;
 

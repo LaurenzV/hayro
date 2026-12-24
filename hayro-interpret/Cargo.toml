@@ -1,6 +1,6 @@
 [package]
 name = "hayro-interpret"
-version = "0.9.0"
+version = "0.10.0"
 description = "A crate for interpreting PDF files."
 edition = { workspace = true }
 rust-version = { workspace = true }
@@ -8,12 +8,14 @@ authors = { workspace = true }
 repository = { workspace = true }
 license = { workspace = true }
 readme = "README.md"
+exclude = ["/tests/"]
+autotests = false
 
 [dependencies]
 hayro-cmap = { workspace = true }
 hayro-font = { workspace = true }
 hayro-postscript = { workspace = true }
-hayro-syntax = { workspace = true, features = ["std", "images", "unsafe"] }
+hayro-syntax = { workspace = true, features = ["std", "images", "brotli", "unsafe"] }
 kurbo = { workspace = true }
 smallvec = { workspace = true }
 moxcms = { workspace = true, features = ["in_place"] }
@@ -22,6 +24,7 @@ bitflags = { workspace = true }
 rustc-hash = { workspace = true }
 
 [dev-dependencies]
+hayro-test-support = { workspace = true }
 image = { workspace = true, features = ["png"] }
 
 [features]
@@ -30,6 +33,10 @@ default = ["embed-fonts", "embed-cmaps"]
 embed-fonts = ["hayro-font/embed-fonts"]
 # Embed the 61 predefined cmaps into the binary. Adds about ~250KB of brotli-encoded data.
 embed-cmaps = ["hayro-cmap/embed-cmaps"]
+
+[[test]]
+name = "tests"
+path = "tests/main.rs"
 
 [lints]
 workspace = true

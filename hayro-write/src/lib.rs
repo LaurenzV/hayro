@@ -10,7 +10,7 @@ well-documented.
 
 mod primitive;
 
-use crate::primitive::{WriteDirect, WriteIndirect};
+use crate::primitive::{WriteDirect, write_indirect};
 use flate2::Compression;
 use flate2::write::ZlibEncoder;
 use hayro_syntax::object::ObjRef;
@@ -19,11 +19,9 @@ use hayro_syntax::object::dict::keys::{
     COLORSPACE, EXT_G_STATE, FONT, GROUP, PATTERN, PROPERTIES, SHADING, XOBJECT,
 };
 use hayro_syntax::page::{Page, Resources, Rotation};
-use pdf_writer::{Chunk, Content, Filter, Finish, Name, Rect, Ref};
+use pdf_writer::{Chunk, Filter, Finish, Name, Rect, Ref};
 use rustc_hash::FxHashMap;
-use std::collections::HashSet;
 use std::ops::Deref;
-use std::ops::DerefMut;
 
 pub use hayro_syntax;
 use hayro_syntax::Pdf;
@@ -31,77 +29,69 @@ pub use pdf_writer;
 pub use pdf_writer::Settings as ChunkSettings;
 
 /// Apply the extraction queries to the given PDF and return the results.
-pub fn extract<'a>(
+pub fn extract(
     pdf: &Pdf,
-    new_ref: Box<dyn FnMut() -> Ref + 'a>,
+    new_ref: &mut dyn FnMut() -> Ref,
     chunk_settings: ChunkSettings,
     queries: &[ExtractionQuery],
 ) -> Result<ExtractionResult, ExtractionError> {
     let pages = pdf.pages();
-    let mut ctx = ExtractionContext::new(new_ref, pdf, chunk_settings);
+    let mut ctx = ExtractionContext::new(new_ref, pdf);
+    let mut chunk = Chunk::with_settings(chunk_settings);
 
     for query in queries {
+        let page_index = query.page_index();
         let page = pages
-            .get(query.page_index)
-            .ok_or(ExtractionError::InvalidPageIndex(query.page_index))?;
+            .get(page_index)
+            .ok_or(ExtractionError::InvalidPageIndex(page_index))?;
 
         let root_ref = ctx.new_ref();
 
-        let res = match query.query_type {
-            ExtractionQueryType::XObject => write_xobject(page, root_ref, &mut ctx),
-            ExtractionQueryType::Page => write_page(page, root_ref, query.page_index, &mut ctx),
-        };
+        match query {
+            ExtractionQuery::XObject(_) => write_xobject(page, root_ref, &mut chunk, &mut ctx),
+            ExtractionQuery::Page(_) => {
+                write_page(page, root_ref, page_index, &mut chunk, &mut ctx);
+            }
+        }
 
-        ctx.root_refs.push(res.map(|_| root_ref));
+        ctx.root_refs.push(root_ref);
     }
 
-    write_dependencies(pdf, &mut ctx);
-
-    let mut global_chunk = Chunk::with_settings(chunk_settings);
-
-    for chunk in &ctx.chunks {
-        global_chunk.extend(chunk);
-    }
+    write_dependencies(&mut chunk, &mut ctx);
 
     Ok(ExtractionResult {
-        chunk: global_chunk,
+        chunk,
         root_refs: ctx.root_refs,
         page_tree_parent_ref: ctx.page_tree_parent_ref,
     })
 }
 
-/// The kind of object a page is extracted as.
-#[derive(Copy, Clone, Debug)]
-pub enum ExtractionQueryType {
-    /// Extract the page as an `XObject`.
-    XObject,
-    /// Extract the page as a new page.
-    Page,
-}
-
 /// An extraction query.
 #[derive(Copy, Clone, Debug)]
-pub struct ExtractionQuery {
-    query_type: ExtractionQueryType,
-    page_index: usize,
+pub enum ExtractionQuery {
+    /// Extract the page with the given index as an `XObject`.
+    XObject(usize),
+    /// Extract the page with the given index as a new page.
+    Page(usize),
 }
 
 impl ExtractionQuery {
-    /// Create a new page extraction query with the given page index.
-    pub fn new_page(page_index: usize) -> Self {
-        Self {
-            query_type: ExtractionQueryType::Page,
-            page_index,
+    fn page_index(self) -> usize {
+        match self {
+            Self::XObject(index) | Self::Page(index) => index,
         }
     }
+}
 
-    /// Create a new `XObject` extraction query with the given page index.
-    pub fn new_xobject(page_index: usize) -> Self {
-        Self {
-            query_type: ExtractionQueryType::XObject,
-            page_index,
-        }
-    }
+/// The result of an extraction.
+#[derive(Debug)]
+pub struct ExtractionResult {
+    /// The chunk containing all objects as well as their dependencies.
+    pub chunk: Chunk,
+    /// The root references of the pages/XObject, one for each extraction query.
+    pub root_refs: Vec<Ref>,
+    /// The reference to the page tree parent that was generated.
+    pub page_tree_parent_ref: Ref,
 }
 
 /// An error that occurred during page extraction.
@@ -111,195 +101,85 @@ pub enum ExtractionError {
     InvalidPageIndex(usize),
 }
 
-/// The result of an extraction.
-#[derive(Debug)]
-pub struct ExtractionResult {
-    /// The chunk containing all objects as well as their dependencies.
-    pub chunk: Chunk,
-    /// The root references of the pages/XObject, one for each extraction query.
-    pub root_refs: Vec<Result<Ref, ExtractionError>>,
-    /// The reference to the page tree parent that was generated.
-    pub page_tree_parent_ref: Ref,
-}
-
 struct ExtractionContext<'a> {
-    chunks: Vec<Chunk>,
-    visited_objects: HashSet<ObjRef>,
     to_visit_refs: Vec<ObjRef>,
-    valid_ref_cache: FxHashMap<ObjRef, bool>,
-    root_refs: Vec<Result<Ref, ExtractionError>>,
+    root_refs: Vec<Ref>,
     pdf: &'a Pdf,
-    new_ref: Box<dyn FnMut() -> Ref + 'a>,
-    ref_map: FxHashMap<ObjRef, Ref>,
+    new_ref: &'a mut dyn FnMut() -> Ref,
+    ref_map: FxHashMap<ObjRef, Option<Ref>>,
     cached_content_streams: FxHashMap<usize, Ref>,
     page_tree_parent_ref: Ref,
-    chunk_settings: ChunkSettings,
 }
 
 impl<'a> ExtractionContext<'a> {
-    fn new(
-        mut new_ref: Box<dyn FnMut() -> Ref + 'a>,
-        pdf: &'a Pdf,
-        chunk_settings: ChunkSettings,
-    ) -> Self {
+    fn map_ref(&mut self, ref_: ObjRef) -> Option<Ref> {
+        if let Some(mapped) = self.ref_map.get(&ref_) {
+            return *mapped;
+        }
+
+        let exists = self.pdf.xref().get::<Object<'_>>(ref_.into()).is_some();
+        let mapped = exists.then(|| self.new_ref());
+        self.ref_map.insert(ref_, mapped);
+
+        if mapped.is_some() {
+            self.to_visit_refs.push(ref_);
+        }
+
+        mapped
+    }
+
+    fn new(new_ref: &'a mut dyn FnMut() -> Ref, pdf: &'a Pdf) -> Self {
         let page_tree_parent_ref = new_ref();
         Self {
-            chunks: vec![],
-            visited_objects: HashSet::new(),
             to_visit_refs: Vec::new(),
-            valid_ref_cache: FxHashMap::default(),
             pdf,
             new_ref,
             ref_map: FxHashMap::default(),
             cached_content_streams: FxHashMap::default(),
             root_refs: Vec::new(),
             page_tree_parent_ref,
-            chunk_settings,
         }
     }
 
-    pub(crate) fn map_ref(&mut self, ref_: ObjRef) -> Ref {
-        if let Some(ref_) = self.ref_map.get(&ref_) {
-            *ref_
-        } else {
-            let new_ref = self.new_ref();
-            self.ref_map.insert(ref_, new_ref);
-
-            new_ref
-        }
-    }
-
-    pub(crate) fn new_ref(&mut self) -> Ref {
+    fn new_ref(&mut self) -> Ref {
         (self.new_ref)()
     }
 }
 
-fn write_dependencies(pdf: &Pdf, ctx: &mut ExtractionContext<'_>) {
-    while let Some(ref_) = ctx.to_visit_refs.pop() {
-        if ctx.visited_objects.contains(&ref_) {
-            continue;
-        }
+fn write_xobject(
+    page: &Page<'_>,
+    xobj_ref: Ref,
+    chunk: &mut Chunk,
+    ctx: &mut ExtractionContext<'_>,
+) {
+    let encoded_stream = deflate_encode(&page.content());
+    let mut x_object = chunk.form_xobject(xobj_ref, &encoded_stream);
+    x_object.filter(Filter::FlateDecode);
+    x_object.bbox(convert_rect(&page.crop_box()));
+    x_object.matrix(
+        page.initial_transform(false)
+            .as_coeffs()
+            .map(|coeff| coeff as f32),
+    );
 
-        let mut chunk = Chunk::with_settings(ctx.chunk_settings);
-        if let Some(object) = pdf.xref().get::<Object<'_>>(ref_.into()) {
-            let new_ref = ctx.map_ref(ref_);
-            object.write_indirect(&mut chunk, new_ref, ctx);
-            ctx.chunks.push(chunk);
+    serialize_resources(&page.resources(), ctx, x_object.resources());
 
-            ctx.visited_objects.insert(ref_);
-        }
-    }
-}
+    let raw_dict = page.raw();
 
-/// Extracts the given pages into a new PDF.
-#[doc(hidden)]
-pub fn extract_pages_to_pdf(hayro_pdf: &Pdf, page_indices: &[usize]) -> Vec<u8> {
-    let mut pdf = pdf_writer::Pdf::new();
-    let mut next_ref = Ref::new(1);
-    let requests = page_indices
-        .iter()
-        .map(|i| ExtractionQuery {
-            query_type: ExtractionQueryType::Page,
-            page_index: *i,
-        })
-        .collect::<Vec<_>>();
-
-    let catalog_id = next_ref.bump();
-
-    let extracted = extract(
-        hayro_pdf,
-        Box::new(|| next_ref.bump()),
-        ChunkSettings::default(),
-        &requests,
-    )
-    .unwrap();
-    pdf.catalog(catalog_id)
-        .pages(extracted.page_tree_parent_ref);
-    let count = extracted.root_refs.len();
-    pdf.pages(extracted.page_tree_parent_ref)
-        .kids(extracted.root_refs.iter().map(|r| r.unwrap()))
-        .count(count as i32);
-    pdf.extend(&extracted.chunk);
-
-    pdf.finish()
-}
-
-/// Extracts the given pages as XObjects into a new PDF.
-#[doc(hidden)]
-pub fn extract_pages_as_xobject_to_pdf(hayro_pdf: &Pdf, page_indices: &[usize]) -> Vec<u8> {
-    let hayro_pages = hayro_pdf.pages();
-    let page_list = hayro_pages.as_ref();
-
-    let mut pdf = pdf_writer::Pdf::new();
-    let mut next_ref = Ref::new(1);
-
-    let catalog_id = next_ref.bump();
-    let requests = page_indices
-        .iter()
-        .map(|i| ExtractionQuery {
-            query_type: ExtractionQueryType::XObject,
-            page_index: *i,
-        })
-        .collect::<Vec<_>>();
-
-    let extracted = extract(
-        hayro_pdf,
-        Box::new(|| next_ref.bump()),
-        ChunkSettings::default(),
-        &requests,
-    )
-    .unwrap();
-
-    pdf.catalog(catalog_id)
-        .pages(extracted.page_tree_parent_ref);
-    let mut page_refs = vec![];
-
-    for (x_object_ref, page_idx) in extracted.root_refs.iter().zip(page_indices) {
-        let page = &page_list[*page_idx];
-        let render_dimensions = page.render_dimensions();
-
-        let mut content = Content::new();
-        content.x_object(Name(b"O1"));
-
-        let finished = content.finish();
-
-        let page_id = next_ref.bump();
-        let stream_id = next_ref.bump();
-        page_refs.push(page_id);
-
-        let mut page = pdf.page(page_id);
-        page.resources()
-            .x_objects()
-            .pair(Name(b"O1"), x_object_ref.unwrap());
-        page.media_box(Rect::new(
-            0.0,
-            0.0,
-            render_dimensions.0,
-            render_dimensions.1,
-        ));
-        page.parent(extracted.page_tree_parent_ref);
-        page.contents(stream_id);
-        page.finish();
-
-        pdf.stream(stream_id, finished.as_slice());
+    if let Some(group) = raw_dict.get_raw(GROUP) {
+        group.write_direct(x_object.insert(Name(GROUP)), ctx);
     }
 
-    let count = extracted.root_refs.len();
-    pdf.pages(extracted.page_tree_parent_ref)
-        .kids(page_refs)
-        .count(count as i32);
-    pdf.extend(&extracted.chunk);
-
-    pdf.finish()
+    x_object.finish();
 }
 
 fn write_page(
     page: &Page<'_>,
     page_ref: Ref,
     page_idx: usize,
+    chunk: &mut Chunk,
     ctx: &mut ExtractionContext<'_>,
-) -> Result<(), ExtractionError> {
-    let mut chunk = Chunk::with_settings(ctx.chunk_settings);
+) {
     // Only content streams are shared: Acrobat rejects duplicate page references in the page tree.
     let stream_ref = if let Some(cached) = ctx.cached_content_streams.get(&page_idx) {
         *cached
@@ -307,10 +187,7 @@ fn write_page(
         let stream_ref = ctx.new_ref();
 
         chunk
-            .stream(
-                stream_ref,
-                &deflate_encode(page.page_stream().unwrap_or(b"")),
-            )
+            .stream(stream_ref, &deflate_encode(&page.content()))
             .filter(Filter::FlateDecode);
         ctx.cached_content_streams.insert(page_idx, stream_ref);
 
@@ -333,99 +210,56 @@ fn write_page(
 
     let raw_dict = page.raw();
 
-    if let Some(group) = raw_dict.get_raw::<Object<'_>>(GROUP) {
+    if let Some(group) = raw_dict.get_raw(GROUP) {
         group.write_direct(pdf_page.insert(Name(GROUP)), ctx);
     }
 
-    serialize_resources(page.resources(), ctx, &mut pdf_page);
+    serialize_resources(&page.resources(), ctx, pdf_page.resources());
 
     pdf_page.finish();
-
-    ctx.chunks.push(chunk);
-
-    Ok(())
 }
 
-fn write_xobject(
-    page: &Page<'_>,
-    xobj_ref: Ref,
-    ctx: &mut ExtractionContext<'_>,
-) -> Result<(), ExtractionError> {
-    let mut chunk = Chunk::with_settings(ctx.chunk_settings);
-    let encoded_stream = deflate_encode(page.page_stream().unwrap_or(b""));
-    let mut x_object = chunk.form_xobject(xobj_ref, &encoded_stream);
-    x_object.deref_mut().filter(Filter::FlateDecode);
-
-    let bbox = page.crop_box();
-    let initial_transform = page.initial_transform(false);
-
-    x_object.bbox(Rect::new(
-        bbox.x0 as f32,
-        bbox.y0 as f32,
-        bbox.x1 as f32,
-        bbox.y1 as f32,
-    ));
-
-    let i = initial_transform.as_coeffs();
-    x_object.matrix([
-        i[0] as f32,
-        i[1] as f32,
-        i[2] as f32,
-        i[3] as f32,
-        i[4] as f32,
-        i[5] as f32,
-    ]);
-
-    serialize_resources(page.resources(), ctx, &mut x_object);
-
-    let raw_dict = page.raw();
-
-    if let Some(group) = raw_dict.get_raw::<Object<'_>>(GROUP) {
-        group.write_direct(x_object.insert(Name(GROUP)), ctx);
+fn write_dependencies(chunk: &mut Chunk, ctx: &mut ExtractionContext<'_>) {
+    while let Some(ref_) = ctx.to_visit_refs.pop() {
+        if let Some(object) = ctx.pdf.xref().get::<Object<'_>>(ref_.into())
+            && let Some(new_ref) = ctx.map_ref(ref_)
+        {
+            write_indirect(&object, chunk, new_ref, ctx);
+        }
     }
-
-    x_object.finish();
-    ctx.chunks.push(chunk);
-
-    Ok(())
 }
 
+fn deflate_encode(data: &[u8]) -> Vec<u8> {
+    use std::io::Write;
+
+    let mut e = ZlibEncoder::new(Vec::new(), Compression::default());
+    e.write_all(data).unwrap();
+    e.finish().unwrap()
+}
+
+// Written even when empty: /Resources is required and nothing can be inherited.
 fn serialize_resources(
     resources: &Resources<'_>,
     ctx: &mut ExtractionContext<'_>,
-    writer: &mut impl ResourcesExt,
+    mut output: pdf_writer::writers::Resources<'_>,
 ) {
-    // Written even when empty: /Resources is required and nothing can be inherited.
-    let mut output = writer.resources();
+    for (dict, key) in [
+        (&resources.ext_g_states, EXT_G_STATE),
+        (&resources.shadings, SHADING),
+        (&resources.patterns, PATTERN),
+        (&resources.x_objects, XOBJECT),
+        (&resources.color_spaces, COLORSPACE),
+        (&resources.fonts, FONT),
+        (&resources.properties, PROPERTIES),
+    ] {
+        if !dict.is_empty() {
+            let mut output = output.insert(Name(key)).dict();
 
-    macro_rules! write {
-        ($name:ident, $key:expr) => {
-            if !resources.$name.is_empty() {
-                let mut dict = output.insert(Name($key)).dict();
-
-                for (name, obj) in resources.$name.entries() {
-                    obj.write_direct(dict.insert(Name(name.deref())), ctx);
-                }
+            for (name, obj) in dict.entries() {
+                obj.write_direct(output.insert(Name(name.deref())), ctx);
             }
-        };
+        }
     }
-
-    write!(ext_g_states, EXT_G_STATE);
-    write!(shadings, SHADING);
-    write!(patterns, PATTERN);
-    write!(x_objects, XOBJECT);
-    write!(color_spaces, COLORSPACE);
-    write!(fonts, FONT);
-    write!(properties, PROPERTIES);
-}
-
-pub(crate) fn deflate_encode(data: &[u8]) -> Vec<u8> {
-    use std::io::Write;
-
-    const COMPRESSION_LEVEL: u8 = 6;
-    let mut e = ZlibEncoder::new(Vec::new(), Compression::new(COMPRESSION_LEVEL as u32));
-    e.write_all(data).unwrap();
-    e.finish().unwrap()
 }
 
 fn convert_rect(hy_rect: &hayro_syntax::object::Rect) -> Rect {
@@ -435,20 +269,4 @@ fn convert_rect(hy_rect: &hayro_syntax::object::Rect) -> Rect {
         hy_rect.x1 as f32,
         hy_rect.y1 as f32,
     )
-}
-
-trait ResourcesExt {
-    fn resources(&mut self) -> pdf_writer::writers::Resources<'_>;
-}
-
-impl ResourcesExt for pdf_writer::writers::Page<'_> {
-    fn resources(&mut self) -> pdf_writer::writers::Resources<'_> {
-        Self::resources(self)
-    }
-}
-
-impl ResourcesExt for pdf_writer::writers::FormXObject<'_> {
-    fn resources(&mut self) -> pdf_writer::writers::Resources<'_> {
-        Self::resources(self)
-    }
 }

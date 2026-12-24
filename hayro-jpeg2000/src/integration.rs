@@ -2,6 +2,7 @@
 use std::{
     ffi::OsStr,
     io::{BufRead, Seek},
+    sync::Once,
 };
 
 use crate::jp2::icc::{ICCColorSpace, ICCMetadata};
@@ -10,8 +11,6 @@ use ::image::error::{DecodingError, ImageFormatHint};
 use ::image::{ColorType, ExtendedColorType, ImageDecoder, ImageError, ImageResult};
 use image::hooks::{decoding_hook_registered, register_format_detection_hook};
 use moxcms::{CmsError, ColorProfile, Layout, TransformOptions};
-
-const CMYK_PROFILE: &[u8] = include_bytes!("../assets/CGATS001Compat-v2-micro.icc");
 
 impl ImageDecoder for Image<'_> {
     fn dimensions(&self) -> (u32, u32) {
@@ -80,6 +79,58 @@ impl ImageDecoder for Image<'_> {
     fn read_image_boxed(self: Box<Self>, buf: &mut [u8]) -> ImageResult<()> {
         convert_inner(&self, buf)
     }
+}
+
+impl From<crate::DecodeError> for DecodingError {
+    fn from(value: crate::DecodeError) -> Self {
+        let format = ImageFormatHint::Name("JPEG2000".to_owned());
+        Self::new(format, value)
+    }
+}
+
+impl From<crate::DecodeError> for ImageError {
+    fn from(value: crate::DecodeError) -> Self {
+        Self::Decoding(value.into())
+    }
+}
+
+impl From<crate::Cancelled> for ImageError {
+    fn from(value: crate::Cancelled) -> Self {
+        crate::DecodeError::from(value).into()
+    }
+}
+
+/// Register the decoder with `image`, returning `false` if it was already registered.
+pub fn register_decoding_hook() -> bool {
+    static REGISTERED: Once = Once::new();
+
+    let mut registered = false;
+    REGISTERED.call_once(|| {
+        if decoding_hook_registered(OsStr::new("jp2")) {
+            return;
+        }
+
+        for extension in ["jp2", "jpg2", "j2k", "jpf"] {
+            let inserted = image::hooks::register_decoding_hook(
+                extension.into(),
+                Box::new(|r| Ok(Box::new(Jp2Decoder::new(r)?))),
+            );
+            if extension == "jp2" && !inserted {
+                return;
+            }
+            register_format_detection_hook(extension.into(), crate::JP2_MAGIC, None);
+        }
+
+        for extension in ["j2c", "jpc"] {
+            image::hooks::register_decoding_hook(
+                extension.into(),
+                Box::new(|r| Ok(Box::new(Jp2Decoder::new(r)?))),
+            );
+            register_format_detection_hook(extension.into(), crate::CODESTREAM_MAGIC, None);
+        }
+        registered = true;
+    });
+    registered
 }
 
 #[doc(hidden)]
@@ -167,6 +218,8 @@ enum Output<'a> {
     Unsupported,
 }
 
+const CMYK_PROFILE: &[u8] = include_bytes!("../assets/CGATS001Compat-v2-micro.icc");
+
 fn output<'a>(image: &'a Image<'_>) -> Output<'a> {
     match image.color_space() {
         ColorSpace::Gray | ColorSpace::RGB => Output::Unchanged { profile: None },
@@ -251,25 +304,6 @@ fn to_srgb(
     }
 }
 
-impl From<crate::DecodeError> for DecodingError {
-    fn from(value: crate::DecodeError) -> Self {
-        let format = ImageFormatHint::Name("JPEG2000".to_owned());
-        Self::new(format, value)
-    }
-}
-
-impl From<crate::DecodeError> for ImageError {
-    fn from(value: crate::DecodeError) -> Self {
-        Self::Decoding(value.into())
-    }
-}
-
-impl From<crate::Cancelled> for ImageError {
-    fn from(value: crate::Cancelled) -> Self {
-        crate::DecodeError::from(value).into()
-    }
-}
-
 fn icc_err_to_image(err: CmsError) -> ImageError {
     let format = ImageFormatHint::Name("JPEG2000".to_owned());
     ImageError::Decoding(DecodingError::new(format, err))
@@ -280,29 +314,4 @@ fn unsupported_color_error(color: ExtendedColorType) -> ImageError {
         ImageFormatHint::Name("JPEG2000".to_owned()),
         image::error::UnsupportedErrorKind::Color(color),
     ))
-}
-
-/// Register the decoder with `image`, returning `false` if it was already registered.
-pub fn register_decoding_hook() -> bool {
-    if decoding_hook_registered(OsStr::new("jp2")) {
-        return false;
-    }
-
-    for extension in ["jp2", "jpg2", "j2k", "jpf"] {
-        image::hooks::register_decoding_hook(
-            extension.into(),
-            Box::new(|r| Ok(Box::new(Jp2Decoder::new(r)?))),
-        );
-        register_format_detection_hook(extension.into(), crate::JP2_MAGIC, None);
-    }
-
-    for extension in ["j2c", "jpc"] {
-        image::hooks::register_decoding_hook(
-            extension.into(),
-            Box::new(|r| Ok(Box::new(Jp2Decoder::new(r)?))),
-        );
-        register_format_detection_hook(extension.into(), crate::CODESTREAM_MAGIC, None);
-    }
-
-    true
 }

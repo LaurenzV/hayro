@@ -18,21 +18,17 @@ use crate::j2c::codestream::markers;
 use crate::reader::BitReader;
 use crate::{DecodeSettings, Image, resolve_alpha_and_color_space};
 
-use crate::math::{SIMD_WIDTH, SimdBuffer};
+use crate::math::{F32Vec, Level, MAX_SIMD_WIDTH, Simd, SimdBuffer, dispatch};
 pub(crate) use codestream::Header;
 pub use decode::DecoderContext;
 pub(crate) use decode::decode;
 
-pub(crate) struct ParsedCodestream<'a> {
-    pub(crate) header: Header,
-    pub(crate) data: &'a [u8],
-}
-
 /// Decoded data for one JPEG2000 component.
 #[derive(Debug, Clone)]
 pub struct ComponentData {
-    pub(crate) container: SimdBuffer<{ SIMD_WIDTH }>,
+    pub(crate) container: SimdBuffer<{ MAX_SIMD_WIDTH }>,
     pub(crate) bit_depth: u8,
+    pub(crate) is_signed: bool,
 }
 
 impl ComponentData {
@@ -41,9 +37,44 @@ impl ComponentData {
         self.bit_depth
     }
 
+    /// Whether the samples of this component are signed.
+    pub fn is_signed(&self) -> bool {
+        self.is_signed
+    }
+
     /// The decoded samples of this component.
     pub fn samples(&self) -> &[f32] {
         self.container.truncated()
+    }
+
+    pub(crate) fn level_shift_and_clamp(&mut self) {
+        let half = (1_u32 << (self.bit_depth - 1)) as f32;
+        let (offset, min, max) = if self.is_signed {
+            (0.0, -half, half - 1.0)
+        } else {
+            (half, 0.0, 2.0 * half - 1.0)
+        };
+        dispatch!(Level::new(), simd => {
+            level_shift_and_clamp_impl(simd, &mut self.container, offset, min, max);
+        });
+    }
+}
+
+#[inline(always)]
+fn level_shift_and_clamp_impl<S: Simd>(
+    simd: S,
+    samples: &mut [f32],
+    offset: f32,
+    min: f32,
+    max: f32,
+) {
+    let lanes = S::LANES;
+    let offset_v = F32Vec::splat(simd, offset);
+    let min_v = F32Vec::splat(simd, min);
+    let max_v = F32Vec::splat(simd, max);
+    for chunk in samples.chunks_exact_mut(lanes) {
+        let v = F32Vec::from_slice(simd, chunk);
+        (v + offset_v).max(min_v).min(max_v).store(chunk);
     }
 }
 
@@ -126,4 +157,9 @@ pub(crate) fn parse_raw<'a>(
         header,
         data: code_stream_data,
     })
+}
+
+pub(crate) struct ParsedCodestream<'a> {
+    pub(crate) header: Header,
+    pub(crate) data: &'a [u8],
 }

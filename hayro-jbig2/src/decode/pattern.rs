@@ -3,7 +3,7 @@ use crate::DecodeState;
 use crate::arithmetic_decoder::{ArithmeticDecoder, ArithmeticDecoderContext};
 use crate::bitmap::{Bitmap, WORD_BITS, Word};
 use crate::cancel::{WORD_WORK, WorkCounter};
-use crate::error::{OverflowError, ParseError, Result};
+use crate::error::{FormatError, OverflowError, ParseError, Result, bail};
 use crate::reader::Reader;
 use alloc::vec::Vec;
 
@@ -22,7 +22,7 @@ pub(crate) fn decode(
         .checked_mul(pattern_width)
         .ok_or(OverflowError::BitmapDimension)?;
 
-    let mut collective_bitmap = Bitmap::new(collective_width, pattern_height, &mut scratch.budget)?;
+    let mut collective_bitmap = Bitmap::new(collective_width, pattern_height, scratch.budget)?;
 
     if header.mmr {
         let _ = generic::decode_bitmap_mmr(
@@ -32,25 +32,10 @@ pub(crate) fn decode(
             scratch.cancel,
         )?;
     } else {
-        let at_pixels = match header.template {
-            Template::Template0 => [
-                AdaptiveTemplatePixel {
-                    x: -(pattern_width as i16),
-                    y: 0,
-                },
-                AdaptiveTemplatePixel { x: -3, y: -1 },
-                AdaptiveTemplatePixel { x: 2, y: -2 },
-                AdaptiveTemplatePixel { x: -2, y: -2 },
-            ],
-            Template::Template1 | Template::Template2 | Template::Template3 => [
-                AdaptiveTemplatePixel {
-                    x: -(pattern_width as i16),
-                    y: 0,
-                },
-                AdaptiveTemplatePixel::default(),
-                AdaptiveTemplatePixel::default(),
-                AdaptiveTemplatePixel::default(),
-            ],
+        let mut at_pixels = header.template.nominal_at_pixels();
+        at_pixels[0] = AdaptiveTemplatePixel {
+            x: -(pattern_width as i16),
+            y: 0,
         };
 
         let mut decoder = ArithmeticDecoder::new(header.data);
@@ -63,7 +48,7 @@ pub(crate) fn decode(
         generic::decode_bitmap_arithmetic_coding(
             &mut collective_bitmap,
             &mut decoder,
-            &mut scratch.contexts,
+            scratch.contexts,
             header.template,
             false,
             &at_pixels,
@@ -84,7 +69,7 @@ pub(crate) fn decode(
         work.add(pattern_work, scratch.cancel)?;
 
         let start_x = gray * pattern_width;
-        let mut pattern = Bitmap::new(pattern_width, pattern_height, &mut scratch.budget)?;
+        let mut pattern = Bitmap::new(pattern_width, pattern_height, scratch.budget)?;
 
         let src_word_idx = start_x / WORD_BITS;
         let src_bit_offset = start_x % WORD_BITS;
@@ -151,6 +136,11 @@ pub(crate) fn parse<'a>(
     strict: bool,
 ) -> Result<PatternDictionaryHeader<'a>> {
     let flags_byte = reader.read_byte().ok_or(ParseError::UnexpectedEof)?;
+
+    if strict && flags_byte & 0xF8 != 0 {
+        bail!(FormatError::ReservedBits);
+    }
+
     let mmr = flags_byte & 0x01 != 0;
 
     let template = Template::from_byte(flags_byte >> 1);

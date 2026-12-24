@@ -1,24 +1,22 @@
 //! Interacting with the different kinds of PDF fonts.
 
-use crate::context::Context;
-use crate::context::InterpreterCache;
+use crate::context::{Context, NestedContext};
 use crate::device::Device;
-use crate::interpret::state::State;
+use crate::interpret::state::{PaintTarget, State};
 use crate::util::hash128;
-use crate::{CacheKey, InterpreterSettings, Paint};
+use crate::{CacheKey, Paint};
 use hayro_cmap::{BfString, WritingMode};
 use hayro_syntax::page::Resources;
-use hayro_syntax::xref::XRef;
 use kurbo::{Affine, Rect};
 use std::ops::Deref;
 
 mod type3;
 
+pub(crate) use hayro_font::{CharCode, Font, FontCache, FontGlyph, UNITS_PER_EM};
 pub use hayro_font::{
     FallbackFontQuery, FontData, FontQuery, FontStretch, GlyphId, GlyphIdentifier, HintingCache,
     OutlineFontData, OutlineGlyph, StandardFont,
 };
-pub(crate) use hayro_font::{Font, FontCache, FontGlyph, UNITS_PER_EM};
 
 /// A glyph that can be drawn.
 pub enum Glyph<'a> {
@@ -90,12 +88,12 @@ impl<'run, 'a> GlyphRun<'run, 'a> {
 pub struct Type3Glyph<'a> {
     pub(crate) glyph: hayro_font::Type3Glyph<'a>,
     pub(crate) state: State<'a>,
+    pub(crate) stroke_paint: Paint<'a>,
+    pub(crate) in_uncolored: bool,
+    pub(crate) in_shape_glyph: bool,
     pub(crate) bbox: Rect,
     pub(crate) parent_resources: Resources<'a>,
-    pub(crate) cache: InterpreterCache<'a>,
-    pub(crate) xref: &'a XRef,
-    pub(crate) settings: InterpreterSettings,
-    pub(crate) nesting_depth: u32,
+    pub(crate) nested: NestedContext<'a>,
 }
 
 impl<'a> Type3Glyph<'a> {
@@ -121,14 +119,20 @@ impl<'a> Type3Glyph<'a> {
     }
 
     /// Return the advance width of the glyph.
-    pub fn advance_width(&self) -> Option<f32> {
-        Some(self.glyph.advance_width())
+    pub fn advance_width(&self) -> f32 {
+        self.glyph.advance_width()
     }
 }
 
 impl CacheKey for Type3Glyph<'_> {
     fn cache_key(&self) -> u128 {
-        hash128(&(self.glyph.cache_key(), self.bbox.cache_key()))
+        hash128(&(
+            self.glyph.cache_key(),
+            self.bbox.cache_key(),
+            self.stroke_paint.cache_key(),
+            self.in_uncolored,
+            self.in_shape_glyph,
+        ))
     }
 }
 
@@ -141,25 +145,21 @@ impl CacheKey for GlyphIdentifier {
 pub(crate) fn get_glyph<'a>(
     font: &Font<'a>,
     glyph: GlyphId,
-    char_code: u32,
+    char_code: CharCode,
     ctx: &mut Context<'a>,
     resources: &Resources<'a>,
 ) -> Glyph<'a> {
     match font.glyph(glyph, char_code) {
         FontGlyph::Outline(outline) => Glyph::Outline(outline),
-        FontGlyph::Type3(glyph) => {
-            let nesting_depth = ctx.nesting_depth() + 1;
-
-            Glyph::Type3(Box::new(Type3Glyph {
-                glyph,
-                state: ctx.snapshot(),
-                bbox: ctx.bbox(),
-                parent_resources: resources.clone(),
-                cache: ctx.interpreter_cache.clone(),
-                xref: ctx.xref,
-                settings: ctx.settings.clone(),
-                nesting_depth,
-            }))
-        }
+        FontGlyph::Type3(glyph) => Glyph::Type3(Box::new(Type3Glyph {
+            stroke_paint: ctx.get_paint(PaintTarget::Stroke),
+            in_uncolored: ctx.is_uncolored,
+            in_shape_glyph: ctx.shape_paints.is_some(),
+            glyph,
+            state: ctx.snapshot(),
+            bbox: ctx.bbox(),
+            parent_resources: resources.clone(),
+            nested: ctx.nested(),
+        })),
     }
 }

@@ -1,6 +1,7 @@
-use super::{ColorSpace, ToLuma, ToRgb, U8Lookup};
+use super::{ColorSpace, ToLuma, ToRgb, U8Lookup, convert_with_lookup};
 use crate::cache::Cache;
-use hayro_syntax::object::{self, Array, Name, Object, Stream};
+use hayro_syntax::object::Object;
+use hayro_syntax::object::array::ArrayIter;
 use std::borrow::Cow;
 
 #[derive(Debug, Clone)]
@@ -13,20 +14,16 @@ pub(crate) struct Indexed {
 }
 
 impl Indexed {
-    pub(super) fn new(array: &Array<'_>, cache: &Cache, depth: u8) -> Option<Self> {
-        let mut iter = array.flex_iter();
-        let _ = iter.next::<Name<'_>>()?;
-        let base_color_space = ColorSpace::new_nested(iter.next::<Object<'_>>()?, cache, depth)?;
-        let hival = iter.next::<u32>()?.min(u8::MAX as u32) as u8;
+    pub(super) fn new(mut iter: ArrayIter<'_>, cache: &Cache, depth: u8) -> Option<Self> {
+        let base_color_space = ColorSpace::new_nested(iter.next_as::<Object<'_>>()?, cache, depth)?;
+        let hival = iter.next_as::<u32>()?.min(u8::MAX as u32) as u8;
 
         let values = {
-            let data = iter
-                .next::<Stream<'_>>()
-                .and_then(|s| s.decoded_data().ok())
-                .or_else(|| {
-                    iter.next::<object::String<'_>>()
-                        .map(|s| Cow::Owned(s.to_vec()))
-                })?;
+            let data = match iter.next_as::<Object<'_>>()? {
+                Object::Stream(s) => s.decoded_data().ok()?,
+                Object::String(s) => Cow::Owned(s.to_vec()),
+                _ => return None,
+            };
 
             let num_components = base_color_space.num_components();
 
@@ -95,10 +92,7 @@ impl Indexed {
 
 impl ToRgb for Indexed {
     fn convert(&self, input: &[u8], output: &mut [u8]) -> Option<()> {
-        let lookup = self.u8_lookup()?;
-        for (input, output) in input.iter().zip(output.as_chunks_mut::<3>().0) {
-            output.copy_from_slice(&lookup[*input as usize]);
-        }
+        convert_with_lookup(self.u8_lookup()?, input, output);
 
         Some(())
     }

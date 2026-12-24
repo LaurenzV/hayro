@@ -22,317 +22,15 @@ mod parse;
 #[cfg(feature = "embed-cmaps")]
 pub use bcmap::load_embedded;
 
+use alloc::boxed::Box;
+use alloc::string::String;
+use alloc::vec::Vec;
+
 /// Look up an embedded binary cmap by name.
 #[cfg(not(feature = "embed-cmaps"))]
 pub fn load_embedded(_name: CMapName<'_>) -> Option<&'static [u8]> {
     None
 }
-
-use alloc::boxed::Box;
-use alloc::string::String;
-use alloc::vec::Vec;
-
-/// A CID (Character Identifier).
-pub type Cid = u32;
-
-/// The name of the cmap.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum CMapName<'a> {
-    /// `83pv-RKSJ-H` — Adobe-Japan1, Mac Shift-JIS (`KanjiTalk` 6), horizontal.
-    N83pvRksjH,
-    /// `90ms-RKSJ-H` — Adobe-Japan1, Windows Shift-JIS (code page 932), horizontal.
-    N90msRksjH,
-    /// `90ms-RKSJ-V` — Adobe-Japan1, Windows Shift-JIS (code page 932), vertical.
-    N90msRksjV,
-    /// `90msp-RKSJ-H` — Adobe-Japan1, Windows Shift-JIS with proportional Roman, horizontal.
-    N90mspRksjH,
-    /// `90msp-RKSJ-V` — Adobe-Japan1, Windows Shift-JIS with proportional Roman, vertical.
-    N90mspRksjV,
-    /// `90pv-RKSJ-H` — Adobe-Japan1, Mac Shift-JIS (`KanjiTalk` 7), horizontal.
-    N90pvRksjH,
-    /// `Add-RKSJ-H` — Adobe-Japan1, Fujitsu FMR Shift-JIS, horizontal.
-    AddRksjH,
-    /// `Add-RKSJ-V` — Adobe-Japan1, Fujitsu FMR Shift-JIS, vertical.
-    AddRksjV,
-
-    /// `Adobe-CNS1-UCS2` — Adobe-CNS1, CID-to-Unicode mapping.
-    AdobeCns1Ucs2,
-    /// `Adobe-GB1-UCS2` — Adobe-GB1, CID-to-Unicode mapping.
-    AdobeGb1Ucs2,
-    /// `Adobe-Japan1-UCS2` — Adobe-Japan1, CID-to-Unicode mapping.
-    AdobeJapan1Ucs2,
-    /// `Adobe-Korea1-UCS2` — Adobe-Korea1, CID-to-Unicode mapping.
-    AdobeKorea1Ucs2,
-
-    /// `B5pc-H` — Adobe-CNS1, Mac Big Five (`ETen` extensions), horizontal.
-    B5pcH,
-    /// `B5pc-V` — Adobe-CNS1, Mac Big Five (`ETen` extensions), vertical.
-    B5pcV,
-    /// `CNS-EUC-H` — Adobe-CNS1, CNS 11643 EUC encoding, horizontal.
-    CnsEucH,
-    /// `CNS-EUC-V` — Adobe-CNS1, CNS 11643 EUC encoding, vertical.
-    CnsEucV,
-    /// `ETen-B5-H` — Adobe-CNS1, `ETen` Big Five extensions, horizontal.
-    ETenB5H,
-    /// `ETen-B5-V` — Adobe-CNS1, `ETen` Big Five extensions, vertical.
-    ETenB5V,
-    /// `ETenms-B5-H` — Adobe-CNS1, `ETen` Big Five with Microsoft symbol extensions, horizontal.
-    ETenmsB5H,
-    /// `ETenms-B5-V` — Adobe-CNS1, `ETen` Big Five with Microsoft symbol extensions, vertical.
-    ETenmsB5V,
-
-    /// `EUC-H` — Adobe-Japan1, JIS X 0208 EUC-JP encoding, horizontal.
-    EucH,
-    /// `EUC-V` — Adobe-Japan1, JIS X 0208 EUC-JP encoding, vertical.
-    EucV,
-    /// `Ext-RKSJ-H` — Adobe-Japan1, Shift-JIS with NEC/IBM extensions, horizontal.
-    ExtRksjH,
-    /// `Ext-RKSJ-V` — Adobe-Japan1, Shift-JIS with NEC/IBM extensions, vertical.
-    ExtRksjV,
-
-    /// `GB-EUC-H` — Adobe-GB1, GB 2312-80 EUC encoding, horizontal.
-    GbEucH,
-    /// `GB-EUC-V` — Adobe-GB1, GB 2312-80 EUC encoding, vertical.
-    GbEucV,
-    /// `GBK-EUC-H` — Adobe-GB1, GBK encoding (Microsoft code page 936), horizontal.
-    GbkEucH,
-    /// `GBK-EUC-V` — Adobe-GB1, GBK encoding (Microsoft code page 936), vertical.
-    GbkEucV,
-    /// `GBK2K-H` — Adobe-GB1, GB 18030-2000 encoding, horizontal.
-    Gbk2kH,
-    /// `GBK2K-V` — Adobe-GB1, GB 18030-2000 encoding, vertical.
-    Gbk2kV,
-    /// `GBKp-EUC-H` — Adobe-GB1, GBK with proportional Roman, horizontal.
-    GbkpEucH,
-    /// `GBKp-EUC-V` — Adobe-GB1, GBK with proportional Roman, vertical.
-    GbkpEucV,
-    /// `GBpc-EUC-H` — Adobe-GB1, Mac GB 2312 (simplified) EUC encoding, horizontal.
-    GbpcEucH,
-    /// `GBpc-EUC-V` — Adobe-GB1, Mac GB 2312 (simplified) EUC encoding, vertical.
-    GbpcEucV,
-
-    /// `H` — Adobe-Japan1, JIS X 0208 row-cell encoding, horizontal.
-    H,
-
-    /// `HKscs-B5-H` — Adobe-CNS1, Hong Kong SCS (Big Five with HKSCS extensions), horizontal.
-    HKscsB5H,
-    /// `HKscs-B5-V` — Adobe-CNS1, Hong Kong SCS (Big Five with HKSCS extensions), vertical.
-    HKscsB5V,
-
-    /// `Identity-H` — Adobe-Identity, two-byte identity mapping, horizontal.
-    IdentityH,
-    /// `Identity-V` — Adobe-Identity, two-byte identity mapping, vertical.
-    IdentityV,
-
-    /// `KSC-EUC-H` — Adobe-Korea1, KS X 1001:1992 EUC-KR encoding, horizontal.
-    KscEucH,
-    /// `KSC-EUC-V` — Adobe-Korea1, KS X 1001:1992 EUC-KR encoding, vertical.
-    KscEucV,
-    /// `KSCms-UHC-H` — Adobe-Korea1, Microsoft UHC (Unified Hangul Code, code page 949), horizontal.
-    KscmsUhcH,
-    /// `KSCms-UHC-HW-H` — Adobe-Korea1, Microsoft UHC with half-width Roman, horizontal.
-    KscmsUhcHwH,
-    /// `KSCms-UHC-HW-V` — Adobe-Korea1, Microsoft UHC with half-width Roman, vertical.
-    KscmsUhcHwV,
-    /// `KSCms-UHC-V` — Adobe-Korea1, Microsoft UHC (Unified Hangul Code, code page 949), vertical.
-    KscmsUhcV,
-    /// `KSCpc-EUC-H` — Adobe-Korea1, Mac KS X 1001:1992 EUC-KR encoding, horizontal.
-    KscpcEucH,
-
-    /// `UniCNS-UCS2-H` — Adobe-CNS1, Unicode UCS-2 encoding, horizontal.
-    UniCnsUcs2H,
-    /// `UniCNS-UCS2-V` — Adobe-CNS1, Unicode UCS-2 encoding, vertical.
-    UniCnsUcs2V,
-    /// `UniCNS-UTF16-H` — Adobe-CNS1, Unicode UTF-16 encoding, horizontal.
-    UniCnsUtf16H,
-    /// `UniCNS-UTF16-V` — Adobe-CNS1, Unicode UTF-16 encoding, vertical.
-    UniCnsUtf16V,
-
-    /// `UniGB-UCS2-H` — Adobe-GB1, Unicode UCS-2 encoding, horizontal.
-    UniGbUcs2H,
-    /// `UniGB-UCS2-V` — Adobe-GB1, Unicode UCS-2 encoding, vertical.
-    UniGbUcs2V,
-    /// `UniGB-UTF16-H` — Adobe-GB1, Unicode UTF-16 encoding, horizontal.
-    UniGbUtf16H,
-    /// `UniGB-UTF16-V` — Adobe-GB1, Unicode UTF-16 encoding, vertical.
-    UniGbUtf16V,
-
-    /// `UniJIS-UCS2-H` — Adobe-Japan1, Unicode UCS-2 encoding, horizontal.
-    UniJisUcs2H,
-    /// `UniJIS-UCS2-HW-H` — Adobe-Japan1, Unicode UCS-2 with half-width Roman, horizontal.
-    UniJisUcs2HwH,
-    /// `UniJIS-UCS2-HW-V` — Adobe-Japan1, Unicode UCS-2 with half-width Roman, vertical.
-    UniJisUcs2HwV,
-    /// `UniJIS-UCS2-V` — Adobe-Japan1, Unicode UCS-2 encoding, vertical.
-    UniJisUcs2V,
-    /// `UniJIS-UTF16-H` — Adobe-Japan1, Unicode UTF-16 encoding, horizontal.
-    UniJisUtf16H,
-    /// `UniJIS-UTF16-V` — Adobe-Japan1, Unicode UTF-16 encoding, vertical.
-    UniJisUtf16V,
-
-    /// `UniKS-UCS2-H` — Adobe-Korea1, Unicode UCS-2 encoding, horizontal.
-    UniKsUcs2H,
-    /// `UniKS-UCS2-V` — Adobe-Korea1, Unicode UCS-2 encoding, vertical.
-    UniKsUcs2V,
-    /// `UniKS-UTF16-H` — Adobe-Korea1, Unicode UTF-16 encoding, horizontal.
-    UniKsUtf16H,
-    /// `UniKS-UTF16-V` — Adobe-Korea1, Unicode UTF-16 encoding, vertical.
-    UniKsUtf16V,
-
-    /// `V` — Adobe-Japan1, JIS X 0208 row-cell encoding, vertical.
-    V,
-
-    /// A custom (non-predefined) `CMap` name.
-    Custom(&'a [u8]),
-}
-
-impl<'a> CMapName<'a> {
-    /// Create a `CMapName` from raw bytes.
-    pub fn from_bytes(name: &'a [u8]) -> Self {
-        match name {
-            b"83pv-RKSJ-H" => Self::N83pvRksjH,
-            b"90ms-RKSJ-H" => Self::N90msRksjH,
-            b"90ms-RKSJ-V" => Self::N90msRksjV,
-            b"90msp-RKSJ-H" => Self::N90mspRksjH,
-            b"90msp-RKSJ-V" => Self::N90mspRksjV,
-            b"90pv-RKSJ-H" => Self::N90pvRksjH,
-            b"Add-RKSJ-H" => Self::AddRksjH,
-            b"Add-RKSJ-V" => Self::AddRksjV,
-            b"Adobe-CNS1-UCS2" => Self::AdobeCns1Ucs2,
-            b"Adobe-GB1-UCS2" => Self::AdobeGb1Ucs2,
-            b"Adobe-Japan1-UCS2" => Self::AdobeJapan1Ucs2,
-            b"Adobe-Korea1-UCS2" => Self::AdobeKorea1Ucs2,
-            b"B5pc-H" => Self::B5pcH,
-            b"B5pc-V" => Self::B5pcV,
-            b"CNS-EUC-H" => Self::CnsEucH,
-            b"CNS-EUC-V" => Self::CnsEucV,
-            b"ETen-B5-H" => Self::ETenB5H,
-            b"ETen-B5-V" => Self::ETenB5V,
-            b"ETenms-B5-H" => Self::ETenmsB5H,
-            b"ETenms-B5-V" => Self::ETenmsB5V,
-            b"EUC-H" => Self::EucH,
-            b"EUC-V" => Self::EucV,
-            b"Ext-RKSJ-H" => Self::ExtRksjH,
-            b"Ext-RKSJ-V" => Self::ExtRksjV,
-            b"GB-EUC-H" => Self::GbEucH,
-            b"GB-EUC-V" => Self::GbEucV,
-            b"GBK-EUC-H" => Self::GbkEucH,
-            b"GBK-EUC-V" => Self::GbkEucV,
-            b"GBK2K-H" => Self::Gbk2kH,
-            b"GBK2K-V" => Self::Gbk2kV,
-            b"GBKp-EUC-H" => Self::GbkpEucH,
-            b"GBKp-EUC-V" => Self::GbkpEucV,
-            b"GBpc-EUC-H" => Self::GbpcEucH,
-            b"GBpc-EUC-V" => Self::GbpcEucV,
-            b"H" => Self::H,
-            b"HKscs-B5-H" => Self::HKscsB5H,
-            b"HKscs-B5-V" => Self::HKscsB5V,
-            b"Identity-H" => Self::IdentityH,
-            b"Identity-V" => Self::IdentityV,
-            b"KSC-EUC-H" => Self::KscEucH,
-            b"KSC-EUC-V" => Self::KscEucV,
-            b"KSCms-UHC-H" => Self::KscmsUhcH,
-            b"KSCms-UHC-HW-H" => Self::KscmsUhcHwH,
-            b"KSCms-UHC-HW-V" => Self::KscmsUhcHwV,
-            b"KSCms-UHC-V" => Self::KscmsUhcV,
-            b"KSCpc-EUC-H" => Self::KscpcEucH,
-            b"UniCNS-UCS2-H" => Self::UniCnsUcs2H,
-            b"UniCNS-UCS2-V" => Self::UniCnsUcs2V,
-            b"UniCNS-UTF16-H" => Self::UniCnsUtf16H,
-            b"UniCNS-UTF16-V" => Self::UniCnsUtf16V,
-            b"UniGB-UCS2-H" => Self::UniGbUcs2H,
-            b"UniGB-UCS2-V" => Self::UniGbUcs2V,
-            b"UniGB-UTF16-H" => Self::UniGbUtf16H,
-            b"UniGB-UTF16-V" => Self::UniGbUtf16V,
-            b"UniJIS-UCS2-H" => Self::UniJisUcs2H,
-            b"UniJIS-UCS2-HW-H" => Self::UniJisUcs2HwH,
-            b"UniJIS-UCS2-HW-V" => Self::UniJisUcs2HwV,
-            b"UniJIS-UCS2-V" => Self::UniJisUcs2V,
-            b"UniJIS-UTF16-H" => Self::UniJisUtf16H,
-            b"UniJIS-UTF16-V" => Self::UniJisUtf16V,
-            b"UniKS-UCS2-H" => Self::UniKsUcs2H,
-            b"UniKS-UCS2-V" => Self::UniKsUcs2V,
-            b"UniKS-UTF16-H" => Self::UniKsUtf16H,
-            b"UniKS-UTF16-V" => Self::UniKsUtf16V,
-            b"V" => Self::V,
-            _ => Self::Custom(name),
-        }
-    }
-
-    /// Return the raw bytes of this `CMapName`.
-    pub fn to_bytes(&self) -> &[u8] {
-        match self {
-            Self::N83pvRksjH => b"83pv-RKSJ-H",
-            Self::N90msRksjH => b"90ms-RKSJ-H",
-            Self::N90msRksjV => b"90ms-RKSJ-V",
-            Self::N90mspRksjH => b"90msp-RKSJ-H",
-            Self::N90mspRksjV => b"90msp-RKSJ-V",
-            Self::N90pvRksjH => b"90pv-RKSJ-H",
-            Self::AddRksjH => b"Add-RKSJ-H",
-            Self::AddRksjV => b"Add-RKSJ-V",
-            Self::AdobeCns1Ucs2 => b"Adobe-CNS1-UCS2",
-            Self::AdobeGb1Ucs2 => b"Adobe-GB1-UCS2",
-            Self::AdobeJapan1Ucs2 => b"Adobe-Japan1-UCS2",
-            Self::AdobeKorea1Ucs2 => b"Adobe-Korea1-UCS2",
-            Self::B5pcH => b"B5pc-H",
-            Self::B5pcV => b"B5pc-V",
-            Self::CnsEucH => b"CNS-EUC-H",
-            Self::CnsEucV => b"CNS-EUC-V",
-            Self::ETenB5H => b"ETen-B5-H",
-            Self::ETenB5V => b"ETen-B5-V",
-            Self::ETenmsB5H => b"ETenms-B5-H",
-            Self::ETenmsB5V => b"ETenms-B5-V",
-            Self::EucH => b"EUC-H",
-            Self::EucV => b"EUC-V",
-            Self::ExtRksjH => b"Ext-RKSJ-H",
-            Self::ExtRksjV => b"Ext-RKSJ-V",
-            Self::GbEucH => b"GB-EUC-H",
-            Self::GbEucV => b"GB-EUC-V",
-            Self::GbkEucH => b"GBK-EUC-H",
-            Self::GbkEucV => b"GBK-EUC-V",
-            Self::Gbk2kH => b"GBK2K-H",
-            Self::Gbk2kV => b"GBK2K-V",
-            Self::GbkpEucH => b"GBKp-EUC-H",
-            Self::GbkpEucV => b"GBKp-EUC-V",
-            Self::GbpcEucH => b"GBpc-EUC-H",
-            Self::GbpcEucV => b"GBpc-EUC-V",
-            Self::H => b"H",
-            Self::HKscsB5H => b"HKscs-B5-H",
-            Self::HKscsB5V => b"HKscs-B5-V",
-            Self::IdentityH => b"Identity-H",
-            Self::IdentityV => b"Identity-V",
-            Self::KscEucH => b"KSC-EUC-H",
-            Self::KscEucV => b"KSC-EUC-V",
-            Self::KscmsUhcH => b"KSCms-UHC-H",
-            Self::KscmsUhcHwH => b"KSCms-UHC-HW-H",
-            Self::KscmsUhcHwV => b"KSCms-UHC-HW-V",
-            Self::KscmsUhcV => b"KSCms-UHC-V",
-            Self::KscpcEucH => b"KSCpc-EUC-H",
-            Self::UniCnsUcs2H => b"UniCNS-UCS2-H",
-            Self::UniCnsUcs2V => b"UniCNS-UCS2-V",
-            Self::UniCnsUtf16H => b"UniCNS-UTF16-H",
-            Self::UniCnsUtf16V => b"UniCNS-UTF16-V",
-            Self::UniGbUcs2H => b"UniGB-UCS2-H",
-            Self::UniGbUcs2V => b"UniGB-UCS2-V",
-            Self::UniGbUtf16H => b"UniGB-UTF16-H",
-            Self::UniGbUtf16V => b"UniGB-UTF16-V",
-            Self::UniJisUcs2H => b"UniJIS-UCS2-H",
-            Self::UniJisUcs2HwH => b"UniJIS-UCS2-HW-H",
-            Self::UniJisUcs2HwV => b"UniJIS-UCS2-HW-V",
-            Self::UniJisUcs2V => b"UniJIS-UCS2-V",
-            Self::UniJisUtf16H => b"UniJIS-UTF16-H",
-            Self::UniJisUtf16V => b"UniJIS-UTF16-V",
-            Self::UniKsUcs2H => b"UniKS-UCS2-H",
-            Self::UniKsUcs2V => b"UniKS-UCS2-V",
-            Self::UniKsUtf16H => b"UniKS-UTF16-H",
-            Self::UniKsUtf16V => b"UniKS-UTF16-V",
-            Self::V => b"V",
-            Self::Custom(name) => name,
-        }
-    }
-}
-
-const MAX_NESTING_DEPTH: u32 = 16;
 
 /// A parsed cmap.
 #[derive(Debug, Clone)]
@@ -347,11 +45,16 @@ pub struct CMap {
 
 impl CMap {
     /// Parse a cmap, resolving `usecmap` references via `get_cmap`.
-    pub fn parse<'a>(
-        data: &[u8],
-        get_cmap: impl Fn(CMapName<'_>) -> Option<&'a [u8]> + Clone + 'a,
-    ) -> Option<Self> {
+    pub fn parse<'a, F>(data: &[u8], get_cmap: &F) -> Option<Self>
+    where
+        F: Fn(CMapName<'_>) -> Option<&'a [u8]> + ?Sized,
+    {
         parse::parse_inner(data, get_cmap, 0)
+    }
+
+    /// Parse a cmap that is based on `base`, ignoring its own `usecmap`.
+    pub fn parse_with_base(data: &[u8], base: Self) -> Option<Self> {
+        parse::parse_text(data, Some(base), &|_| None)
     }
 
     /// Create an Identity-H cmap.
@@ -362,6 +65,88 @@ impl CMap {
     /// Create an Identity-V cmap.
     pub fn identity_v() -> Self {
         Self::identity(WritingMode::Vertical, b"Identity-V")
+    }
+
+    /// Return the metadata of this cmap.
+    pub fn metadata(&self) -> &Metadata {
+        &self.metadata
+    }
+
+    /// Return the attached base cmap, if any.
+    pub fn base(&self) -> Option<&Self> {
+        self.base.as_deref()
+    }
+
+    /// Return the codespace ranges declared by this cmap.
+    pub fn codespace_ranges(&self) -> &[CodespaceRange] {
+        &self.codespace_ranges
+    }
+
+    /// Return the CID ranges declared by this cmap for codes of the given byte length.
+    pub fn cid_ranges(&self, byte_len: u8) -> &[CidRange] {
+        self.cid_ranges.get(byte_len).unwrap_or_default()
+    }
+
+    /// Return the `.notdef` ranges declared by this cmap for codes of the given byte length.
+    pub fn notdef_ranges(&self, byte_len: u8) -> &[CidRange] {
+        self.notdef_ranges.get(byte_len).unwrap_or_default()
+    }
+
+    /// Look up the CID of a character code.
+    pub fn lookup_cid_code(&self, code: u32, byte_len: u8) -> Option<Cid> {
+        // Codespace ranges are deliberately not checked first, matching Acrobat.
+        for cmap in self.chain() {
+            if let Some(entry) = find_cid_range(cmap.cid_ranges.get(byte_len)?, code) {
+                return entry.cid_start.checked_add(code - entry.range.start);
+            }
+        }
+
+        for cmap in self.chain() {
+            if let Some(entry) = find_cid_range(cmap.notdef_ranges.get(byte_len)?, code) {
+                return Some(entry.cid_start);
+            }
+        }
+
+        // Some files map text codes via bf chars (pdfjs_bug920426).
+        self.chain()
+            .find_map(|cmap| match cmap.bf_entry(code)?.bf_string(code)? {
+                BfString::Char(c) => Some(u32::from(c)),
+                BfString::String(_) => None,
+            })
+    }
+
+    /// Look up the bf string of a character code.
+    pub fn lookup_bf_string(&self, code: u32) -> Option<BfString> {
+        self.chain()
+            .find_map(|cmap| cmap.bf_entry(code))?
+            .bf_string(code)
+    }
+
+    fn chain(&self) -> impl Iterator<Item = &Self> {
+        core::iter::successors(Some(self), |cmap| cmap.base())
+    }
+
+    fn empty() -> Self {
+        Self {
+            metadata: Metadata {
+                character_collection: None,
+                name: None,
+                writing_mode: None,
+            },
+            codespace_ranges: Vec::new(),
+            cid_ranges: PartitionedRanges::new(),
+            notdef_ranges: PartitionedRanges::new(),
+            bf_entries: Vec::new(),
+            base: None,
+        }
+    }
+
+    fn finish(mut self) -> Self {
+        self.cid_ranges.sort();
+        self.notdef_ranges.sort();
+        self.bf_entries.sort_by_key(|a| a.range.start);
+
+        self
     }
 
     fn identity(writing_mode: WritingMode, name: &[u8]) -> Self {
@@ -399,226 +184,198 @@ impl CMap {
         }
     }
 
-    /// Return the metadata of this cmap.
-    pub fn metadata(&self) -> &Metadata {
-        &self.metadata
+    fn bf_entry(&self, code: u32) -> Option<&BfRange> {
+        find_in_ranges(&self.bf_entries, code, |entry| &entry.range)
     }
+}
 
-    /// Return the cmap referenced via `usecmap`, if any.
-    pub fn base(&self) -> Option<&Self> {
-        self.base.as_deref()
-    }
+/// A CID (Character Identifier).
+pub type Cid = u32;
 
-    /// Return the codespace ranges declared by this cmap.
-    pub fn codespace_ranges(&self) -> &[CodespaceRange] {
-        &self.codespace_ranges
-    }
-
-    /// Return the CID ranges declared by this cmap for codes of the given byte length.
-    pub fn cid_ranges(&self, byte_len: u8) -> &[CidRange] {
-        self.cid_ranges.get(byte_len).unwrap_or_default()
-    }
-
-    /// Return the `.notdef` ranges declared by this cmap for codes of the given byte length.
-    pub fn notdef_ranges(&self, byte_len: u8) -> &[CidRange] {
-        self.notdef_ranges.get(byte_len).unwrap_or_default()
-    }
-
-    /// Look up the CID of a character code.
-    pub fn lookup_cid_code(&self, code: u32, byte_len: u8) -> Option<Cid> {
-        // Codespace ranges are deliberately not checked first, matching Acrobat.
-        let cid_ranges = self.cid_ranges.get(byte_len)?;
-        let notdef_ranges = self.notdef_ranges.get(byte_len)?;
-
-        if let Some(entry) = find_in_ranges(cid_ranges, code) {
-            let offset = code.checked_sub(entry.range.start)?;
-            return entry.cid_start.checked_add(offset);
-        } else if let Some(entry) = find_in_ranges(notdef_ranges, code) {
-            return Some(entry.cid_start);
+macro_rules! predefined_cmaps {
+    ($($(#[$doc:meta])* $variant:ident => $name:literal,)*) => {
+        /// The name of the cmap.
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        pub enum CMapName<'a> {
+            $($(#[$doc])* $variant,)*
+            /// A custom (non-predefined) `CMap` name.
+            Custom(&'a [u8]),
         }
 
-        // Some files map text codes via bf chars (pdfjs_bug920426); only check this level.
-        if let Some(BfString::Char(lookup)) = self.lookup_bf_string_inner(code, false) {
-            return Some(lookup as u32);
-        }
-
-        self.base
-            .as_ref()
-            .and_then(|b| b.lookup_cid_code(code, byte_len))
-    }
-
-    /// Look up the bf string of a character code.
-    pub fn lookup_bf_string(&self, code: u32) -> Option<BfString> {
-        self.lookup_bf_string_inner(code, true)
-    }
-
-    fn lookup_bf_string_inner(&self, code: u32, recurse: bool) -> Option<BfString> {
-        if let Some(entry) = find_in_ranges(&self.bf_entries, code) {
-            let offset = u16::try_from(code - entry.range.start).ok()?;
-
-            fn decode_utf16(units: &[u16]) -> Option<BfString> {
-                let mut iter = core::char::decode_utf16(units.iter().copied());
-                let first = iter.next()?.ok()?;
-
-                if iter.next().is_none() {
-                    Some(BfString::Char(first))
-                } else {
-                    let s = String::from_utf16(units).ok()?;
-                    Some(BfString::String(s))
+        impl<'a> CMapName<'a> {
+            /// Create a `CMapName` from raw bytes.
+            pub fn from_bytes(name: &'a [u8]) -> Self {
+                match name {
+                    $($name => Self::$variant,)*
+                    _ => Self::Custom(name),
                 }
             }
 
-            return if offset == 0 {
-                Some(decode_utf16(&entry.dst_base)?)
-            } else {
-                let mut units = entry.dst_base.clone();
-                *units.last_mut()? = units.last()?.checked_add(offset)?;
-                Some(decode_utf16(&units)?)
-            };
-        }
-
-        if recurse {
-            self.base.as_ref()?.lookup_bf_string(code)
-        } else {
-            None
-        }
-    }
-}
-
-trait HasRange {
-    fn range(&self) -> &Range;
-}
-
-fn find_in_ranges<T: HasRange>(entries: &[T], code: u32) -> Option<&T> {
-    let idx = entries
-        .binary_search_by(|entry| {
-            let r = entry.range();
-            if code < r.start {
-                core::cmp::Ordering::Greater
-            } else if code > r.end {
-                core::cmp::Ordering::Less
-            } else {
-                core::cmp::Ordering::Equal
+            /// Return the raw bytes of this `CMapName`.
+            pub fn to_bytes(&self) -> &[u8] {
+                match self {
+                    $(Self::$variant => $name,)*
+                    Self::Custom(name) => name,
+                }
             }
-        })
-        .ok()?;
 
-    Some(&entries[idx])
-}
-
-#[derive(Debug, Clone)]
-pub(crate) struct Range {
-    pub(crate) start: u32,
-    pub(crate) end: u32,
-}
-
-/// A range of character codes mapped to CIDs.
-#[derive(Debug, Clone)]
-pub struct CidRange {
-    pub(crate) range: Range,
-    pub(crate) cid_start: Cid,
-}
-
-impl CidRange {
-    /// Return the first character code of the range.
-    pub fn start(&self) -> u32 {
-        self.range.start
-    }
-
-    /// Return the last character code of the range (inclusive).
-    pub fn end(&self) -> u32 {
-        self.range.end
-    }
-
-    /// Return the CID that the first character code maps to.
-    pub fn cid_start(&self) -> Cid {
-        self.cid_start
-    }
-}
-
-impl HasRange for CidRange {
-    fn range(&self) -> &Range {
-        &self.range
-    }
-}
-
-#[derive(Debug, Clone)]
-pub(crate) struct PartitionedRanges {
-    buckets: [Vec<CidRange>; 4],
-}
-
-impl PartitionedRanges {
-    pub(crate) fn new() -> Self {
-        Self {
-            buckets: [Vec::new(), Vec::new(), Vec::new(), Vec::new()],
+            #[cfg(feature = "embed-cmaps")]
+            const PREDEFINED: &'static [CMapName<'static>] = &[$(CMapName::$variant,)*];
         }
-    }
-
-    pub(crate) fn push(&mut self, byte_len: usize, range: CidRange) {
-        if let Some(bucket) = byte_len
-            .checked_sub(1)
-            .and_then(|i| self.buckets.get_mut(i))
-        {
-            bucket.push(range);
-        }
-    }
-
-    pub(crate) fn get(&self, byte_len: u8) -> Option<&[CidRange]> {
-        let idx = (byte_len as usize).checked_sub(1)?;
-        self.buckets.get(idx).map(|v| v.as_slice())
-    }
-
-    pub(crate) fn sort(&mut self) {
-        for bucket in &mut self.buckets {
-            bucket.sort_by_key(|a| a.range.start);
-        }
-    }
+    };
 }
 
-#[derive(Debug, Clone)]
-pub(crate) struct BfRange {
-    pub(crate) range: Range,
-    pub(crate) dst_base: Vec<u16>,
+predefined_cmaps! {
+    /// `83pv-RKSJ-H` — Adobe-Japan1, Mac Shift-JIS (`KanjiTalk` 6), horizontal.
+    N83pvRksjH => b"83pv-RKSJ-H",
+    /// `90ms-RKSJ-H` — Adobe-Japan1, Windows Shift-JIS (code page 932), horizontal.
+    N90msRksjH => b"90ms-RKSJ-H",
+    /// `90ms-RKSJ-V` — Adobe-Japan1, Windows Shift-JIS (code page 932), vertical.
+    N90msRksjV => b"90ms-RKSJ-V",
+    /// `90msp-RKSJ-H` — Adobe-Japan1, Windows Shift-JIS with proportional Roman, horizontal.
+    N90mspRksjH => b"90msp-RKSJ-H",
+    /// `90msp-RKSJ-V` — Adobe-Japan1, Windows Shift-JIS with proportional Roman, vertical.
+    N90mspRksjV => b"90msp-RKSJ-V",
+    /// `90pv-RKSJ-H` — Adobe-Japan1, Mac Shift-JIS (`KanjiTalk` 7), horizontal.
+    N90pvRksjH => b"90pv-RKSJ-H",
+    /// `Add-RKSJ-H` — Adobe-Japan1, Fujitsu FMR Shift-JIS, horizontal.
+    AddRksjH => b"Add-RKSJ-H",
+    /// `Add-RKSJ-V` — Adobe-Japan1, Fujitsu FMR Shift-JIS, vertical.
+    AddRksjV => b"Add-RKSJ-V",
+
+    /// `Adobe-CNS1-UCS2` — Adobe-CNS1, CID-to-Unicode mapping.
+    AdobeCns1Ucs2 => b"Adobe-CNS1-UCS2",
+    /// `Adobe-GB1-UCS2` — Adobe-GB1, CID-to-Unicode mapping.
+    AdobeGb1Ucs2 => b"Adobe-GB1-UCS2",
+    /// `Adobe-Japan1-UCS2` — Adobe-Japan1, CID-to-Unicode mapping.
+    AdobeJapan1Ucs2 => b"Adobe-Japan1-UCS2",
+    /// `Adobe-Korea1-UCS2` — Adobe-Korea1, CID-to-Unicode mapping.
+    AdobeKorea1Ucs2 => b"Adobe-Korea1-UCS2",
+
+    /// `B5pc-H` — Adobe-CNS1, Mac Big Five (`ETen` extensions), horizontal.
+    B5pcH => b"B5pc-H",
+    /// `B5pc-V` — Adobe-CNS1, Mac Big Five (`ETen` extensions), vertical.
+    B5pcV => b"B5pc-V",
+    /// `CNS-EUC-H` — Adobe-CNS1, CNS 11643 EUC encoding, horizontal.
+    CnsEucH => b"CNS-EUC-H",
+    /// `CNS-EUC-V` — Adobe-CNS1, CNS 11643 EUC encoding, vertical.
+    CnsEucV => b"CNS-EUC-V",
+    /// `ETen-B5-H` — Adobe-CNS1, `ETen` Big Five extensions, horizontal.
+    ETenB5H => b"ETen-B5-H",
+    /// `ETen-B5-V` — Adobe-CNS1, `ETen` Big Five extensions, vertical.
+    ETenB5V => b"ETen-B5-V",
+    /// `ETenms-B5-H` — Adobe-CNS1, `ETen` Big Five with Microsoft symbol extensions, horizontal.
+    ETenmsB5H => b"ETenms-B5-H",
+    /// `ETenms-B5-V` — Adobe-CNS1, `ETen` Big Five with Microsoft symbol extensions, vertical.
+    ETenmsB5V => b"ETenms-B5-V",
+
+    /// `EUC-H` — Adobe-Japan1, JIS X 0208 EUC-JP encoding, horizontal.
+    EucH => b"EUC-H",
+    /// `EUC-V` — Adobe-Japan1, JIS X 0208 EUC-JP encoding, vertical.
+    EucV => b"EUC-V",
+    /// `Ext-RKSJ-H` — Adobe-Japan1, Shift-JIS with NEC/IBM extensions, horizontal.
+    ExtRksjH => b"Ext-RKSJ-H",
+    /// `Ext-RKSJ-V` — Adobe-Japan1, Shift-JIS with NEC/IBM extensions, vertical.
+    ExtRksjV => b"Ext-RKSJ-V",
+
+    /// `GB-EUC-H` — Adobe-GB1, GB 2312-80 EUC encoding, horizontal.
+    GbEucH => b"GB-EUC-H",
+    /// `GB-EUC-V` — Adobe-GB1, GB 2312-80 EUC encoding, vertical.
+    GbEucV => b"GB-EUC-V",
+    /// `GBK-EUC-H` — Adobe-GB1, GBK encoding (Microsoft code page 936), horizontal.
+    GbkEucH => b"GBK-EUC-H",
+    /// `GBK-EUC-V` — Adobe-GB1, GBK encoding (Microsoft code page 936), vertical.
+    GbkEucV => b"GBK-EUC-V",
+    /// `GBK2K-H` — Adobe-GB1, GB 18030-2000 encoding, horizontal.
+    Gbk2kH => b"GBK2K-H",
+    /// `GBK2K-V` — Adobe-GB1, GB 18030-2000 encoding, vertical.
+    Gbk2kV => b"GBK2K-V",
+    /// `GBKp-EUC-H` — Adobe-GB1, GBK with proportional Roman, horizontal.
+    GbkpEucH => b"GBKp-EUC-H",
+    /// `GBKp-EUC-V` — Adobe-GB1, GBK with proportional Roman, vertical.
+    GbkpEucV => b"GBKp-EUC-V",
+    /// `GBpc-EUC-H` — Adobe-GB1, Mac GB 2312 (simplified) EUC encoding, horizontal.
+    GbpcEucH => b"GBpc-EUC-H",
+    /// `GBpc-EUC-V` — Adobe-GB1, Mac GB 2312 (simplified) EUC encoding, vertical.
+    GbpcEucV => b"GBpc-EUC-V",
+
+    /// `H` — Adobe-Japan1, JIS X 0208 row-cell encoding, horizontal.
+    H => b"H",
+
+    /// `HKscs-B5-H` — Adobe-CNS1, Hong Kong SCS (Big Five with HKSCS extensions), horizontal.
+    HKscsB5H => b"HKscs-B5-H",
+    /// `HKscs-B5-V` — Adobe-CNS1, Hong Kong SCS (Big Five with HKSCS extensions), vertical.
+    HKscsB5V => b"HKscs-B5-V",
+
+    /// `Identity-H` — Adobe-Identity, two-byte identity mapping, horizontal.
+    IdentityH => b"Identity-H",
+    /// `Identity-V` — Adobe-Identity, two-byte identity mapping, vertical.
+    IdentityV => b"Identity-V",
+
+    /// `KSC-EUC-H` — Adobe-Korea1, KS X 1001:1992 EUC-KR encoding, horizontal.
+    KscEucH => b"KSC-EUC-H",
+    /// `KSC-EUC-V` — Adobe-Korea1, KS X 1001:1992 EUC-KR encoding, vertical.
+    KscEucV => b"KSC-EUC-V",
+    /// `KSCms-UHC-H` — Adobe-Korea1, Microsoft UHC (Unified Hangul Code, code page 949), horizontal.
+    KscmsUhcH => b"KSCms-UHC-H",
+    /// `KSCms-UHC-HW-H` — Adobe-Korea1, Microsoft UHC with half-width Roman, horizontal.
+    KscmsUhcHwH => b"KSCms-UHC-HW-H",
+    /// `KSCms-UHC-HW-V` — Adobe-Korea1, Microsoft UHC with half-width Roman, vertical.
+    KscmsUhcHwV => b"KSCms-UHC-HW-V",
+    /// `KSCms-UHC-V` — Adobe-Korea1, Microsoft UHC (Unified Hangul Code, code page 949), vertical.
+    KscmsUhcV => b"KSCms-UHC-V",
+    /// `KSCpc-EUC-H` — Adobe-Korea1, Mac KS X 1001:1992 EUC-KR encoding, horizontal.
+    KscpcEucH => b"KSCpc-EUC-H",
+
+    /// `UniCNS-UCS2-H` — Adobe-CNS1, Unicode UCS-2 encoding, horizontal.
+    UniCnsUcs2H => b"UniCNS-UCS2-H",
+    /// `UniCNS-UCS2-V` — Adobe-CNS1, Unicode UCS-2 encoding, vertical.
+    UniCnsUcs2V => b"UniCNS-UCS2-V",
+    /// `UniCNS-UTF16-H` — Adobe-CNS1, Unicode UTF-16 encoding, horizontal.
+    UniCnsUtf16H => b"UniCNS-UTF16-H",
+    /// `UniCNS-UTF16-V` — Adobe-CNS1, Unicode UTF-16 encoding, vertical.
+    UniCnsUtf16V => b"UniCNS-UTF16-V",
+
+    /// `UniGB-UCS2-H` — Adobe-GB1, Unicode UCS-2 encoding, horizontal.
+    UniGbUcs2H => b"UniGB-UCS2-H",
+    /// `UniGB-UCS2-V` — Adobe-GB1, Unicode UCS-2 encoding, vertical.
+    UniGbUcs2V => b"UniGB-UCS2-V",
+    /// `UniGB-UTF16-H` — Adobe-GB1, Unicode UTF-16 encoding, horizontal.
+    UniGbUtf16H => b"UniGB-UTF16-H",
+    /// `UniGB-UTF16-V` — Adobe-GB1, Unicode UTF-16 encoding, vertical.
+    UniGbUtf16V => b"UniGB-UTF16-V",
+
+    /// `UniJIS-UCS2-H` — Adobe-Japan1, Unicode UCS-2 encoding, horizontal.
+    UniJisUcs2H => b"UniJIS-UCS2-H",
+    /// `UniJIS-UCS2-HW-H` — Adobe-Japan1, Unicode UCS-2 with half-width Roman, horizontal.
+    UniJisUcs2HwH => b"UniJIS-UCS2-HW-H",
+    /// `UniJIS-UCS2-HW-V` — Adobe-Japan1, Unicode UCS-2 with half-width Roman, vertical.
+    UniJisUcs2HwV => b"UniJIS-UCS2-HW-V",
+    /// `UniJIS-UCS2-V` — Adobe-Japan1, Unicode UCS-2 encoding, vertical.
+    UniJisUcs2V => b"UniJIS-UCS2-V",
+    /// `UniJIS-UTF16-H` — Adobe-Japan1, Unicode UTF-16 encoding, horizontal.
+    UniJisUtf16H => b"UniJIS-UTF16-H",
+    /// `UniJIS-UTF16-V` — Adobe-Japan1, Unicode UTF-16 encoding, vertical.
+    UniJisUtf16V => b"UniJIS-UTF16-V",
+
+    /// `UniKS-UCS2-H` — Adobe-Korea1, Unicode UCS-2 encoding, horizontal.
+    UniKsUcs2H => b"UniKS-UCS2-H",
+    /// `UniKS-UCS2-V` — Adobe-Korea1, Unicode UCS-2 encoding, vertical.
+    UniKsUcs2V => b"UniKS-UCS2-V",
+    /// `UniKS-UTF16-H` — Adobe-Korea1, Unicode UTF-16 encoding, horizontal.
+    UniKsUtf16H => b"UniKS-UTF16-H",
+    /// `UniKS-UTF16-V` — Adobe-Korea1, Unicode UTF-16 encoding, vertical.
+    UniKsUtf16V => b"UniKS-UTF16-V",
+
+    /// `V` — Adobe-Japan1, JIS X 0208 row-cell encoding, vertical.
+    V => b"V",
 }
 
-impl HasRange for BfRange {
-    fn range(&self) -> &Range {
-        &self.range
+impl CMapName<'_> {
+    #[cfg(feature = "embed-cmaps")]
+    pub(crate) fn predefined_index(&self) -> Option<usize> {
+        Self::PREDEFINED.iter().position(|name| name == self)
     }
-}
-
-/// A codespace range defining valid character code byte sequences.
-#[derive(Debug, Clone)]
-pub struct CodespaceRange {
-    pub(crate) number_bytes: u8,
-    pub(crate) low: u32,
-    pub(crate) high: u32,
-}
-
-impl CodespaceRange {
-    /// Return the number of bytes of the character codes in this range.
-    pub fn byte_len(&self) -> u8 {
-        self.number_bytes
-    }
-
-    /// Return the lower bound of the range.
-    pub fn low(&self) -> u32 {
-        self.low
-    }
-
-    /// Return the upper bound of the range.
-    pub fn high(&self) -> u32 {
-        self.high
-    }
-}
-
-/// A Unicode value decoded from a cmap.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum BfString {
-    /// A single character.
-    Char(char),
-    /// A UTF-8 string.
-    String(String),
 }
 
 /// Metadata extracted from a cmap file.
@@ -630,6 +387,15 @@ pub struct Metadata {
     pub name: Option<Vec<u8>>,
     /// The writing mode.
     pub writing_mode: Option<WritingMode>,
+}
+
+/// A CID character collection identifying the character set and ordering.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct CharacterCollection {
+    /// The registry+ordering family.
+    pub family: CidFamily,
+    /// The supplement number.
+    pub supplement: i32,
 }
 
 /// The registry+ordering family of a CID character collection.
@@ -700,15 +466,6 @@ impl CidFamily {
     }
 }
 
-/// A CID character collection identifying the character set and ordering.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct CharacterCollection {
-    /// The registry+ordering family.
-    pub family: CidFamily,
-    /// The supplement number.
-    pub supplement: i32,
-}
-
 /// The writing mode of a cmap.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum WritingMode {
@@ -717,6 +474,168 @@ pub enum WritingMode {
     Horizontal,
     /// Vertical writing mode.
     Vertical,
+}
+
+/// A codespace range defining valid character code byte sequences.
+#[derive(Debug, Clone)]
+pub struct CodespaceRange {
+    pub(crate) number_bytes: u8,
+    pub(crate) low: u32,
+    pub(crate) high: u32,
+}
+
+impl CodespaceRange {
+    /// Return the number of bytes of the character codes in this range.
+    pub fn byte_len(&self) -> u8 {
+        self.number_bytes
+    }
+
+    /// Return the lower bound of the range.
+    pub fn low(&self) -> u32 {
+        self.low
+    }
+
+    /// Return the upper bound of the range.
+    pub fn high(&self) -> u32 {
+        self.high
+    }
+}
+
+/// A range of character codes mapped to CIDs.
+#[derive(Debug, Clone)]
+pub struct CidRange {
+    pub(crate) range: Range,
+    pub(crate) cid_start: Cid,
+}
+
+impl CidRange {
+    /// Return the first character code of the range.
+    pub fn start(&self) -> u32 {
+        self.range.start
+    }
+
+    /// Return the last character code of the range (inclusive).
+    pub fn end(&self) -> u32 {
+        self.range.end
+    }
+
+    /// Return the CID that the first character code maps to.
+    pub fn cid_start(&self) -> Cid {
+        self.cid_start
+    }
+}
+
+/// A Unicode value decoded from a cmap.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BfString {
+    /// A single character.
+    Char(char),
+    /// A UTF-8 string.
+    String(String),
+}
+
+impl BfString {
+    /// Create a `BfString` from a string, or return `None` if the string is empty.
+    pub fn from_string(s: String) -> Option<Self> {
+        let mut chars = s.chars();
+        match (chars.next(), chars.next()) {
+            (Some(c), None) => Some(Self::Char(c)),
+            (Some(_), Some(_)) => Some(Self::String(s)),
+            (None, _) => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+struct Range {
+    pub(crate) start: u32,
+    pub(crate) end: u32,
+}
+
+#[derive(Debug, Clone)]
+struct PartitionedRanges {
+    buckets: [Vec<CidRange>; 4],
+}
+
+impl PartitionedRanges {
+    fn new() -> Self {
+        Self {
+            buckets: [Vec::new(), Vec::new(), Vec::new(), Vec::new()],
+        }
+    }
+
+    fn push(&mut self, byte_len: usize, range: CidRange) {
+        if let Some(bucket) = byte_len
+            .checked_sub(1)
+            .and_then(|i| self.buckets.get_mut(i))
+        {
+            bucket.push(range);
+        }
+    }
+
+    fn sort(&mut self) {
+        for bucket in &mut self.buckets {
+            bucket.sort_by_key(|a| a.range.start);
+        }
+    }
+
+    fn get(&self, byte_len: u8) -> Option<&[CidRange]> {
+        let idx = (byte_len as usize).checked_sub(1)?;
+        self.buckets.get(idx).map(|v| v.as_slice())
+    }
+}
+
+#[derive(Debug, Clone)]
+struct BfRange {
+    pub(crate) range: Range,
+    pub(crate) dst_base: Vec<u16>,
+}
+
+impl BfRange {
+    fn bf_string(&self, code: u32) -> Option<BfString> {
+        let offset = u16::try_from(code - self.range.start).ok()?;
+        let (last, rest) = self.dst_base.split_last()?;
+        let units = rest
+            .iter()
+            .copied()
+            .chain(core::iter::once(last.checked_add(offset)?));
+
+        let mut chars = core::char::decode_utf16(units.clone());
+        let first = chars.next()?.ok()?;
+
+        if chars.next().is_none() {
+            return Some(BfString::Char(first));
+        }
+
+        let s = core::char::decode_utf16(units)
+            .collect::<Result<String, _>>()
+            .ok()?;
+
+        Some(BfString::String(s))
+    }
+}
+
+const MAX_NESTING_DEPTH: u32 = 16;
+
+fn find_cid_range(ranges: &[CidRange], code: u32) -> Option<&CidRange> {
+    find_in_ranges(ranges, code, |entry| &entry.range)
+}
+
+fn find_in_ranges<T>(entries: &[T], code: u32, range: impl Fn(&T) -> &Range) -> Option<&T> {
+    let idx = entries
+        .binary_search_by(|entry| {
+            let r = range(entry);
+            if code < r.start {
+                core::cmp::Ordering::Greater
+            } else if code > r.end {
+                core::cmp::Ordering::Less
+            } else {
+                core::cmp::Ordering::Equal
+            }
+        })
+        .ok()?;
+
+    Some(&entries[idx])
 }
 
 #[cfg(test)]
@@ -740,7 +659,7 @@ endcodespacerange
         let mut data = Vec::new();
         data.extend_from_slice(PREAMBLE);
         data.extend_from_slice(body);
-        CMap::parse(&data, |_| None).unwrap()
+        CMap::parse(&data, &|_| None).unwrap()
     }
 
     #[test]
@@ -759,7 +678,7 @@ end def
 /WMode 0 def
 endcmap"#;
 
-        let cmap = CMap::parse(data, |_| None).unwrap();
+        let cmap = CMap::parse(data, &|_| None).unwrap();
         let cc = cmap.metadata().character_collection.as_ref().unwrap();
         assert_eq!(cc.family, CidFamily::AdobeJapan1);
         assert_eq!(cc.supplement, 6);
@@ -782,7 +701,7 @@ end def
 /WMode 1 def
 "#;
 
-        let cmap = CMap::parse(data, |_| None).unwrap();
+        let cmap = CMap::parse(data, &|_| None).unwrap();
         assert_eq!(cmap.metadata().writing_mode, Some(WritingMode::Vertical));
         assert_eq!(
             cmap.metadata().name.as_deref(),
@@ -945,7 +864,7 @@ CMapName currentdict /CMap defineresource pop
 end
 end
 "#;
-        let cmap = CMap::parse(data, |_| None).unwrap();
+        let cmap = CMap::parse(data, &|_| None).unwrap();
         let cc = cmap.metadata().character_collection.as_ref().unwrap();
         assert_eq!(
             cc.family,
@@ -1004,7 +923,7 @@ endcodespacerange
 endcidrange
 "#;
 
-        let cmap = CMap::parse(child_data, |name| {
+        let cmap = CMap::parse(child_data, &|name| {
             if name.to_bytes() == b"Base" {
                 Some(base_data.as_slice())
             } else {
@@ -1056,7 +975,7 @@ endcodespacerange
 endcidrange
 "#;
 
-        let cmap = CMap::parse(child_data, |name| {
+        let cmap = CMap::parse(child_data, &|name| {
             if name.to_bytes() == b"Base" {
                 Some(base_data.as_slice())
             } else {
@@ -1087,6 +1006,15 @@ endnotdefchar
         assert_eq!(cmap.lookup_cid_code(0x03, 1), Some(10));
         assert_eq!(cmap.lookup_cid_code(0x20, 1), Some(20));
         assert_eq!(cmap.lookup_cid_code(0x04, 1), None);
+    }
+
+    #[test]
+    fn normal_cid_precedes_child_notdef() {
+        let base = CMap::parse(b"1 begincidchar <01> 17 endcidchar", &|_| None).unwrap();
+        let cmap =
+            CMap::parse_with_base(b"1 beginnotdefrange <01> <02> 42 endnotdefrange", base).unwrap();
+        assert_eq!(cmap.lookup_cid_code(1, 1), Some(17));
+        assert_eq!(cmap.lookup_cid_code(2, 1), Some(42));
     }
 
     #[test]
@@ -1253,7 +1181,7 @@ endcodespacerange
 endbfrange
 endcmap
 "#;
-        let cmap = CMap::parse(data, |_| None).unwrap();
+        let cmap = CMap::parse(data, &|_| None).unwrap();
         assert_eq!(cmap.metadata().name, None);
         assert_eq!(cmap.metadata().character_collection, None);
         assert_eq!(cmap.metadata().writing_mode, None);
@@ -1278,7 +1206,7 @@ endcodespacerange
 <0000> <0000> <6881>
 endbfrange
 "#;
-        let cmap = CMap::parse(data, |_| None).unwrap();
+        let cmap = CMap::parse(data, &|_| None).unwrap();
         let cc = cmap.metadata().character_collection.as_ref().unwrap();
         assert_eq!(
             cc.family,
@@ -1340,7 +1268,7 @@ endcidrange
 endnotdefrange
 "#;
 
-        let cmap = CMap::parse(child_data, |name| {
+        let cmap = CMap::parse(child_data, &|name| {
             (name.to_bytes() == b"Base").then_some(base_data.as_slice())
         })
         .unwrap();
@@ -1409,9 +1337,26 @@ mod bcmap_tests {
     }
 
     #[test]
+    fn embedded_cmaps_follow_predefined_order() {
+        for name in CMapName::PREDEFINED {
+            let data = load_embedded(*name).unwrap();
+            let cmap = CMap::parse(data, &get_embedded_cmap).unwrap();
+
+            assert_eq!(cmap.metadata().name.as_deref(), Some(name.to_bytes()));
+        }
+    }
+
+    #[test]
+    fn bcmap_usecmap_cycle() {
+        let data: &[u8] = b"bcmap\x01\x00\x00\x00\x12\x09\x00\x00\x00\x08Foo";
+
+        assert!(CMap::parse(data, &|_| Some(data)).is_none());
+    }
+
+    #[test]
     fn embedded_h_cmap() {
         let data = load_embedded(CMapName::H).expect("embedded H cmap not found");
-        let cmap = CMap::parse(data, get_embedded_cmap).expect("failed to parse H cmap");
+        let cmap = CMap::parse(data, &get_embedded_cmap).expect("failed to parse H cmap");
         assert_eq!(cmap.metadata().writing_mode, None);
         assert_eq!(
             cmap.metadata().character_collection,
@@ -1428,7 +1373,7 @@ mod bcmap_tests {
     fn embedded_90ms_rksj_h() {
         let data =
             load_embedded(CMapName::N90msRksjH).expect("embedded 90ms-RKSJ-H cmap not found");
-        let cmap = CMap::parse(data, get_embedded_cmap).expect("failed to parse 90ms-RKSJ-H cmap");
+        let cmap = CMap::parse(data, &get_embedded_cmap).expect("failed to parse 90ms-RKSJ-H cmap");
         assert_eq!(
             cmap.metadata().character_collection,
             Some(CharacterCollection {
@@ -1443,7 +1388,7 @@ mod bcmap_tests {
     #[test]
     fn embedded_v_cmap() {
         let data = load_embedded(CMapName::V).expect("embedded V cmap not found");
-        let cmap = CMap::parse(data, get_embedded_cmap).expect("failed to parse V cmap");
+        let cmap = CMap::parse(data, &get_embedded_cmap).expect("failed to parse V cmap");
         assert_eq!(cmap.metadata().writing_mode, Some(WritingMode::Vertical));
         assert_eq!(
             cmap.metadata().character_collection,
@@ -1458,7 +1403,7 @@ mod bcmap_tests {
     #[test]
     fn embedded_gbk_euc_h() {
         let data = load_embedded(CMapName::GbkEucH).expect("embedded GBK-EUC-H not found");
-        let cmap = CMap::parse(data, get_embedded_cmap).expect("failed to parse GBK-EUC-H");
+        let cmap = CMap::parse(data, &get_embedded_cmap).expect("failed to parse GBK-EUC-H");
         assert_eq!(
             cmap.metadata().character_collection,
             Some(CharacterCollection {
@@ -1476,7 +1421,7 @@ mod bcmap_tests {
     #[test]
     fn embedded_ksc_euc_h() {
         let data = load_embedded(CMapName::KscEucH).unwrap();
-        let cmap = CMap::parse(data, get_embedded_cmap).unwrap();
+        let cmap = CMap::parse(data, &get_embedded_cmap).unwrap();
         assert_eq!(
             cmap.metadata().character_collection,
             Some(CharacterCollection {
@@ -1494,7 +1439,7 @@ mod bcmap_tests {
     #[test]
     fn embedded_b5pc_h() {
         let data = load_embedded(CMapName::B5pcH).unwrap();
-        let cmap = CMap::parse(data, get_embedded_cmap).unwrap();
+        let cmap = CMap::parse(data, &get_embedded_cmap).unwrap();
         assert_eq!(
             cmap.metadata().character_collection,
             Some(CharacterCollection {
@@ -1513,7 +1458,7 @@ mod bcmap_tests {
     #[test]
     fn embedded_unijis_utf16_h() {
         let data = load_embedded(CMapName::UniJisUtf16H).unwrap();
-        let cmap = CMap::parse(data, get_embedded_cmap).unwrap();
+        let cmap = CMap::parse(data, &get_embedded_cmap).unwrap();
         assert_eq!(
             cmap.metadata().character_collection,
             Some(CharacterCollection {
@@ -1531,7 +1476,7 @@ mod bcmap_tests {
     #[test]
     fn embedded_identity_h() {
         let data = load_embedded(CMapName::IdentityH).expect("embedded Identity-H not found");
-        let cmap = CMap::parse(data, get_embedded_cmap).expect("failed to parse Identity-H cmap");
+        let cmap = CMap::parse(data, &get_embedded_cmap).expect("failed to parse Identity-H cmap");
         assert_eq!(cmap.metadata().writing_mode, None);
         assert_eq!(
             cmap.metadata().character_collection,
@@ -1548,7 +1493,7 @@ mod bcmap_tests {
     #[test]
     fn embedded_identity_v() {
         let data = load_embedded(CMapName::IdentityV).expect("embedded Identity-V not found");
-        let cmap = CMap::parse(data, get_embedded_cmap).expect("failed to parse Identity-V cmap");
+        let cmap = CMap::parse(data, &get_embedded_cmap).expect("failed to parse Identity-V cmap");
         assert_eq!(cmap.metadata().writing_mode, Some(WritingMode::Vertical));
         assert_eq!(
             cmap.metadata().character_collection,
@@ -1565,7 +1510,7 @@ mod bcmap_tests {
     #[test]
     fn embedded_adobe_gb1_ucs2() {
         let data = load_embedded(CMapName::AdobeGb1Ucs2).unwrap();
-        let cmap = CMap::parse(data, get_embedded_cmap).unwrap();
+        let cmap = CMap::parse(data, &get_embedded_cmap).unwrap();
         assert_eq!(
             cmap.metadata().character_collection,
             Some(CharacterCollection {
@@ -1593,7 +1538,7 @@ mod bcmap_tests {
     #[test]
     fn embedded_adobe_japan1_ucs2() {
         let data = load_embedded(CMapName::AdobeJapan1Ucs2).unwrap();
-        let cmap = CMap::parse(data, get_embedded_cmap).unwrap();
+        let cmap = CMap::parse(data, &get_embedded_cmap).unwrap();
         assert_eq!(
             cmap.metadata().character_collection,
             Some(CharacterCollection {
@@ -1628,7 +1573,7 @@ mod bcmap_tests {
     #[test]
     fn embedded_adobe_korea1_ucs2() {
         let data = load_embedded(CMapName::AdobeKorea1Ucs2).unwrap();
-        let cmap = CMap::parse(data, get_embedded_cmap).unwrap();
+        let cmap = CMap::parse(data, &get_embedded_cmap).unwrap();
         assert_eq!(
             cmap.metadata().character_collection,
             Some(CharacterCollection {
@@ -1657,7 +1602,7 @@ mod bcmap_tests {
     #[test]
     fn embedded_adobe_cns1_ucs2() {
         let data = load_embedded(CMapName::AdobeCns1Ucs2).unwrap();
-        let cmap = CMap::parse(data, get_embedded_cmap).unwrap();
+        let cmap = CMap::parse(data, &get_embedded_cmap).unwrap();
         assert_eq!(
             cmap.metadata().character_collection,
             Some(CharacterCollection {
@@ -1684,7 +1629,7 @@ mod bcmap_tests {
     #[test]
     fn embedded_eten_b5_h() {
         let data = load_embedded(CMapName::ETenB5H).unwrap();
-        let cmap = CMap::parse(data, get_embedded_cmap).unwrap();
+        let cmap = CMap::parse(data, &get_embedded_cmap).unwrap();
         assert_eq!(
             cmap.metadata().character_collection,
             Some(CharacterCollection {

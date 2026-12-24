@@ -74,16 +74,6 @@ pub(crate) enum EnumeratedColorspace {
     ScRgbGray,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct CieLab {
-    pub(crate) rl: Option<u32>,
-    pub(crate) ol: Option<u32>,
-    pub(crate) ra: Option<u32>,
-    pub(crate) oa: Option<u32>,
-    pub(crate) rb: Option<u32>,
-    pub(crate) ob: Option<u32>,
-}
-
 impl EnumeratedColorspace {
     fn from_raw(value: u32, reader: &mut BitReader<'_>) -> Option<Self> {
         match value {
@@ -128,4 +118,14 @@ impl EnumeratedColorspace {
             _ => None,
         }
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct CieLab {
+    pub(crate) rl: Option<u32>,
+    pub(crate) ol: Option<u32>,
+    pub(crate) ra: Option<u32>,
+    pub(crate) oa: Option<u32>,
+    pub(crate) rb: Option<u32>,
+    pub(crate) ob: Option<u32>,
 }

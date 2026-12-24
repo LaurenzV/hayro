@@ -60,10 +60,11 @@ but the difference gap should not be too large.
 ## Safety
 By default, the crate has the `simd` feature enabled, which uses the
 [`fearless_simd`](https://github.com/linebender/fearless_simd) crate to accelerate
-important parts of the pipeline. If you want to eliminate any usage of unsafe
-in this crate as well as its dependencies, you can simply disable this
-feature, at the cost of worse decoding performance. Unsafe code is forbidden
-via a crate-level attribute.
+important parts of the pipeline. Alternatively, the `jxl-simd` feature selects
+[`jxl_simd`](https://github.com/libjxl/jxl-rs) as the SIMD backend. If you want
+to eliminate any usage of unsafe in this crate as well as its dependencies, you
+can disable both SIMD features, at the cost of worse decoding performance. Unsafe
+code is forbidden via a crate-level attribute.
 
 ## License
 Licensed under either of

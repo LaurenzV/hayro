@@ -11,7 +11,7 @@ mod modes;
 mod recovery;
 mod settings;
 
-use hayro_ccitt::{DecodeSettings, Decoder, EncodingMode, decode};
+use hayro_ccitt::{DecodeSettings, EncodingMode, RowSink, decode};
 use std::path::PathBuf;
 
 const G3_1D: EncodingMode = EncodingMode::Group3_1D;
@@ -50,7 +50,7 @@ impl Collector {
     }
 }
 
-impl Decoder for Collector {
+impl RowSink for Collector {
     fn push_row(&mut self, changes: &[u32]) {
         assert!(changes.windows(2).all(|w| w[0] < w[1]));
         assert!(changes.iter().all(|&c| c < self.columns));
@@ -60,6 +60,12 @@ impl Decoder for Collector {
             .collect();
         self.rows.push(row);
     }
+}
+
+fn read_stream(stream: &str) -> Vec<u8> {
+    let path = tests_dir().join("streams").join(format!("{stream}.bin"));
+
+    std::fs::read(&path).unwrap_or_else(|e| panic!("failed to read {}: {e}", path.display()))
 }
 
 fn check(stream: &str, reference: &str, configure: impl FnOnce(&mut DecodeSettings)) {
@@ -72,14 +78,12 @@ fn check_consumed(
     consumed: Option<usize>,
     configure: impl FnOnce(&mut DecodeSettings),
 ) {
-    let path = tests_dir().join("streams").join(format!("{stream}.bin"));
-    let data =
-        std::fs::read(&path).unwrap_or_else(|e| panic!("failed to read {}: {e}", path.display()));
+    let data = read_stream(stream);
     let reference = load_reference(reference);
 
     let mut settings = DecodeSettings {
         columns: reference[0].len() as u32,
-        rows: reference.len() as u32,
+        rows: Some(reference.len() as u32),
         end_of_block: false,
         end_of_line: false,
         rows_are_byte_aligned: false,
@@ -93,11 +97,9 @@ fn check_consumed(
     let read = decode(&data, &mut collector, &settings)
         .unwrap_or_else(|e| panic!("{stream}: decoding failed: {e}"));
 
-    let expected_rows = if settings.rows == 0 {
-        reference.len()
-    } else {
-        reference.len().min(settings.rows as usize)
-    };
+    let expected_rows = settings
+        .rows
+        .map_or(reference.len(), |rows| reference.len().min(rows as usize));
     assert_eq!(
         collector.rows.len(),
         expected_rows,
@@ -126,13 +128,9 @@ fn check_consumed(
 fn check_malformed(
     stream: &str,
     columns: u32,
-    rows: u32,
+    rows: Option<u32>,
     configure: impl FnOnce(&mut DecodeSettings),
 ) {
-    let path = tests_dir().join("streams").join(format!("{stream}.bin"));
-    let data =
-        std::fs::read(&path).unwrap_or_else(|e| panic!("failed to read {}: {e}", path.display()));
-
     let mut settings = DecodeSettings {
         columns,
         rows,
@@ -145,5 +143,6 @@ fn check_malformed(
     };
     configure(&mut settings);
 
+    let data = read_stream(stream);
     let _ = decode(&data, &mut Collector::new(columns), &settings);
 }
