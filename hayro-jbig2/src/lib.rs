@@ -334,39 +334,61 @@ impl<'a> Page<'a> {
 
     /// Decode the page with the given options.
     pub fn decode_with(&self, options: &DecodeOptions) -> Result<PageBitmap> {
-        let size = match options.size {
-            Some((width, height)) => {
-                if width == 0 || height == 0 {
-                    bail!(FormatError::EmptyPage);
-                }
+        let mut decoder = PageDecoder::new(self, options)?;
 
-                bitmap::check_size(width, height)?;
+        while decoder.step(self)? {}
 
-                PageSize {
-                    width,
-                    height,
-                    default_pixel: self.size.default_pixel,
-                }
-            }
-            None => self.size,
-        };
+        Ok(decoder.bitmap)
+    }
 
-        let segments = match &self.segments {
-            PageSegments::Owned(segments) => segments,
-            PageSegments::Borrowed(segments) => *segments,
-        };
-        let globals = match self.globals {
-            Some(GlobalsRef::Decoded(globals)) => Some(globals),
-            Some(GlobalsRef::Lazy(globals)) => Some(globals.get(&self.settings)?),
-            None => None,
-        };
+    /// Start decoding the page one step at a time, so that the caller can pause between steps.
+    pub fn decode_progressive(self, options: &DecodeOptions) -> Result<ProgressiveDecoder<'a>> {
+        let decoder = PageDecoder::new(&self, options)?;
 
-        let bitmap = decode_segments(segments, globals, size, &self.settings)?;
-
-        Ok(PageBitmap {
-            bitmap,
-            cancel: self.settings.cancel.clone(),
+        Ok(ProgressiveDecoder {
+            page: self,
+            decoder,
+            error: None,
         })
+    }
+
+    fn segments(&self) -> &[Segment<'a>] {
+        match &self.segments {
+            PageSegments::Owned(segments) => segments,
+            PageSegments::Borrowed(segments) => segments,
+        }
+    }
+}
+
+/// A page decode that runs one step at a time, created by [`Page::decode_progressive`].
+pub struct ProgressiveDecoder<'a> {
+    page: Page<'a>,
+    decoder: PageDecoder,
+    error: Option<DecodeError>,
+}
+
+impl ProgressiveDecoder<'_> {
+    /// Run the next decoding step, returning whether more remain.
+    pub fn step(&mut self) -> Result<bool> {
+        if let Some(error) = self.error {
+            return Err(error);
+        }
+
+        self.decoder
+            .step(&self.page)
+            .inspect_err(|error| self.error = Some(*error))
+    }
+
+    /// The page as decoded so far.
+    pub fn bitmap(&self) -> &PageBitmap {
+        &self.decoder.bitmap
+    }
+
+    /// Decode the remaining steps and return the page.
+    pub fn finish(mut self) -> Result<PageBitmap> {
+        while self.step()? {}
+
+        Ok(self.decoder.bitmap)
     }
 }
 
@@ -760,47 +782,96 @@ impl Dictionaries {
     }
 }
 
-fn decode_segments(
-    segments: &[Segment<'_>],
-    globals: Option<&Globals>,
-    size: PageSize,
-    settings: &DecodeSettings,
-) -> Result<Bitmap> {
-    let strict = settings.strict;
-    let cancel = Cancel(settings.cancel.as_ref());
-    let mut contexts = Vec::new();
-    let mut budget = MemoryBudget::new(settings.memory_limit);
-    let mut state = DecodeState {
-        contexts: &mut contexts,
-        budget: &mut budget,
-        cancel,
-    };
-    let mut page_bitmap = Bitmap::new_with(
-        size.width,
-        size.height,
-        0,
-        0,
-        size.default_pixel,
-        state.budget,
-    )?;
-    state.budget.retain(page_bitmap.memory_size());
-    let mut page_state = PageState::new(size.default_pixel);
+struct PageDecoder {
+    bitmap: PageBitmap,
+    page_state: PageState,
+    contexts: Vec<ArithmeticDecoderContext>,
+    budget: MemoryBudget,
+    next_segment: usize,
+}
 
-    for seg in segments {
+impl PageDecoder {
+    fn new(page: &Page<'_>, options: &DecodeOptions) -> Result<Self> {
+        let size = match options.size {
+            Some((width, height)) => {
+                if width == 0 || height == 0 {
+                    bail!(FormatError::EmptyPage);
+                }
+
+                bitmap::check_size(width, height)?;
+
+                PageSize {
+                    width,
+                    height,
+                    default_pixel: page.size.default_pixel,
+                }
+            }
+            None => page.size,
+        };
+
+        if let Some(GlobalsRef::Lazy(globals)) = page.globals {
+            globals.get(&page.settings)?;
+        }
+
+        let mut budget = MemoryBudget::new(page.settings.memory_limit);
+        let bitmap = Bitmap::new_with(
+            size.width,
+            size.height,
+            0,
+            0,
+            size.default_pixel,
+            &mut budget,
+        )?;
+        budget.retain(bitmap.memory_size());
+
+        Ok(Self {
+            bitmap: PageBitmap {
+                bitmap,
+                cancel: page.settings.cancel.clone(),
+            },
+            page_state: PageState::new(size.default_pixel),
+            contexts: Vec::new(),
+            budget,
+            next_segment: 0,
+        })
+    }
+
+    fn step(&mut self, page: &Page<'_>) -> Result<bool> {
+        let segments = page.segments();
+        let Some(seg) = segments.get(self.next_segment) else {
+            return Ok(false);
+        };
+
+        self.next_segment += 1;
+
+        let globals = match page.globals {
+            Some(GlobalsRef::Decoded(globals)) => Some(globals),
+            Some(GlobalsRef::Lazy(globals)) => Some(globals.get(&page.settings)?),
+            None => None,
+        };
+
+        let cancel = Cancel(page.settings.cancel.as_ref());
         cancel.check()?;
+
+        let strict = page.settings.strict;
+        let mut state = DecodeState {
+            contexts: &mut self.contexts,
+            budget: &mut self.budget,
+            cancel,
+        };
         let result = decode_segment(
             seg,
-            &mut page_bitmap,
-            &mut page_state,
+            &mut self.bitmap.bitmap,
+            &mut self.page_state,
             globals,
             &mut state,
             strict,
         );
-        state.budget.end_segment();
+        self.budget.end_segment();
 
         match result {
             Ok(ControlFlow::Continue(())) => {}
-            Ok(ControlFlow::Break(())) => break,
+            Ok(ControlFlow::Break(())) => self.next_segment = segments.len(),
             // Nothing refers to immediate regions, so the page doesn't depend on a failed one.
             Err(e)
                 if !strict
@@ -809,13 +880,13 @@ fn decode_segments(
                     && seg.header.segment_type.is_immediate_region() =>
             {
                 // It might have been decoded directly into the page.
-                page_state.page_pristine = false;
+                self.page_state.page_pristine = false;
             }
             Err(e) => return Err(e),
         }
-    }
 
-    Ok(page_bitmap)
+        Ok(self.next_segment < segments.len())
+    }
 }
 
 fn decode_segment(
