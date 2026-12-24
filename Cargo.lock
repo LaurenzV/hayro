@@ -561,7 +561,6 @@ dependencies = [
  "hayro-interpret",
  "hayro-test-support",
  "kurbo",
- "pic-scale",
  "rustc-hash",
  "vello_cpu",
 ]
@@ -1033,16 +1032,6 @@ name = "percent-encoding"
 version = "2.3.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9b4f627cb1b25917193a259e49bdad08f671f8d9708acfd5fe0a8c1455d87220"
-
-[[package]]
-name = "pic-scale"
-version = "0.7.17"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "45a58f792f64a1f3689df418e5dd22b6b0b6b9a9eaa054ec2781e529fcbb1fc3"
-dependencies = [
- "num-traits",
- "pxfm",
-]
 
 [[package]]
 name = "pico-args"

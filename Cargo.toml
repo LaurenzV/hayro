@@ -60,7 +60,6 @@ xmlwriter = { version = "0.1" }
 base64 = { version = "0.22" }
 zune-jpeg = { version = "0.5.19", default-features = false, features = ["scaled"] }
 vello_cpu = { version = "0.5", default-features = false, features = ["std", "png", "u8_pipeline"] }
-pic-scale = { version = "0.7.12", default-features = false }
 fearless_simd = "1.0.0"
 jxl_simd = { version = "0.8.0", features = ["all-simd"] }
 brotli-decompressor = { version = "6.2", default-features = false }

@@ -26,7 +26,7 @@ jobs:
             packages: --workspace --exclude hayro-demo --exclude hayro-bench --exclude hayro-fuzz
           - name: Linux
             os: ubuntu-latest
-            packages: -p hayro-jpeg2000 -p hayro-jbig2 -p hayro-ccitt -p hayro-syntax -p hayro-font -p hayro-postscript -p hayro-cmap
+            packages: -p hayro -p hayro-jpeg2000 -p hayro-jbig2 -p hayro-ccitt -p hayro-syntax -p hayro-font -p hayro-postscript -p hayro-cmap
     env:
       CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS: true
       CARGO_PROFILE_RELEASE_OVERFLOW_CHECKS: true
