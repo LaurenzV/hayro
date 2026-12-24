@@ -152,7 +152,7 @@ fn write_xobject(
     chunk: &mut Chunk,
     ctx: &mut ExtractionContext<'_>,
 ) {
-    let encoded_stream = deflate_encode(page.page_stream().unwrap_or(b""));
+    let encoded_stream = deflate_encode(&page.content());
     let mut x_object = chunk.form_xobject(xobj_ref, &encoded_stream);
     x_object.filter(Filter::FlateDecode);
     x_object.bbox(convert_rect(&page.crop_box()));
@@ -187,10 +187,7 @@ fn write_page(
         let stream_ref = ctx.new_ref();
 
         chunk
-            .stream(
-                stream_ref,
-                &deflate_encode(page.page_stream().unwrap_or(b"")),
-            )
+            .stream(stream_ref, &deflate_encode(&page.content()))
             .filter(Filter::FlateDecode);
         ctx.cached_content_streams.insert(page_idx, stream_ref);
 

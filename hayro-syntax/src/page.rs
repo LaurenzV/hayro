@@ -1,6 +1,5 @@
 //! Reading the pages of a PDF document.
 
-use crate::content::{TypedIter, UntypedIter};
 use crate::object::Array;
 use crate::object::Dict;
 use crate::object::Name;
@@ -10,11 +9,11 @@ use crate::object::Stream;
 use crate::object::array::ArrayIter;
 use crate::object::dict::keys::*;
 use crate::object::{MaybeRef, Object};
-use crate::sync::{FxHashSet, OnceLock};
+use crate::sync::FxHashSet;
 use crate::transform::Transform;
 use crate::util::FloatExt;
 use crate::xref::XRef;
-use alloc::boxed::Box;
+use alloc::borrow::Cow;
 use alloc::vec;
 use alloc::vec::Vec;
 use core::ops::Deref;
@@ -80,40 +79,28 @@ pub const A4: Rect = Rect {
 pub struct Page<'a> {
     inner: Dict<'a>,
     inherited: Inherited<'a>,
-    page_streams: OnceLock<Option<Box<[u8]>>>,
     xref: &'a XRef,
 }
 
 impl<'a> Page<'a> {
-    /// Return the decoded content stream of the page.
-    pub fn page_stream(&self) -> Option<&[u8]> {
-        let convert_single = |s: Stream<'_>| {
-            let data = s.decoded_data().ok()?;
-            Some(data.into_owned())
-        };
+    /// Decode the content of the page.
+    pub fn content(&self) -> Cow<'a, [u8]> {
+        if let Some(stream) = self.inner.get::<Stream<'a>>(CONTENTS) {
+            return stream.decoded_data().unwrap_or_default();
+        }
 
-        self.page_streams
-            .get_or_init(|| {
-                if let Some(stream) = self.inner.get::<Stream<'_>>(CONTENTS) {
-                    convert_single(stream)
-                } else if let Some(array) = self.inner.get::<Array<'_>>(CONTENTS) {
-                    let streams = array.filter_iter::<Stream<'_>>().flat_map(convert_single);
+        let streams = self.inner.get::<Array<'a>>(CONTENTS).unwrap_or_default();
+        let mut data = vec![];
 
-                    let mut collected = vec![];
+        for stream in streams.filter_iter::<Stream<'a>>() {
+            if let Ok(decoded) = stream.decoded_data() {
+                data.extend_from_slice(&decoded);
+                // Streams must have at least one whitespace in-between.
+                data.push(b' ');
+            }
+        }
 
-                    for stream in streams {
-                        collected.extend(stream);
-                        // Streams must have at least one whitespace in-between.
-                        collected.push(b' ');
-                    }
-
-                    Some(collected)
-                } else {
-                    None
-                }
-                .map(Vec::into_boxed_slice)
-            })
-            .as_deref()
+        data.into()
     }
 
     /// Get the resources of the page.
@@ -189,11 +176,6 @@ impl<'a> Page<'a> {
         (base_width, base_height)
     }
 
-    /// Return an untyped iterator over the operators of the page's content stream.
-    pub fn operations(&self) -> UntypedIter<'_> {
-        self.operations_impl().unwrap_or(UntypedIter::empty())
-    }
-
     /// Get the raw dictionary of the page.
     pub fn raw(&self) -> &Dict<'a> {
         &self.inner
@@ -202,11 +184,6 @@ impl<'a> Page<'a> {
     /// Get the xref table (of the document the page belongs to).
     pub fn xref(&self) -> &'a XRef {
         self.xref
-    }
-
-    /// Return a typed iterator over the operators of the page's content stream.
-    pub fn typed_operations(&self) -> TypedIter<'_> {
-        TypedIter::from_untyped(self.operations())
     }
 
     /// Return the initial transform for rendering the page.
@@ -255,16 +232,8 @@ impl<'a> Page<'a> {
         Self {
             inner: dict,
             inherited,
-            page_streams: OnceLock::new(),
             xref,
         }
-    }
-
-    fn operations_impl(&self) -> Option<UntypedIter<'_>> {
-        let stream = self.page_stream()?;
-        let iter = UntypedIter::new(stream);
-
-        Some(iter)
     }
 }
 

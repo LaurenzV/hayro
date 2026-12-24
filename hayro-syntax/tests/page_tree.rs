@@ -37,6 +37,27 @@ fn inherited_attributes() {
 }
 
 #[test]
+fn content() {
+    let pdf = load(
+        PdfBuilder::new()
+            .object(2, "<< /Type /Pages /Kids [4 0 R 5 0 R 6 0 R] /Count 3 >>")
+            .object(4, "<< /Type /Page >>")
+            .object(5, "<< /Type /Page /Contents 7 0 R >>")
+            .object(6, "<< /Type /Page /Contents [7 0 R 8 0 R] >>")
+            .stream(7, "", "q")
+            .stream(8, "", "Q")
+            .build(),
+    );
+    let contents = pdf
+        .pages()
+        .iter()
+        .map(|page| page.content().into_owned())
+        .collect::<Vec<_>>();
+
+    assert_eq!(contents, [&b""[..], b"q", b"q Q "]);
+}
+
+#[test]
 fn cycle() {
     let pdf = load(
         PdfBuilder::new()
