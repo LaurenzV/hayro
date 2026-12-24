@@ -191,7 +191,11 @@ fn compute_skip_bitmap(
     let len = stride
         .checked_mul(grid.height)
         .ok_or(OverflowError::BitmapDimension)? as usize;
-    budget.charge(len * size_of::<u32>())?;
+    let bytes = len
+        .checked_mul(size_of::<u32>())
+        .filter(|&bytes| bytes <= isize::MAX as usize)
+        .ok_or(OverflowError::BitmapDimension)?;
+    budget.charge(bytes)?;
     let mut hskip = vec![0_u32; len];
     let mut coords = GridCoords::new(grid, &header.grid_vector);
     let mut work = WorkCounter::new();
