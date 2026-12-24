@@ -220,6 +220,16 @@ impl ColorSpace {
         Some(Self(Arc::new(ColorSpaceType::new(object, cache, depth)?)))
     }
 
+    fn prepare_lookup(&self) -> Option<()> {
+        match self.0.as_ref() {
+            ColorSpaceType::DeviceN(space) if space.num_components == 1 => space.u8_lookup()?,
+            ColorSpaceType::Separation(space) => space.u8_lookup()?,
+            ColorSpaceType::Indexed(space) => space.u8_lookup()?,
+            _ => return Some(()),
+        };
+        Some(())
+    }
+
     fn encode_values(&self, input: &[f32]) -> SmallVec<[u8; 4]> {
         let num_components = self.num_components() as usize;
 
@@ -286,7 +296,7 @@ impl ToRgb for ColorSpace {
         }
     }
 
-    fn convert_in_place(&self, input: &mut [u8]) -> Option<()> {
+    fn convert_in_place(&self, input: &mut [u8]) -> Result<(), InPlaceError> {
         match self.0.as_ref() {
             ColorSpaceType::DeviceCmyk(i) => i.convert_in_place(input),
             ColorSpaceType::DeviceGray(i) => i.convert_in_place(input),
@@ -428,10 +438,16 @@ impl AlphaColor {
 /// A storage for the components of colors.
 pub type ColorComponents = SmallVec<[f32; 4]>;
 
+#[derive(Debug)]
+pub(crate) enum InPlaceError {
+    Unsupported,
+    Failed,
+}
+
 pub(crate) trait ToRgb {
     fn convert(&self, input: &[u8], output: &mut [u8]) -> Option<()>;
-    fn convert_in_place(&self, _input: &mut [u8]) -> Option<()> {
-        None
+    fn convert_in_place(&self, _input: &mut [u8]) -> Result<(), InPlaceError> {
+        Err(InPlaceError::Unsupported)
     }
 }
 
