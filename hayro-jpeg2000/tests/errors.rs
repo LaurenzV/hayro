@@ -52,6 +52,15 @@ fn jp2_invalid_codestream() {
 }
 
 #[test]
+fn too_many_bitplanes() {
+    check_error(
+        "errors_too_many_bitplanes",
+        DecodeSettings::default(),
+        "number of bitplanes is too large",
+    );
+}
+
+#[test]
 #[should_panic(expected = "buffer has the wrong size")]
 fn store_u8_into_short_buffer() {
     let data = read_stream("code_blocks_all_styles");

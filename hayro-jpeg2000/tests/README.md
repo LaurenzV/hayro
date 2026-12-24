@@ -212,6 +212,7 @@ The tests replace a suite of files from SerenityOS, OpenJPEG and hayro itself. E
 | `palette_column_too_deep` | T.800 I.5.3.4, Table I.13 |
 | `reduced_below_tile_levels` | OpenJPEG (`issue399.j2k`) |
 | `jp2_invalid_codestream` | OpenJPEG (`4241ac039aba57e6a9c948d519d94216_asan_heap-oob_14650f2_7469_602.jp2`), OpenJPEG (`dwt_interleave_h.gsr105.jp2`) |
+| `too_many_bitplanes` | T.800 E.1, Equation (E-2) |
 
 ### `malformed`
 
