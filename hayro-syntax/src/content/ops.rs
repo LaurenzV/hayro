@@ -3,10 +3,8 @@
 use crate::content::{Instruction, Operand, Operator};
 use crate::object;
 use crate::object::{Array, Name, Number, Object, Stream};
+use alloc::vec::Vec;
 use core::fmt::{Display, Formatter};
-use smallvec::{SmallVec, smallvec};
-
-const INLINE_COLOR_COMPONENTS: usize = 4;
 
 macro_rules! operators {
     ($($code:literal => $name:ident $(<$($l:lifetime),+>)? $(($($operands:tt)+))?,)+) => {
@@ -54,7 +52,7 @@ macro_rules! define_operator {
     };
     ($name:ident(..Number)) => {
         #[derive(Debug, PartialEq, Clone)]
-        pub struct $name(pub SmallVec<[Number; INLINE_COLOR_COMPONENTS]>);
+        pub struct $name(pub Vec<Number>);
 
         impl Display for $name {
             fn fmt(&self, f: &mut Formatter<'_>) -> core::fmt::Result {
@@ -64,10 +62,7 @@ macro_rules! define_operator {
     };
     ($name:ident<$b:lifetime, $a:lifetime>(..Number, Option<Name>)) => {
         #[derive(Debug, PartialEq, Clone)]
-        pub struct $name<$b, $a>(
-            pub SmallVec<[Number; INLINE_COLOR_COMPONENTS]>,
-            pub Option<&$b Name<$a>>,
-        );
+        pub struct $name<$b, $a>(pub Vec<Number>, pub Option<&$b Name<$a>>);
 
         impl Display for $name<'_, '_> {
             fn fmt(&self, f: &mut Formatter<'_>) -> core::fmt::Result {
@@ -216,11 +211,8 @@ operators! {
 
 fn read_named_color<'b, 'a>(
     operands: &'b [Object<'a>],
-) -> Option<(
-    SmallVec<[Number; INLINE_COLOR_COMPONENTS]>,
-    Option<&'b Name<'a>>,
-)> {
-    let mut numbers = smallvec![];
+) -> Option<(Vec<Number>, Option<&'b Name<'a>>)> {
+    let mut numbers = Vec::new();
     let mut name = None;
 
     for operand in operands {
