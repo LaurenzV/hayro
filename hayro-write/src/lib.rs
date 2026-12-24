@@ -162,7 +162,7 @@ fn write_xobject(
             .map(|coeff| coeff as f32),
     );
 
-    serialize_resources(page.resources(), ctx, x_object.resources());
+    serialize_resources(&page.resources(), ctx, x_object.resources());
 
     let raw_dict = page.raw();
 
@@ -217,7 +217,7 @@ fn write_page(
         group.write_direct(pdf_page.insert(Name(GROUP)), ctx);
     }
 
-    serialize_resources(page.resources(), ctx, pdf_page.resources());
+    serialize_resources(&page.resources(), ctx, pdf_page.resources());
 
     pdf_page.finish();
 }

@@ -1,5 +1,40 @@
 use crate::load;
+use hayro_syntax::object::Rect;
+use hayro_syntax::page::Rotation;
 use hayro_test_support::PdfBuilder;
+
+#[test]
+fn inherited_attributes() {
+    let pdf = load(
+        PdfBuilder::new()
+            .object(
+                2,
+                "<< /Type /Pages /Kids [4 0 R 5 0 R] /Count 2 /MediaBox [0 0 200 100] /Rotate 90 \
+                 /Resources << /Font << /F1 null >> >> >>",
+            )
+            .object(4, "<< /Type /Page >>")
+            .object(
+                5,
+                "<< /Type /Page /CropBox [10 10 50 50] /Rotate 0 /Resources << >> >>",
+            )
+            .build(),
+    );
+    let [inheriting, overriding] = &pdf.pages()[..] else {
+        panic!("expected two pages");
+    };
+    let coords = |rect: Rect| [rect.x0, rect.y0, rect.x1, rect.y1];
+    let media_box = [0.0, 0.0, 200.0, 100.0];
+
+    assert_eq!(coords(inheriting.media_box()), media_box);
+    assert_eq!(coords(inheriting.crop_box()), media_box);
+    assert!(matches!(inheriting.rotation(), Rotation::Horizontal));
+    assert_eq!(inheriting.resources().fonts.len(), 1);
+
+    assert_eq!(coords(overriding.media_box()), media_box);
+    assert_eq!(coords(overriding.crop_box()), [10.0, 10.0, 50.0, 50.0]);
+    assert!(matches!(overriding.rotation(), Rotation::None));
+    assert!(overriding.resources().fonts.is_empty());
+}
 
 #[test]
 fn cycle() {

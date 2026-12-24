@@ -33,8 +33,7 @@ impl<'a> Pages<'a> {
 
     fn new(pages_dict: &Dict<'a>, xref: &'a XRef) -> Option<Self> {
         let mut pages = vec![];
-        let pages_ctx = PagesContext::new();
-        resolve_pages(pages_dict, &mut pages, pages_ctx, xref)?;
+        resolve_pages(pages_dict, &mut pages, Inherited::default(), xref)?;
 
         Some(Self { pages, xref })
     }
@@ -44,9 +43,9 @@ impl<'a> Pages<'a> {
 
         for object in xref.objects() {
             if let Some(dict) = object.cast::<Dict<'_>>()
-                && let Some(page) = Page::new(&dict, &PagesContext::new(), xref, true)
+                && dict.contains_key(CONTENTS)
             {
-                pages.push(page);
+                pages.push(Page::new(dict, Inherited::default(), xref));
             }
         }
 
@@ -80,11 +79,8 @@ pub const A4: Rect = Rect {
 /// A PDF page.
 pub struct Page<'a> {
     inner: Dict<'a>,
-    media_box: Rect,
-    crop_box: Rect,
-    rotation: Rotation,
+    inherited: Inherited<'a>,
     page_streams: OnceLock<Option<Box<[u8]>>>,
-    resources: Resources<'a>,
     xref: &'a XRef,
 }
 
@@ -121,23 +117,42 @@ impl<'a> Page<'a> {
     }
 
     /// Get the resources of the page.
-    pub fn resources(&self) -> &Resources<'a> {
-        &self.resources
+    pub fn resources(&self) -> Resources<'a> {
+        let resources = self.inner.get::<Dict<'a>>(RESOURCES);
+
+        Resources::new(resources.unwrap_or_else(|| self.inherited.resources.clone()))
     }
 
     /// Get the media box of the page.
     pub fn media_box(&self) -> Rect {
-        self.media_box
+        self.inner
+            .get::<Rect>(MEDIA_BOX)
+            .or(self.inherited.media_box)
+            .unwrap_or(A4)
     }
 
     /// Get the rotation of the page.
     pub fn rotation(&self) -> Rotation {
-        self.rotation
+        let degrees = self
+            .inner
+            .get::<i32>(ROTATE)
+            .or(self.inherited.rotate)
+            .unwrap_or(0);
+
+        match degrees.rem_euclid(360) {
+            90 => Rotation::Horizontal,
+            180 => Rotation::Flipped,
+            270 => Rotation::FlippedHorizontal,
+            _ => Rotation::None,
+        }
     }
 
     /// Get the crop box of the page.
     pub fn crop_box(&self) -> Rect {
-        self.crop_box
+        self.inner
+            .get::<Rect>(CROP_BOX)
+            .or(self.inherited.crop_box)
+            .unwrap_or_else(|| self.media_box())
     }
 
     /// Return the intersection of crop box and media box.
@@ -236,50 +251,13 @@ impl<'a> Page<'a> {
             * Transform::translate((-crop_box.x0, -crop_box.y0))
     }
 
-    fn new(
-        dict: &Dict<'a>,
-        ctx: &PagesContext<'a>,
-        xref: &'a XRef,
-        brute_force: bool,
-    ) -> Option<Self> {
-        if brute_force && !dict.contains_key(CONTENTS) {
-            return None;
-        }
-
-        let media_box = dict.get::<Rect>(MEDIA_BOX).or(ctx.media_box).unwrap_or(A4);
-
-        let crop_box = dict
-            .get::<Rect>(CROP_BOX)
-            .or(ctx.crop_box)
-            .unwrap_or(media_box);
-
-        let rotation = match dict
-            .get::<i32>(ROTATE)
-            .or(ctx.rotate)
-            .unwrap_or(0)
-            .rem_euclid(360)
-        {
-            0 => Rotation::None,
-            90 => Rotation::Horizontal,
-            180 => Rotation::Flipped,
-            270 => Rotation::FlippedHorizontal,
-            _ => Rotation::None,
-        };
-
-        let resources = Resources::new(
-            dict.get::<Dict<'a>>(RESOURCES)
-                .unwrap_or_else(|| ctx.resources.clone()),
-        );
-
-        Some(Self {
-            inner: dict.clone(),
-            media_box,
-            crop_box,
-            rotation,
+    fn new(dict: Dict<'a>, inherited: Inherited<'a>, xref: &'a XRef) -> Self {
+        Self {
+            inner: dict,
+            inherited,
             page_streams: OnceLock::new(),
-            resources,
             xref,
-        })
+        }
     }
 
     fn operations_impl(&self) -> Option<UntypedIter<'_>> {
@@ -419,29 +397,18 @@ pub(crate) mod cached {
     }
 }
 
-#[derive(Debug, Clone)]
-struct PagesContext<'a> {
+#[derive(Clone, Default)]
+struct Inherited<'a> {
     media_box: Option<Rect>,
     crop_box: Option<Rect>,
     rotate: Option<i32>,
     resources: Dict<'a>,
 }
 
-impl PagesContext<'_> {
-    fn new() -> Self {
-        Self {
-            media_box: None,
-            crop_box: None,
-            rotate: None,
-            resources: Dict::empty(),
-        }
-    }
-}
-
 fn resolve_pages<'a>(
     pages_dict: &Dict<'a>,
     entries: &mut Vec<Page<'a>>,
-    ctx: PagesContext<'a>,
+    inherited: Inherited<'a>,
     xref: &'a XRef,
 ) -> Option<()> {
     let mut visited = FxHashSet::default();
@@ -454,7 +421,7 @@ fn resolve_pages<'a>(
 
     visited_kids.extend(pages_dict.get_ref(KIDS).map(ObjectIdentifier::from));
 
-    let mut stack = vec![PageTreeFrame::new(pages_dict, ctx)?];
+    let mut stack = vec![PageTreeFrame::new(pages_dict, inherited)?];
 
     while let Some(frame) = stack.last_mut() {
         let Some(kid) = frame.kids.next() else {
@@ -486,17 +453,13 @@ fn resolve_pages<'a>(
                     continue;
                 }
 
-                if let Some(child) = PageTreeFrame::new(&dict, frame.ctx.clone()) {
+                if let Some(child) = PageTreeFrame::new(&dict, frame.inherited.clone()) {
                     visited_kids.extend(kids);
                     stack.push(child);
                 }
             }
             // Lenient: treat a missing or unknown `Type` as a page (corpus 0083781).
-            _ => {
-                if let Some(page) = Page::new(&dict, &frame.ctx, xref, false) {
-                    entries.push(page);
-                }
-            }
+            _ => entries.push(Page::new(dict, frame.inherited.clone(), xref)),
         }
     }
 
@@ -505,21 +468,22 @@ fn resolve_pages<'a>(
 
 struct PageTreeFrame<'a> {
     kids: ArrayIter<'a>,
-    ctx: PagesContext<'a>,
+    inherited: Inherited<'a>,
 }
 
 impl<'a> PageTreeFrame<'a> {
-    fn new(dict: &Dict<'a>, mut ctx: PagesContext<'a>) -> Option<Self> {
-        ctx.media_box = dict.get::<Rect>(MEDIA_BOX).or(ctx.media_box);
-        ctx.crop_box = dict.get::<Rect>(CROP_BOX).or(ctx.crop_box);
-        ctx.rotate = dict.get::<i32>(ROTATE).or(ctx.rotate);
+    fn new(dict: &Dict<'a>, mut inherited: Inherited<'a>) -> Option<Self> {
+        inherited.media_box = dict.get::<Rect>(MEDIA_BOX).or(inherited.media_box);
+        inherited.crop_box = dict.get::<Rect>(CROP_BOX).or(inherited.crop_box);
+        inherited.rotate = dict.get::<i32>(ROTATE).or(inherited.rotate);
+
         if let Some(resources) = dict.get::<Dict<'a>>(RESOURCES) {
-            ctx.resources = resources;
+            inherited.resources = resources;
         }
 
         Some(Self {
             kids: dict.get::<Array<'a>>(KIDS)?.raw_iter(),
-            ctx,
+            inherited,
         })
     }
 }

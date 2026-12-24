@@ -32,7 +32,7 @@ pub fn interpret_page<'a>(
     context: &mut Context<'a>,
     device: &mut impl Device<'a>,
 ) {
-    let resources = page.resources();
+    let resources = &page.resources();
     let render_content = context.settings.render_content;
 
     if render_content.contains(RenderContent::PAGE) {
