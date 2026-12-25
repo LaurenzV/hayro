@@ -152,6 +152,15 @@ mod inner {
             S::F32Vec::store_interleaved_2(self.inner, other.inner, slice);
         }
 
+        // Moves all lanes up by one and fills the first with the last one of `previous`.
+        #[inline(always)]
+        pub(crate) fn shift_in(self, previous: Self) -> Self {
+            let mut lanes = [0.0; 2 * super::MAX_SIMD_WIDTH];
+            previous.inner.store(&mut lanes);
+            self.inner.store(&mut lanes[S::LANES..]);
+            Self::from_slice(self.simd, &lanes[S::LANES - 1..])
+        }
+
         #[inline(always)]
         pub(crate) fn min(self, other: Self) -> Self {
             Self {
@@ -374,6 +383,14 @@ mod inner {
             self.inner
                 .zip_high(other.inner)
                 .store_slice(&mut high[..LANES]);
+        }
+
+        // Moves all lanes up by one and fills the first with the last one of `previous`.
+        #[inline(always)]
+        pub(crate) fn shift_in(self, previous: Self) -> Self {
+            Self {
+                inner: previous.inner.slide::<{ LANES - 1 }>(self.inner),
+            }
         }
 
         #[inline(always)]
@@ -662,6 +679,19 @@ mod inner {
             ]);
         }
 
+        // Moves all lanes up by one and fills the first with the last one of `previous`.
+        #[inline(always)]
+        pub(crate) fn shift_in(self, previous: Self) -> Self {
+            let result = core::array::from_fn(|i| match i {
+                0 => previous.val[LANES - 1],
+                _ => self.val[i - 1],
+            });
+            Self {
+                val: result,
+                _marker: PhantomData,
+            }
+        }
+
         #[inline(always)]
         pub(crate) fn min(self, other: Self) -> Self {
             let result = core::array::from_fn(|i| super::min_f32(self.val[i], other.val[i]));
@@ -903,6 +933,7 @@ pub(crate) fn interleave_to_u8<S: Simd, const N: usize>(
 }
 
 #[inline(always)]
+#[cfg_attr(any(feature = "simd", feature = "jxl-simd"), allow(dead_code))]
 pub(crate) fn mul_add(a: f32, b: f32, c: f32) -> f32 {
     #[cfg(all(
         feature = "std",
@@ -933,6 +964,7 @@ pub(crate) fn mul_add(a: f32, b: f32, c: f32) -> f32 {
 }
 
 #[inline(always)]
+#[cfg_attr(any(feature = "simd", feature = "jxl-simd"), allow(dead_code))]
 pub(crate) fn floor_f32(x: f32) -> f32 {
     #[cfg(feature = "std")]
     {
@@ -1057,6 +1089,10 @@ mod tests {
             let expected = min_f32(max_f32(a[i], c[i]), b[i]);
             assert_eq!(out[i], expected);
         }
+
+        va.shift_in(vb).store(&mut out);
+        assert_eq!(out[0], b[len - 1]);
+        assert_eq!(out[1..], a[..len - 1]);
 
         let mut interleaved = vec![0.0; 2 * len];
         va.store_interleaved_2(vb, &mut interleaved);
