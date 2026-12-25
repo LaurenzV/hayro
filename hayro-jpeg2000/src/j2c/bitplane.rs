@@ -307,10 +307,10 @@ type Contexts = [ArithmeticDecoderContext; NUM_CONTEXTS];
 
 // T.800 Table D.7.
 fn initial_contexts() -> Contexts {
-    let mut contexts = [ArithmeticDecoderContext::default(); NUM_CONTEXTS];
-    contexts[0].reset_with_index(4);
-    contexts[RUN_LENGTH_CONTEXT].reset_with_index(3);
-    contexts[UNIFORM_CONTEXT].reset_with_index(46);
+    let mut contexts = [ArithmeticDecoderContext::new(0); NUM_CONTEXTS];
+    contexts[0] = ArithmeticDecoderContext::new(4);
+    contexts[RUN_LENGTH_CONTEXT] = ArithmeticDecoderContext::new(3);
+    contexts[UNIFORM_CONTEXT] = ArithmeticDecoderContext::new(46);
     contexts
 }
 
@@ -365,18 +365,20 @@ impl CodingPasses<'_> {
         decoder: &mut impl BitDecoder,
         bit: Coefficient,
     ) {
+        let mut local = decoder.clone();
         self.for_each_column(
             ctx,
             #[inline(always)]
             |passes, column| {
                 if column.flags != 0 {
-                    passes.propagate_row::<0, _>(column, decoder, bit);
-                    passes.propagate_row::<1, _>(column, decoder, bit);
-                    passes.propagate_row::<2, _>(column, decoder, bit);
-                    passes.propagate_row::<3, _>(column, decoder, bit);
+                    passes.propagate_row::<0, _>(column, &mut local, bit);
+                    passes.propagate_row::<1, _>(column, &mut local, bit);
+                    passes.propagate_row::<2, _>(column, &mut local, bit);
+                    passes.propagate_row::<3, _>(column, &mut local, bit);
                 }
             },
         );
+        *decoder = local;
     }
 
     #[inline(always)]
@@ -404,18 +406,20 @@ impl CodingPasses<'_> {
         decoder: &mut impl BitDecoder,
         bit: Coefficient,
     ) {
+        let mut local = decoder.clone();
         self.for_each_column(
             ctx,
             #[inline(always)]
             |passes, column| {
                 if column.flags != 0 {
-                    passes.refine_row::<0, _>(column, decoder, bit);
-                    passes.refine_row::<1, _>(column, decoder, bit);
-                    passes.refine_row::<2, _>(column, decoder, bit);
-                    passes.refine_row::<3, _>(column, decoder, bit);
+                    passes.refine_row::<0, _>(column, &mut local, bit);
+                    passes.refine_row::<1, _>(column, &mut local, bit);
+                    passes.refine_row::<2, _>(column, &mut local, bit);
+                    passes.refine_row::<3, _>(column, &mut local, bit);
                 }
             },
         );
+        *decoder = local;
     }
 
     #[inline(always)]
@@ -447,41 +451,43 @@ impl CodingPasses<'_> {
         decoder: &mut impl BitDecoder,
         bit: Coefficient,
     ) {
+        let mut local = decoder.clone();
         self.for_each_column(
             ctx,
             #[inline(always)]
             |passes, column| {
                 if column.flags != 0 {
-                    passes.cleanup_row::<0, _>(column, decoder, bit);
-                    passes.cleanup_row::<1, _>(column, decoder, bit);
-                    passes.cleanup_row::<2, _>(column, decoder, bit);
-                    passes.cleanup_row::<3, _>(column, decoder, bit);
+                    passes.cleanup_row::<0, _>(column, &mut local, bit);
+                    passes.cleanup_row::<1, _>(column, &mut local, bit);
+                    passes.cleanup_row::<2, _>(column, &mut local, bit);
+                    passes.cleanup_row::<3, _>(column, &mut local, bit);
                     column.flags = (column.flags & !CODED_ALL) | column.missing_rows;
-                } else if decoder.read_bit(&mut passes.contexts[RUN_LENGTH_CONTEXT]) != 0 {
+                } else if local.read_bit(&mut passes.contexts[RUN_LENGTH_CONTEXT]) != 0 {
                     let uniform = &mut passes.contexts[UNIFORM_CONTEXT];
-                    let first_row = (decoder.read_bit(uniform) << 1) | decoder.read_bit(uniform);
+                    let first_row = (local.read_bit(uniform) << 1) | local.read_bit(uniform);
 
                     match first_row {
                         0 => {
-                            passes.read_sign::<0, _>(column, decoder, bit);
-                            passes.cleanup_row::<1, _>(column, decoder, bit);
-                            passes.cleanup_row::<2, _>(column, decoder, bit);
-                            passes.cleanup_row::<3, _>(column, decoder, bit);
+                            passes.read_sign::<0, _>(column, &mut local, bit);
+                            passes.cleanup_row::<1, _>(column, &mut local, bit);
+                            passes.cleanup_row::<2, _>(column, &mut local, bit);
+                            passes.cleanup_row::<3, _>(column, &mut local, bit);
                         }
                         1 => {
-                            passes.read_sign::<1, _>(column, decoder, bit);
-                            passes.cleanup_row::<2, _>(column, decoder, bit);
-                            passes.cleanup_row::<3, _>(column, decoder, bit);
+                            passes.read_sign::<1, _>(column, &mut local, bit);
+                            passes.cleanup_row::<2, _>(column, &mut local, bit);
+                            passes.cleanup_row::<3, _>(column, &mut local, bit);
                         }
                         2 => {
-                            passes.read_sign::<2, _>(column, decoder, bit);
-                            passes.cleanup_row::<3, _>(column, decoder, bit);
+                            passes.read_sign::<2, _>(column, &mut local, bit);
+                            passes.cleanup_row::<3, _>(column, &mut local, bit);
                         }
-                        _ => passes.read_sign::<3, _>(column, decoder, bit),
+                        _ => passes.read_sign::<3, _>(column, &mut local, bit),
                     }
                 }
             },
         );
+        *decoder = local;
     }
 
     #[inline(always)]
@@ -616,7 +622,7 @@ impl Column<'_> {
     }
 }
 
-trait BitDecoder {
+trait BitDecoder: Clone {
     const IS_RAW: bool;
 
     fn read_bit(&mut self, context: &mut ArithmeticDecoderContext) -> u32;
@@ -632,6 +638,7 @@ impl BitDecoder for ArithmeticDecoder<'_> {
 }
 
 // T.800 D.6.
+#[derive(Clone)]
 struct RawDecoder<'a> {
     data: core::slice::Iter<'a, u8>,
     byte: u8,
