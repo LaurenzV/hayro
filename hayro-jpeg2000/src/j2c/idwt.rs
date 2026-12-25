@@ -24,7 +24,7 @@ pub(crate) fn apply(
         return Ok(());
     };
 
-    let row_len = 4 * padded_band_len(last.rect.width() as usize);
+    let row_len = 2 * padded_band_len(last.rect.width() as usize, MAX_SIMD_WIDTH);
 
     if row_buffer.len() < row_len {
         cancel.resize(row_buffer, row_len)?;
@@ -61,26 +61,6 @@ trait Wavelet {
     fn lift_low<S: Simd>(simd: S, pair: usize, sample: F32Vec<S>, sum: F32Vec<S>) -> F32Vec<S>;
 
     fn lift_high<S: Simd>(simd: S, pair: usize, sample: F32Vec<S>, sum: F32Vec<S>) -> F32Vec<S>;
-
-    // Returns the results `NUM_PAIRS` samples per band late.
-    #[inline(always)]
-    fn filter<S: Simd>(
-        simd: S,
-        state: &mut [[F32Vec<S>; 2]; 2],
-        mut low: F32Vec<S>,
-        mut high: F32Vec<S>,
-    ) -> (F32Vec<S>, F32Vec<S>) {
-        for (pair, state) in state[..Self::NUM_PAIRS].iter_mut().enumerate() {
-            let previous_high = high.shift_in(state[1]);
-            let new_low = Self::lift_low(simd, pair, low, previous_high + high);
-            let previous_low = new_low.shift_in(state[0]);
-            let new_high = Self::lift_high(simd, pair, previous_high, previous_low + new_low);
-            *state = [new_low, high];
-            (low, high) = (previous_low, new_high);
-        }
-
-        (low, high)
-    }
 }
 
 struct Reversible53;
@@ -138,7 +118,7 @@ fn synthesize<S: Simd, W: Wavelet>(
     let width = rect.width() as usize;
     let height = rect.height() as usize;
     let first_is_high = !rect.y0.is_multiple_of(2);
-    let mut filter = HorizontalFilter::new::<S, W>(rect, row_buffer);
+    let mut filter = HorizontalFilter::new::<S>(rect, row_buffer);
 
     // T.800 F.3.6: Signals of a single sample are not filtered.
     if height == 1 {
@@ -251,40 +231,31 @@ fn lift_row<S: Simd>(
     }
 }
 
-// How many samples a filter needs beyond the ends of a band, which T.800 F.3.7 mirrors.
+// How many samples per band a filter needs beyond the ends, which T.800 F.3.7 mirrors.
 const EXTENSION: usize = 2;
 
-fn padded_band_len(width: usize) -> usize {
-    (width / 2 + 1).next_multiple_of(MAX_SIMD_WIDTH) + 2 * MAX_SIMD_WIDTH
+// Leaves room for the extension and for the full vectors that get written past the end.
+fn padded_band_len(width: usize, lanes: usize) -> usize {
+    width / 2 + 2 * EXTENSION + 3 + lanes
 }
 
 struct HorizontalFilter<'a> {
     num_low: usize,
     low_first: bool,
-    warm_up: usize,
-    low_start: usize,
-    high_start: usize,
     // Pairs of a target and a source position, with the low-pass samples at the even ones.
     extension: [(usize, usize); 4 * EXTENSION],
     low: &'a mut [f32],
     high: &'a mut [f32],
-    output: &'a mut [f32],
 }
 
 impl<'a> HorizontalFilter<'a> {
     #[inline(always)]
-    fn new<S: Simd, W: Wavelet>(rect: IntRect, row_buffer: &'a mut [f32]) -> Self {
+    fn new<S: Simd>(rect: IntRect, row_buffer: &'a mut [f32]) -> Self {
         let width = rect.width() as usize;
         let num_low = (rect.x1.div_ceil(2) - rect.x0.div_ceil(2)) as usize;
         let low_first = rect.x0.is_multiple_of(2);
 
-        // The filter returns samples late. This makes it return the first one at the start of a vector.
-        let warm_up = (EXTENSION + W::NUM_PAIRS).div_ceil(S::LANES);
-        let high_start = warm_up * S::LANES - W::NUM_PAIRS;
-        // A high-pass sample at the start gets paired with the mirrored low-pass sample before it.
-        let low_start = high_start + usize::from(!low_first);
-
-        let first = 2 * high_start + usize::from(!low_first);
+        let first = 2 * EXTENSION + usize::from(!low_first);
         let last = first + width - 1;
         let period = 2 * (width - 1).max(1);
         let extension = core::array::from_fn(|i| {
@@ -298,19 +269,15 @@ impl<'a> HorizontalFilter<'a> {
             }
         });
 
-        let (low, rest) = row_buffer.split_at_mut(padded_band_len(width));
-        let (high, output) = rest.split_at_mut(padded_band_len(width));
+        let band_len = padded_band_len(width, S::LANES);
+        let (low, high) = row_buffer[..2 * band_len].split_at_mut(band_len);
 
         Self {
             num_low,
             low_first,
-            warm_up,
-            low_start,
-            high_start,
             extension,
             low,
             high,
-            output,
         }
     }
 
@@ -321,20 +288,10 @@ impl<'a> HorizontalFilter<'a> {
             return;
         }
 
+        let low_start = EXTENSION + usize::from(!self.low_first);
         let (low, high) = row.split_at(self.num_low);
-        scale(
-            simd,
-            low,
-            W::LOW_GAIN * gain,
-            &mut self.low[self.low_start..],
-        );
-
-        scale(
-            simd,
-            high,
-            W::HIGH_GAIN * gain,
-            &mut self.high[self.high_start..],
-        );
+        scale(simd, low, W::LOW_GAIN * gain, &mut self.low[low_start..]);
+        scale(simd, high, W::HIGH_GAIN * gain, &mut self.high[EXTENSION..]);
 
         for (target, source) in self.extension {
             let band = if target.is_multiple_of(2) {
@@ -345,48 +302,64 @@ impl<'a> HorizontalFilter<'a> {
             band[target / 2] = band[source / 2];
         }
 
-        let mut bands = self
-            .low
-            .chunks_exact(S::LANES)
-            .zip(self.high.chunks_exact(S::LANES))
-            .map(
+        for pair in 0..W::NUM_PAIRS {
+            lift_band(
+                simd,
+                &mut self.low[1..],
+                self.high,
                 #[inline(always)]
-                |(low, high)| {
-                    (
-                        F32Vec::from_slice(simd, low),
-                        F32Vec::from_slice(simd, high),
-                    )
-                },
+                |sample, sum| W::lift_low(simd, pair, sample, sum),
             );
-
-        let mut state = [[F32Vec::splat(simd, 0.0); 2]; 2];
-
-        for (low, high) in bands.by_ref().take(self.warm_up) {
-            W::filter(simd, &mut state, low, high);
+            lift_band(
+                simd,
+                self.high,
+                self.low,
+                #[inline(always)]
+                |sample, sum| W::lift_high(simd, pair, sample, sum),
+            );
         }
 
-        let len = row.len() + usize::from(!self.low_first);
-        let target = if self.low_first {
-            &mut *row
+        let (low, high) = (&self.low[low_start..], &self.high[EXTENSION..]);
+        let (first, second) = if self.low_first {
+            (low, high)
         } else {
-            &mut self.output[..len]
+            (high, low)
         };
 
-        for (target, (low, high)) in target.chunks_mut(2 * S::LANES).zip(bands) {
-            let (low, high) = W::filter(simd, &mut state, low, high);
+        for ((output, first), second) in row
+            .chunks_mut(2 * S::LANES)
+            .zip(first.chunks_exact(S::LANES))
+            .zip(second.chunks_exact(S::LANES))
+        {
+            let first = F32Vec::from_slice(simd, first);
+            let second = F32Vec::from_slice(simd, second);
 
-            if target.len() == 2 * S::LANES {
-                low.store_interleaved_2(high, target);
+            if output.len() == 2 * S::LANES {
+                first.store_interleaved_2(second, output);
             } else {
                 let mut samples = [0.0; 2 * MAX_SIMD_WIDTH];
-                low.store_interleaved_2(high, &mut samples);
-                target.copy_from_slice(&samples[..target.len()]);
+                first.store_interleaved_2(second, &mut samples);
+                output.copy_from_slice(&samples[..output.len()]);
             }
         }
+    }
+}
 
-        if !self.low_first {
-            row.copy_from_slice(&self.output[1..len]);
-        }
+// Lifts every sample with the neighbor at the same index and the one after it.
+#[inline(always)]
+fn lift_band<S: Simd>(
+    simd: S,
+    band: &mut [f32],
+    neighbors: &[f32],
+    lift: impl Fn(F32Vec<S>, F32Vec<S>) -> F32Vec<S>,
+) {
+    for ((samples, first), second) in band
+        .chunks_exact_mut(S::LANES)
+        .zip(neighbors.chunks_exact(S::LANES))
+        .zip(neighbors[1..].chunks_exact(S::LANES))
+    {
+        let sum = F32Vec::from_slice(simd, first) + F32Vec::from_slice(simd, second);
+        lift(F32Vec::from_slice(simd, samples), sum).store(samples);
     }
 }
 
