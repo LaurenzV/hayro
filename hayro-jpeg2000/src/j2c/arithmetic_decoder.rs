@@ -195,11 +195,6 @@ pub(crate) struct ArithmeticDecoderContext(u8);
 
 impl ArithmeticDecoderContext {
     #[inline(always)]
-    pub(crate) fn reset(&mut self) {
-        self.0 = 0;
-    }
-
-    #[inline(always)]
     pub(crate) fn reset_with_index(&mut self, index: u8) {
         self.0 = index;
     }
