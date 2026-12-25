@@ -1,4 +1,3 @@
-#[derive(Clone)]
 pub(crate) struct ArithmeticDecoder<'a> {
     input: Input<'a>,
     // The inverted C register of T.800 Annex C, with Chigh in the upper 16 bits.

@@ -1,4 +1,6 @@
 use alloc::vec::Vec;
+use core::cell::Cell;
+use core::ops::Range;
 
 use super::arithmetic_decoder::{ArithmeticDecoder, ArithmeticDecoderContext};
 use super::build::{CodeBlock, SubBandType};
@@ -94,14 +96,13 @@ impl BitPlaneDecodeContext {
                 style.selective_arithmetic_coding_bypass && start >= 10 && !start.is_multiple_of(3);
 
             if is_raw {
-                let mut decoder = RawDecoder::new(data);
-                passes.decode(self, &mut decoder, start..end)?;
+                let decoder = passes.decode(self, RawDecoder::new(data), start..end)?;
 
                 if decoder.is_exhausted && strict {
                     bail!(DecodingError::CodeBlockDecodeFailure);
                 }
             } else {
-                passes.decode(self, &mut ArithmeticDecoder::new(data), start..end)?;
+                passes.decode(self, ArithmeticDecoder::new(data), start..end)?;
             }
         }
 
@@ -131,6 +132,43 @@ impl BitPlaneDecodeContext {
             .resize(stripes * self.width, [0; STRIPE_HEIGHT]);
 
         self.flags[stripes * stride..][..stride].fill(missing_rows(self.height));
+    }
+
+    #[inline(always)]
+    fn for_each_column(&mut self, mut action: impl FnMut(&mut Column<'_>)) {
+        let stride = self.width + 2;
+        let stripes = self.height.div_ceil(STRIPE_HEIGHT);
+
+        for (stripe, coefficients) in self.coefficients.chunks_exact_mut(self.width).enumerate() {
+            let flags = Cell::from_mut(&mut self.flags[stripe * stride..][..3 * stride]);
+            let (above, flags) = flags.as_slice_of_cells().split_at(stride);
+            let (current, below) = flags.split_at(stride);
+
+            let missing_rows = if stripe + 1 == stripes {
+                missing_rows(self.height)
+            } else {
+                0
+            };
+
+            for (((above, current), below), coefficients) in above
+                .windows(3)
+                .zip(current.windows(3))
+                .zip(below.windows(3))
+                .zip(coefficients)
+            {
+                let mut column = Column {
+                    flags: current[1].get(),
+                    above,
+                    current,
+                    below,
+                    coefficients,
+                    missing_rows,
+                };
+
+                action(&mut column);
+                current[1].set(column.flags);
+            }
+        }
     }
 
     #[inline(always)]
@@ -323,31 +361,35 @@ struct CodingPasses<'a> {
 }
 
 impl CodingPasses<'_> {
-    fn decode(
+    fn decode<D: BitDecoder>(
         &mut self,
         ctx: &mut BitPlaneDecodeContext,
-        decoder: &mut impl BitDecoder,
-        coding_passes: core::ops::Range<u8>,
-    ) -> Result<()> {
+        mut decoder: D,
+        coding_passes: Range<u8>,
+    ) -> Result<D> {
         for coding_pass in coding_passes {
-            let bit = 1 << bit_position(self.bitplanes, coding_pass);
+            let pass = CodingPass {
+                decoder,
+                contexts: &mut self.contexts,
+                zero_contexts: self.zero_contexts,
+                bit: 1 << bit_position(self.bitplanes, coding_pass),
+                vertically_causal: self.style.vertically_causal_context,
+            };
 
-            match coding_pass % 3 {
-                0 => {
-                    self.cleanup(ctx, decoder, bit);
+            decoder = match coding_pass % 3 {
+                0 => pass.cleanup(ctx),
+                1 => pass.propagate_significance(ctx),
+                _ => pass.refine_magnitude(ctx),
+            };
 
-                    if self.style.segmentation_symbols {
-                        let symbol = (0..4).fold(0, |symbol, _| {
-                            (symbol << 1) | decoder.read_bit(&mut self.contexts[UNIFORM_CONTEXT])
-                        });
+            if coding_pass % 3 == 0 && self.style.segmentation_symbols {
+                let symbol = (0..4).fold(0, |symbol, _| {
+                    (symbol << 1) | decoder.read_bit(&mut self.contexts[UNIFORM_CONTEXT])
+                });
 
-                        if symbol != 0b1010 && self.strict {
-                            bail!(DecodingError::CodeBlockDecodeFailure);
-                        }
-                    }
+                if symbol != 0b1010 && self.strict {
+                    bail!(DecodingError::CodeBlockDecodeFailure);
                 }
-                1 => self.propagate_significance(ctx, decoder, bit),
-                _ => self.refine_magnitude(ctx, decoder, bit),
             }
 
             if self.style.reset_context_probabilities {
@@ -355,80 +397,69 @@ impl CodingPasses<'_> {
             }
         }
 
-        Ok(())
+        Ok(decoder)
     }
+}
 
-    #[inline(never)]
-    fn propagate_significance(
-        &mut self,
-        ctx: &mut BitPlaneDecodeContext,
-        decoder: &mut impl BitDecoder,
-        bit: Coefficient,
-    ) {
-        let mut local = decoder.clone();
-        self.for_each_column(
-            ctx,
+struct CodingPass<'a, D> {
+    // Owned, which keeps its state in registers.
+    decoder: D,
+    contexts: &'a mut Contexts,
+    zero_contexts: &'static [u8; 512],
+    bit: Coefficient,
+    vertically_causal: bool,
+}
+
+impl<D: BitDecoder> CodingPass<'_, D> {
+    #[inline(always)]
+    fn propagate_significance(mut self, ctx: &mut BitPlaneDecodeContext) -> D {
+        ctx.for_each_column(
             #[inline(always)]
-            |passes, column| {
+            |column| {
                 if column.flags != 0 {
-                    passes.propagate_row::<0, _>(column, &mut local, bit);
-                    passes.propagate_row::<1, _>(column, &mut local, bit);
-                    passes.propagate_row::<2, _>(column, &mut local, bit);
-                    passes.propagate_row::<3, _>(column, &mut local, bit);
+                    self.propagate_row::<0>(column);
+                    self.propagate_row::<1>(column);
+                    self.propagate_row::<2>(column);
+                    self.propagate_row::<3>(column);
                 }
             },
         );
-        *decoder = local;
+
+        self.decoder
     }
 
     #[inline(always)]
-    fn propagate_row<const ROW: usize, D: BitDecoder>(
-        &mut self,
-        column: &mut Column<'_>,
-        decoder: &mut D,
-        bit: Coefficient,
-    ) {
+    fn propagate_row<const ROW: usize>(&mut self, column: &mut Column<'_>) {
         let flags = column.flags >> (ROW * FLAG_BITS);
 
         if flags & (SIGNIFICANT | CODED) == 0 && flags & SIGNIFICANT_NEIGHBORS != 0 {
             column.flags |= CODED << (ROW * FLAG_BITS);
 
-            if self.read_zero_coding(decoder, flags) != 0 {
-                self.read_sign::<ROW, _>(column, decoder, bit);
+            if self.read_zero_coding(flags) != 0 {
+                self.read_sign::<ROW>(column);
             }
         }
     }
 
-    #[inline(never)]
-    fn refine_magnitude(
-        &mut self,
-        ctx: &mut BitPlaneDecodeContext,
-        decoder: &mut impl BitDecoder,
-        bit: Coefficient,
-    ) {
-        let mut local = decoder.clone();
-        self.for_each_column(
-            ctx,
+    #[inline(always)]
+    fn refine_magnitude(mut self, ctx: &mut BitPlaneDecodeContext) -> D {
+        ctx.for_each_column(
             #[inline(always)]
-            |passes, column| {
+            |column| {
                 if column.flags != 0 {
-                    passes.refine_row::<0, _>(column, &mut local, bit);
-                    passes.refine_row::<1, _>(column, &mut local, bit);
-                    passes.refine_row::<2, _>(column, &mut local, bit);
-                    passes.refine_row::<3, _>(column, &mut local, bit);
+                    self.refine_row::<0>(column);
+                    self.refine_row::<1>(column);
+                    self.refine_row::<2>(column);
+                    self.refine_row::<3>(column);
                 }
             },
         );
-        *decoder = local;
+
+        self.decoder
     }
 
     #[inline(always)]
-    fn refine_row<const ROW: usize, D: BitDecoder>(
-        &mut self,
-        column: &mut Column<'_>,
-        decoder: &mut D,
-        bit: Coefficient,
-    ) {
+    fn refine_row<const ROW: usize>(&mut self, column: &mut Column<'_>) {
         let flags = column.flags >> (ROW * FLAG_BITS);
 
         if flags & (SIGNIFICANT | CODED) == SIGNIFICANT {
@@ -438,139 +469,90 @@ impl CodingPasses<'_> {
                 14 + usize::from(flags & SIGNIFICANT_NEIGHBORS != 0)
             };
 
-            let is_set = decoder.read_bit(&mut self.contexts[context]);
-            column.coefficients[ROW] |= bit * is_set;
+            column.coefficients[ROW] |= self.bit * self.read_bit(context);
             column.flags |= REFINED << (ROW * FLAG_BITS);
         }
     }
 
-    #[inline(never)]
-    fn cleanup(
-        &mut self,
-        ctx: &mut BitPlaneDecodeContext,
-        decoder: &mut impl BitDecoder,
-        bit: Coefficient,
-    ) {
-        let mut local = decoder.clone();
-        self.for_each_column(
-            ctx,
+    #[inline(always)]
+    fn cleanup(mut self, ctx: &mut BitPlaneDecodeContext) -> D {
+        ctx.for_each_column(
             #[inline(always)]
-            |passes, column| {
+            |column| {
                 if column.flags != 0 {
-                    passes.cleanup_row::<0, _>(column, &mut local, bit);
-                    passes.cleanup_row::<1, _>(column, &mut local, bit);
-                    passes.cleanup_row::<2, _>(column, &mut local, bit);
-                    passes.cleanup_row::<3, _>(column, &mut local, bit);
+                    self.cleanup_row::<0>(column);
+                    self.cleanup_row::<1>(column);
+                    self.cleanup_row::<2>(column);
+                    self.cleanup_row::<3>(column);
                     column.flags = (column.flags & !CODED_ALL) | column.missing_rows;
-                } else if local.read_bit(&mut passes.contexts[RUN_LENGTH_CONTEXT]) != 0 {
-                    let uniform = &mut passes.contexts[UNIFORM_CONTEXT];
-                    let first_row = (local.read_bit(uniform) << 1) | local.read_bit(uniform);
+                } else if self.read_bit(RUN_LENGTH_CONTEXT) != 0 {
+                    let first_row =
+                        (self.read_bit(UNIFORM_CONTEXT) << 1) | self.read_bit(UNIFORM_CONTEXT);
 
                     match first_row {
                         0 => {
-                            passes.read_sign::<0, _>(column, &mut local, bit);
-                            passes.cleanup_row::<1, _>(column, &mut local, bit);
-                            passes.cleanup_row::<2, _>(column, &mut local, bit);
-                            passes.cleanup_row::<3, _>(column, &mut local, bit);
+                            self.read_sign::<0>(column);
+                            self.cleanup_row::<1>(column);
+                            self.cleanup_row::<2>(column);
+                            self.cleanup_row::<3>(column);
                         }
                         1 => {
-                            passes.read_sign::<1, _>(column, &mut local, bit);
-                            passes.cleanup_row::<2, _>(column, &mut local, bit);
-                            passes.cleanup_row::<3, _>(column, &mut local, bit);
+                            self.read_sign::<1>(column);
+                            self.cleanup_row::<2>(column);
+                            self.cleanup_row::<3>(column);
                         }
                         2 => {
-                            passes.read_sign::<2, _>(column, &mut local, bit);
-                            passes.cleanup_row::<3, _>(column, &mut local, bit);
+                            self.read_sign::<2>(column);
+                            self.cleanup_row::<3>(column);
                         }
-                        _ => passes.read_sign::<3, _>(column, &mut local, bit),
+                        _ => self.read_sign::<3>(column),
                     }
                 }
             },
         );
-        *decoder = local;
+
+        self.decoder
     }
 
     #[inline(always)]
-    fn cleanup_row<const ROW: usize, D: BitDecoder>(
-        &mut self,
-        column: &mut Column<'_>,
-        decoder: &mut D,
-        bit: Coefficient,
-    ) {
+    fn cleanup_row<const ROW: usize>(&mut self, column: &mut Column<'_>) {
         let flags = column.flags >> (ROW * FLAG_BITS);
 
-        if flags & (SIGNIFICANT | CODED) == 0 && self.read_zero_coding(decoder, flags) != 0 {
-            self.read_sign::<ROW, _>(column, decoder, bit);
+        if flags & (SIGNIFICANT | CODED) == 0 && self.read_zero_coding(flags) != 0 {
+            self.read_sign::<ROW>(column);
         }
     }
 
     #[inline(always)]
-    fn read_zero_coding(&mut self, decoder: &mut impl BitDecoder, flags: u32) -> u32 {
-        let context = self.zero_contexts[(flags & SIGNIFICANT_NEIGHBORS) as usize];
-        decoder.read_bit(&mut self.contexts[context as usize])
+    fn read_zero_coding(&mut self, flags: u32) -> u32 {
+        self.read_bit(self.zero_contexts[(flags & SIGNIFICANT_NEIGHBORS) as usize].into())
     }
 
     #[inline(always)]
-    fn read_sign<const ROW: usize, D: BitDecoder>(
-        &mut self,
-        column: &mut Column<'_>,
-        decoder: &mut D,
-        bit: Coefficient,
-    ) {
+    fn read_sign<const ROW: usize>(&mut self, column: &mut Column<'_>) {
         let (context, xor_bit) = column.sign_context::<ROW>();
-        let mut sign = decoder.read_bit(&mut self.contexts[context as usize]);
+        let mut sign = self.read_bit(context.into());
 
         if !D::IS_RAW {
             sign ^= u32::from(xor_bit);
         }
 
-        column.coefficients[ROW] = (sign << BITPLANE_BIT_SIZE) | bit;
-        column.set_significant::<ROW>(sign, self.style.vertically_causal_context);
+        column.coefficients[ROW] = (sign << BITPLANE_BIT_SIZE) | self.bit;
+        column.set_significant::<ROW>(sign, self.vertically_causal);
     }
 
     #[inline(always)]
-    fn for_each_column(
-        &mut self,
-        ctx: &mut BitPlaneDecodeContext,
-        mut action: impl FnMut(&mut Self, &mut Column<'_>),
-    ) {
-        let stride = ctx.width + 2;
-        let stripes = ctx.height.div_ceil(STRIPE_HEIGHT);
-
-        for (stripe, coefficients) in ctx.coefficients.chunks_exact_mut(ctx.width).enumerate() {
-            let flags = &mut ctx.flags[stripe * stride..][..3 * stride];
-            let (above, flags) = flags.split_at_mut(stride);
-            let (current, below) = flags.split_at_mut(stride);
-
-            let missing_rows = if stripe + 1 == stripes {
-                missing_rows(ctx.height)
-            } else {
-                0
-            };
-
-            for (x, coefficients) in coefficients.iter_mut().enumerate() {
-                let mut column = Column {
-                    flags: current[x + 1],
-                    above: above[x..].first_chunk_mut().unwrap(),
-                    current: current[x..].first_chunk_mut().unwrap(),
-                    below: below[x..].first_chunk_mut().unwrap(),
-                    coefficients,
-                    missing_rows,
-                };
-
-                action(self, &mut column);
-                column.current[1] = column.flags;
-            }
-        }
+    fn read_bit(&mut self, context: usize) -> u32 {
+        self.decoder.read_bit(&mut self.contexts[context])
     }
 }
 
 struct Column<'a> {
     flags: u32,
-    above: &'a mut [u32; 3],
+    above: &'a [Cell<u32>],
     // The flags in the middle are outdated.
-    current: &'a mut [u32; 3],
-    below: &'a mut [u32; 3],
+    current: &'a [Cell<u32>],
+    below: &'a [Cell<u32>],
     coefficients: &'a mut [Coefficient; STRIPE_HEIGHT],
     missing_rows: u32,
 }
@@ -593,8 +575,8 @@ impl Column<'_> {
         // The significances are at the odd bits, which leaves the even ones for the signs.
         let index = ((self.flags >> shift) & SIGNIFICANT_DIRECT_NEIGHBORS)
             | sign(self.flags, top_shift)
-            | (sign(self.current[0], SIGN_SHIFT + shift) << 2)
-            | (sign(self.current[2], SIGN_SHIFT + shift) << 4)
+            | (sign(self.current[0].get(), SIGN_SHIFT + shift) << 2)
+            | (sign(self.current[2].get(), SIGN_SHIFT + shift) << 4)
             | (sign(self.flags, SIGN_SHIFT + shift + FLAG_BITS) << 6);
 
         SIGN_CONTEXTS[index as usize]
@@ -604,25 +586,36 @@ impl Column<'_> {
     fn set_significant<const ROW: usize>(&mut self, sign: u32, vertically_causal: bool) {
         let shift = ROW * FLAG_BITS;
         self.flags |= (SIGNIFICANT | (sign << SIGN_SHIFT)) << shift;
-        self.current[0] |= SIGNIFICANT_RIGHT << shift;
-        self.current[2] |= SIGNIFICANT_LEFT << shift;
+        add_flags(&self.current[0], SIGNIFICANT_RIGHT << shift);
+        add_flags(&self.current[2], SIGNIFICANT_LEFT << shift);
 
         if ROW == 0 && !vertically_causal {
             let shift = STRIPE_HEIGHT * FLAG_BITS;
-            self.above[0] |= SIGNIFICANT_RIGHT << shift;
-            self.above[1] |= (SIGNIFICANT << shift) | (sign << SIGN_BELOW_STRIPE_SHIFT);
-            self.above[2] |= SIGNIFICANT_LEFT << shift;
+            add_flags(&self.above[0], SIGNIFICANT_RIGHT << shift);
+            add_flags(
+                &self.above[1],
+                (SIGNIFICANT << shift) | (sign << SIGN_BELOW_STRIPE_SHIFT),
+            );
+            add_flags(&self.above[2], SIGNIFICANT_LEFT << shift);
         }
 
         if ROW == STRIPE_HEIGHT - 1 {
-            self.below[0] |= SIGNIFICANT_TOP_RIGHT;
-            self.below[1] |= SIGNIFICANT_TOP | (sign << SIGN_ABOVE_STRIPE_SHIFT);
-            self.below[2] |= SIGNIFICANT_TOP_LEFT;
+            add_flags(&self.below[0], SIGNIFICANT_TOP_RIGHT);
+            add_flags(
+                &self.below[1],
+                SIGNIFICANT_TOP | (sign << SIGN_ABOVE_STRIPE_SHIFT),
+            );
+            add_flags(&self.below[2], SIGNIFICANT_TOP_LEFT);
         }
     }
 }
 
-trait BitDecoder: Clone {
+#[inline(always)]
+fn add_flags(cell: &Cell<u32>, flags: u32) {
+    cell.set(cell.get() | flags);
+}
+
+trait BitDecoder {
     const IS_RAW: bool;
 
     fn read_bit(&mut self, context: &mut ArithmeticDecoderContext) -> u32;
@@ -638,7 +631,6 @@ impl BitDecoder for ArithmeticDecoder<'_> {
 }
 
 // T.800 D.6.
-#[derive(Clone)]
 struct RawDecoder<'a> {
     data: core::slice::Iter<'a, u8>,
     byte: u8,
