@@ -676,5 +676,6 @@
   "ocg_hidden_text_clip",
   "shading_operator_uncolored",
   "resources_shared_with_nested_form",
-  "font_type3_resources_shared_with_page"
+  "font_type3_resources_shared_with_page",
+  "font_standard_suffixed_glyph_name"
 ]

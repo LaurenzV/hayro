@@ -1,7 +1,7 @@
 use crate::GlyphId;
 use crate::ProgramLoader;
 use crate::generated::{glyph_names, metrics, standard, symbol, zapf_dings};
-use crate::glyph_name::{glyph_name_to_unicode, normalized_glyph_name};
+use crate::glyph_name::{glyph_name_base, glyph_name_to_unicode, normalized_glyph_name};
 use crate::outline::OutlineSource;
 use crate::program::FontProgram;
 use crate::simple::{SimpleEncoding, Widths};
@@ -91,7 +91,12 @@ impl StandardFont {
         (Arc::new(data), 0)
     }
 
-    pub(crate) fn width(&self, mut name: &str) -> Option<f32> {
+    pub(crate) fn width(&self, name: &str) -> Option<f32> {
+        self.metrics_width(name)
+            .or_else(|| self.metrics_width(glyph_name_base(name)?))
+    }
+
+    fn metrics_width(&self, mut name: &str) -> Option<f32> {
         // <https://github.com/apache/pdfbox/blob/129aafe26548c1ff935af9c55cb40a996186c35f/pdfbox/src/main/java/org/apache/pdfbox/pdmodel/font/PDSimpleFont.java#L340>
         if name == ".notdef" {
             return Some(250.0);
@@ -274,16 +279,19 @@ impl StandardKind {
             return GlyphId::NOTDEF;
         };
 
+        let glyph_by_name = |name: &str| {
+            program.glyph_by_name(name).or_else(|| {
+                glyph_names::get(name)
+                    .and_then(|c| c.chars().next())
+                    .and_then(|c| program.cmap_glyph(c))
+            })
+        };
+
         self.code_to_ps_name(code)
-            .and_then(|c| {
-                program
-                    .glyph_by_name(c)
-                    .or_else(|| {
-                        glyph_names::get(c)
-                            .and_then(|c| c.chars().next())
-                            .and_then(|c| program.cmap_glyph(c))
-                    })
-                    .or_else(|| program.glyph_by_name(normalized_glyph_name(c)))
+            .and_then(|name| {
+                glyph_by_name(name)
+                    .or_else(|| program.glyph_by_name(normalized_glyph_name(name)))
+                    .or_else(|| glyph_by_name(glyph_name_base(name)?))
             })
             .unwrap_or(GlyphId::NOTDEF)
     }
@@ -360,4 +368,19 @@ pub(crate) fn style_from_name_and_descriptor(name: &str, descriptor: &Dict<'_>) 
         || lower.contains("oblique");
 
     (is_bold, is_italic)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::StandardFont;
+
+    #[test]
+    fn suffixed_glyph_name_width() {
+        let font = StandardFont::Helvetica;
+
+        assert_eq!(font.width("h.smcp"), Some(556.0));
+        assert_eq!(font.width("h.smcp"), font.width("h"));
+        assert_eq!(font.width(".notdef"), Some(250.0));
+        assert_eq!(font.width("unknown.alt"), None);
+    }
 }
