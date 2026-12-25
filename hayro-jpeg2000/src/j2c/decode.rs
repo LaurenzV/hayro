@@ -2,9 +2,10 @@ use alloc::boxed::Box;
 use alloc::vec::Vec;
 
 use super::bitplane::{BitPlaneDecodeBuffers, BitPlaneDecodeContext};
-use super::build::{CodeBlock, Decomposition, Layer, Precinct, Segment, SubBand, SubBandType};
+use super::build::{
+    CodeBlock, Decomposition, Layer, PlanePosition, Precinct, Segment, SubBand, SubBandType,
+};
 use super::codestream::{ComponentInfo, Header, QuantizationStyle, WaveletTransform};
-use super::idwt::IDWTOutput;
 use super::progression::{ProgressionData, progression_iterator};
 use super::rect::IntRect;
 use super::tag_tree::TagNode;
@@ -97,7 +98,6 @@ pub(crate) fn decode<'a>(
 pub(crate) struct TileDecompositions {
     pub(crate) first_ll_sub_band: usize,
     pub(crate) decompositions: Range<usize>,
-    pub(crate) coefficient_count: usize,
 }
 
 impl TileDecompositions {
@@ -160,7 +160,6 @@ pub(crate) struct DecompositionStorage<'a> {
     pub(crate) code_blocks: Vec<CodeBlock>,
     pub(crate) precincts: Vec<Precinct>,
     pub(crate) tag_tree_nodes: Vec<TagNode>,
-    pub(crate) coefficients: Vec<f32>,
     pub(crate) sub_bands: Vec<SubBand>,
     pub(crate) decompositions: Vec<Decomposition>,
     pub(crate) tile_decompositions: Vec<TileDecompositions>,
@@ -181,9 +180,9 @@ impl DecompositionStorage<'_> {
 
 #[derive(Default)]
 pub(crate) struct TileDecodeContext {
-    pub(crate) idwt_output: IDWTOutput,
     pub(crate) idwt_row_buffer: Vec<f32>,
-    pub(crate) idwt_scratch_buffer: Vec<f32>,
+    // For tile-components that can't be decoded directly into the image.
+    pub(crate) samples: Vec<f32>,
     pub(crate) bit_plane_decode_context: BitPlaneDecodeContext,
     pub(crate) bit_plane_decode_buffers: BitPlaneDecodeBuffers,
 }
@@ -230,6 +229,20 @@ pub(crate) fn output_rect(
     IntRect::from_ltrb(x0, y0, output_x(rect.x1), output_y(rect.y1))
 }
 
+pub(crate) struct Plane<'a> {
+    pub(crate) samples: &'a mut [f32],
+    pub(crate) stride: usize,
+}
+
+impl Plane<'_> {
+    pub(crate) fn at(&mut self, position: PlanePosition) -> (&mut [f32], usize) {
+        (
+            &mut self.samples[position.y * self.stride + position.x..],
+            position.row_step.saturating_mul(self.stride),
+        )
+    }
+}
+
 fn decode_tile<'a, 'b>(
     tile: &'b Tile<'a>,
     header: &Header,
@@ -247,28 +260,57 @@ fn decode_tile<'a, 'b>(
     for (idx, component_info) in tile.component_infos.iter().enumerate() {
         cancel.check()?;
 
-        if idx > 0 {
-            let count = storage.tile_decompositions[idx].coefficient_count;
-            storage.coefficients[..count].fill(0.0);
+        let resolution_levels =
+            component_info.num_resolution_levels() - header.skipped_resolution_levels;
+        let rect = ResolutionTile::new(
+            ComponentTile::new(tile, component_info),
+            resolution_levels - 1,
+        )
+        .rect;
+
+        if rect.width() == 0 || rect.height() == 0 {
+            continue;
         }
-        decode_component_tile_bit_planes(idx, tile, tile_ctx, storage, header, cancel)?;
+
+        let output = output_rect(tile, component_info, header);
+        let image = &mut channel_data[idx].container;
+        let image_width = header.size_data.image_width() as usize;
+        let is_direct = header.size_data.output_scale(&component_info.size_info) == (1, 1)
+            && (output.width(), output.height()) == (rect.width(), rect.height());
+
+        let mut buffer = core::mem::take(&mut tile_ctx.samples);
+        let mut plane = if is_direct {
+            Plane {
+                samples: &mut image[output.y0 as usize * image_width + output.x0 as usize..],
+                stride: image_width,
+            }
+        } else {
+            let len = usize::try_from(rect.area()).map_err(|_| ValidationError::ImageTooLarge)?;
+            buffer.clear();
+            cancel.resize(&mut buffer, len)?;
+
+            Plane {
+                samples: &mut buffer,
+                stride: rect.width() as usize,
+            }
+        };
+
+        decode_component_tile_bit_planes(idx, tile, tile_ctx, storage, &mut plane, header, cancel)?;
         idwt::apply(
             storage,
-            tile_ctx,
+            &mut tile_ctx.idwt_row_buffer,
             idx,
-            header,
+            resolution_levels,
+            &mut plane,
             component_info.wavelet_transform(),
             cancel,
         )?;
-        // MCT is deferred until all components are stored so IDWT buffers can be reused.
-        store(
-            tile,
-            header,
-            tile_ctx,
-            &mut channel_data[idx],
-            component_info,
-            cancel,
-        )?;
+
+        if !is_direct {
+            store(&buffer, rect, output, header, image, component_info, cancel)?;
+        }
+
+        tile_ctx.samples = buffer;
     }
 
     Ok(())
@@ -278,7 +320,8 @@ fn decode_component_tile_bit_planes<'a>(
     component_idx: usize,
     tile: &Tile<'a>,
     tile_ctx: &mut TileDecodeContext,
-    storage: &mut DecompositionStorage<'a>,
+    storage: &DecompositionStorage<'a>,
+    plane: &mut Plane<'_>,
     header: &Header,
     cancel: Cancel<'_>,
 ) -> Result<()> {
@@ -295,6 +338,7 @@ fn decode_component_tile_bit_planes<'a>(
                 component_info,
                 tile_ctx,
                 storage,
+                plane,
                 header,
                 cancel,
             )?;
@@ -309,7 +353,8 @@ fn decode_sub_band_bitplanes(
     resolution: u8,
     component_info: &ComponentInfo,
     tile_ctx: &mut TileDecodeContext,
-    storage: &mut DecompositionStorage<'_>,
+    storage: &DecompositionStorage<'_>,
+    plane: &mut Plane<'_>,
     header: &Header,
     cancel: Cancel<'_>,
 ) -> Result<()> {
@@ -369,7 +414,7 @@ fn decode_sub_band_bitplanes(
         {
             cancel.check()?;
 
-            // Coefficients start out zeroed, which is what an empty code block decodes to.
+            // The plane starts out zeroed, which is what an empty code block decodes to.
             if code_block.number_of_coding_passes == 0 {
                 continue;
             }
@@ -384,16 +429,18 @@ fn decode_sub_band_bitplanes(
                 header.strict,
             )?;
 
-            let x_offset = code_block.rect.x0 - sub_band.rect.x0;
-            let y_offset = code_block.rect.y0 - sub_band.rect.y0;
-            let sub_band_width = sub_band.rect.width() as usize;
-            let base_idx = y_offset as usize * sub_band_width + x_offset as usize;
-            let output = &mut storage.coefficients[sub_band.coefficients.clone()][base_idx..];
+            let position = sub_band.position;
+            let (output, output_stride) = plane.at(PlanePosition {
+                x: position.x + (code_block.rect.x0 - sub_band.rect.x0) as usize,
+                y: position.y
+                    + (code_block.rect.y0 - sub_band.rect.y0) as usize * position.row_step,
+                ..position
+            });
 
             dispatch!(level, simd => tile_ctx.bit_plane_decode_context.reconstruct(
                 simd,
                 output,
-                sub_band_width,
+                output_stride,
                 irreversible,
                 component_info.roi_shift,
                 dequantization_step,
@@ -413,39 +460,18 @@ fn apply_level_shift(channel_data: &mut [ComponentData], cancel: Cancel<'_>) -> 
     Ok(())
 }
 
-fn store<'a>(
-    tile: &'a Tile<'a>,
+fn store(
+    samples: &[f32],
+    rect: IntRect,
+    output: IntRect,
     header: &Header,
-    tile_ctx: &mut TileDecodeContext,
-    channel_data: &mut ComponentData,
+    image: &mut [f32],
     component_info: &ComponentInfo,
     cancel: Cancel<'_>,
 ) -> Result<()> {
-    let idwt_output = &mut tile_ctx.idwt_output;
-    let input = idwt_output.rect;
-
-    if input.width() == 0 || input.height() == 0 {
-        return Ok(());
-    }
-
     let size_data = &header.size_data;
-    let output = output_rect(tile, component_info, header);
     let (scale_x, scale_y) = size_data.output_scale(&component_info.size_info);
-
-    if scale_x == 1
-        && scale_y == 1
-        && output.width() == size_data.image_width()
-        && output.height() == size_data.image_height()
-        && idwt_output.coefficients.len() == channel_data.container.truncated().len()
-    {
-        channel_data
-            .container
-            .swap_data(&mut idwt_output.coefficients);
-
-        return Ok(());
-    }
-
-    let input_width = input.width() as usize;
+    let width = rect.width() as usize;
     let image_width = size_data.image_width() as usize;
     let image_x_offset = size_data.image_x_offset();
     let image_y_offset = size_data.image_y_offset();
@@ -453,18 +479,14 @@ fn store<'a>(
     for y in output.y0..output.y1 {
         cancel.check()?;
 
-        let input_y = ((y + image_y_offset) / scale_y).max(input.y0) - input.y0;
-        let input_row = &idwt_output.coefficients[input_y as usize * input_width..][..input_width];
-        let output_row = &mut channel_data.container[y as usize * image_width..][..image_width]
+        let input_y = ((y + image_y_offset) / scale_y).max(rect.y0) - rect.y0;
+        let input_row = &samples[input_y as usize * width..][..width];
+        let output_row = &mut image[y as usize * image_width..][..image_width]
             [output.x0 as usize..output.x1 as usize];
 
-        if scale_x == 1 {
-            output_row.copy_from_slice(input_row);
-        } else {
-            for (x, sample) in (output.x0..output.x1).zip(output_row) {
-                let input_x = ((x + image_x_offset) / scale_x).max(input.x0) - input.x0;
-                *sample = input_row[input_x as usize];
-            }
+        for (x, sample) in (output.x0..output.x1).zip(output_row) {
+            let input_x = ((x + image_x_offset) / scale_x).max(rect.x0) - rect.x0;
+            *sample = input_row[input_x as usize];
         }
     }
 

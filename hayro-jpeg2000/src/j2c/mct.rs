@@ -36,7 +36,9 @@ pub(crate) fn apply_inverse(
         bail!(ColorError::Mct);
     }
 
-    let rect = output_rect(tile, &component_infos[0], header);
+    // With mismatched subsampling, which is invalid, the areas can reach into tiles not decoded yet.
+    let [r0, r1, r2] = [0, 1, 2].map(|i| output_rect(tile, &component_infos[i], header));
+    let rect = r0.intersect(r1).intersect(r2);
 
     if rect.width() == 0 {
         return Ok(());

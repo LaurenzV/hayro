@@ -4,7 +4,6 @@ use super::tag_tree::TagTree;
 use super::tile::{ResolutionTile, Tile};
 use crate::cancel::Cancel;
 use crate::error::{DecodingError, Result, ValidationError};
-use alloc::vec;
 use core::iter;
 use core::ops::Range;
 
@@ -21,6 +20,15 @@ pub(crate) struct Decomposition {
     // In the order high-low, low-high and high-high.
     pub(crate) sub_bands: [usize; 3],
     pub(crate) rect: IntRect,
+    pub(crate) position: PlanePosition,
+}
+
+// Coefficients start out in the rows they get interleaved to, so that the transform works in place.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct PlanePosition {
+    pub(crate) x: usize,
+    pub(crate) y: usize,
+    pub(crate) row_step: usize,
 }
 
 #[derive(Clone)]
@@ -28,7 +36,7 @@ pub(crate) struct SubBand {
     pub(crate) sub_band_type: SubBandType,
     pub(crate) rect: IntRect,
     pub(crate) precincts: Range<usize>,
-    pub(crate) coefficients: Range<usize>,
+    pub(crate) position: PlanePosition,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -91,8 +99,6 @@ fn build_decompositions(
     skipped_resolution_levels: u8,
     cancel: Cancel<'_>,
 ) -> Result<()> {
-    let mut component_samples = vec![];
-
     for component_tile in tile.component_tiles() {
         // Tile-part headers can lower the resolution levels below the skipped count.
         let decoded_resolutions = component_tile
@@ -101,54 +107,23 @@ fn build_decompositions(
             .checked_sub(skipped_resolution_levels)
             .filter(|r| *r > 0)
             .ok_or(ValidationError::InvalidComponentMetadata)?;
-        let top_resolution = ResolutionTile::new(component_tile, decoded_resolutions - 1);
-        component_samples.push(
-            usize::try_from(top_resolution.rect.area())
-                .map_err(|_| ValidationError::ImageTooLarge)?,
-        );
-    }
-    let max_coefficients = component_samples.iter().copied().max().unwrap_or(0);
-
-    if storage.coefficients.is_empty() {
-        // Fast path that requests pre-zeroed memory from the OS where available.
-        storage.coefficients = vec![0.0; max_coefficients];
-    } else {
-        storage.coefficients.clear();
-        cancel.resize(&mut storage.coefficients, max_coefficients)?;
-    }
-
-    for (component_idx, component_tile) in tile.component_tiles().enumerate() {
-        let mut coefficient_counter = 0_usize;
-        let decoded_resolutions =
-            component_tile.component_info.num_resolution_levels() - skipped_resolution_levels;
         let d_start = storage.decompositions.len();
         let mut resolution_tiles = component_tile.resolution_tiles();
 
-        let mut build_sub_band = |sub_band_type: SubBandType,
-                                  resolution_tile: &ResolutionTile<'_>,
-                                  storage: &mut DecompositionStorage<'_>|
+        let build_sub_band = |sub_band_type: SubBandType,
+                              resolution_tile: &ResolutionTile<'_>,
+                              storage: &mut DecompositionStorage<'_>|
          -> Result<usize> {
             let sub_band_rect = resolution_tile.sub_band_rect(sub_band_type);
 
             let precincts = build_precincts(resolution_tile, sub_band_rect, tile, storage, cancel)?;
-
-            let added_coefficients = if resolution_tile.resolution < decoded_resolutions {
-                usize::try_from(sub_band_rect.area()).map_err(|_| ValidationError::ImageTooLarge)?
-            } else {
-                0
-            };
-            let next_coefficient_counter = coefficient_counter
-                .checked_add(added_coefficients)
-                .ok_or(ValidationError::ImageTooLarge)?;
-            let coefficients = coefficient_counter..next_coefficient_counter;
-            coefficient_counter = next_coefficient_counter;
 
             let idx = storage.sub_bands.len();
             storage.sub_bands.push(SubBand {
                 sub_band_type,
                 rect: sub_band_rect,
                 precincts: precincts.clone(),
-                coefficients,
+                position: PlanePosition::default(),
             });
 
             Ok(idx)
@@ -165,6 +140,7 @@ fn build_decompositions(
                     build_sub_band(SubBandType::HighHigh, &resolution_tile, storage)?,
                 ],
                 rect: resolution_tile.rect,
+                position: PlanePosition::default(),
             };
 
             storage.decompositions.push(decomposition);
@@ -175,13 +151,55 @@ fn build_decompositions(
         storage.tile_decompositions.push(TileDecompositions {
             decompositions: d_start..d_end,
             first_ll_sub_band,
-            coefficient_count: coefficient_counter,
         });
 
-        assert_eq!(coefficient_counter, component_samples[component_idx]);
+        let decoded = d_start..d_start + usize::from(decoded_resolutions) - 1;
+        storage.sub_bands[first_ll_sub_band].position =
+            position_sub_bands(&mut storage.decompositions[decoded], &mut storage.sub_bands);
     }
 
     Ok(())
+}
+
+fn position_sub_bands(
+    decompositions: &mut [Decomposition],
+    sub_bands: &mut [SubBand],
+) -> PlanePosition {
+    let mut position = PlanePosition {
+        x: 0,
+        y: 0,
+        row_step: 1,
+    };
+
+    for decomposition in decompositions.iter_mut().rev() {
+        decomposition.position = position;
+
+        let rect = decomposition.rect;
+        let high_x = (rect.x1.div_ceil(2) - rect.x0.div_ceil(2)) as usize;
+        let second_y = position.y.saturating_add(position.row_step);
+
+        let (low_y, high_y) = if rect.y0.is_multiple_of(2) {
+            (position.y, second_y)
+        } else {
+            (second_y, position.y)
+        };
+
+        let row_step = position.row_step.saturating_mul(2);
+
+        let [hl, lh, hh] = decomposition.sub_bands;
+
+        for (sub_band, x, y) in [(hl, high_x, low_y), (lh, 0, high_y), (hh, high_x, high_y)] {
+            sub_bands[sub_band].position = PlanePosition { x, y, row_step };
+        }
+
+        position = PlanePosition {
+            x: 0,
+            y: low_y,
+            row_step,
+        };
+    }
+
+    position
 }
 
 fn build_precincts(
