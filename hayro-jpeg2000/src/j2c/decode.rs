@@ -1,11 +1,10 @@
-use alloc::boxed::Box;
 use alloc::vec::Vec;
 
 use super::bitplane::{BitPlaneDecodeBuffers, BitPlaneDecodeContext};
 use super::build::{CodeBlock, Decomposition, Layer, Precinct, Segment, SubBand, SubBandType};
 use super::codestream::{ComponentInfo, Header, QuantizationStyle, WaveletTransform};
 use super::idwt::IDWTOutput;
-use super::progression::{ProgressionData, progression_iterator};
+use super::progression::{ProgressionIterator, main_progression, progression_iterator};
 use super::rect::IntRect;
 use super::tag_tree::TagNode;
 use super::tile::{ComponentTile, ResolutionTile, Tile};
@@ -66,12 +65,13 @@ pub(crate) fn decode<'a>(
         bail!(TileError::Invalid);
     }
 
+    let main = main_progression(&tiles, &header.progression_changes, cancel)?;
     ctx.reset(header, &tiles[0], cancel)?;
 
     for tile in &tiles {
         cancel.check()?;
 
-        let progression_iterator = progression_iterator(tile, header)?;
+        let progression_iterator = progression_iterator(tile, main.as_deref(), cancel)?;
 
         decode_tile(
             tile,
@@ -230,10 +230,10 @@ pub(crate) fn output_rect(
     IntRect::from_ltrb(x0, y0, output_x(rect.x1), output_y(rect.y1))
 }
 
-fn decode_tile<'a, 'b>(
-    tile: &'b Tile<'a>,
+fn decode_tile<'a>(
+    tile: &Tile<'a>,
     header: &Header,
-    progression_iterator: Box<dyn Iterator<Item = ProgressionData> + '_>,
+    progression_iterator: ProgressionIterator<'_>,
     tile_ctx: &mut TileDecodeContext,
     channel_data: &mut [ComponentData],
     storage: &mut DecompositionStorage<'a>,
