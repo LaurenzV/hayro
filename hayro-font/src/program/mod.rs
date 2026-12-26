@@ -26,8 +26,15 @@ use pen::OutlinePath;
 pub(crate) struct FontProgram(Arc<Inner>);
 
 impl FontProgram {
-    pub(crate) fn new(data: FontData, index: u32) -> Option<Self> {
-        let data = repaired_loca(&data, index).unwrap_or(data);
+    pub(crate) fn new(data: FontData, index: u32, raw_hash: u128) -> Option<Self> {
+        let (data, hash) = match repair_loca(&data, index) {
+            Repair::Unneeded => (data, raw_hash),
+            Repair::Repaired(repaired) => {
+                let hash = hash128(&(repaired.as_ref().as_ref(), index));
+                (repaired, hash)
+            }
+            Repair::Failed => return None,
+        };
         let mut font = Font::new(data.clone(), index)?;
 
         // Some embedded OpenType fonts lack `maxp`, so skrifa finds no glyphs.
@@ -53,7 +60,7 @@ impl FontProgram {
         let scaler = ScalerFont::unhinted(font.clone(), Some(UNITS_PER_EM));
 
         Some(Self(Arc::new(Inner {
-            hash: hash128(&(data.as_ref().as_ref(), index)),
+            hash,
             data,
             font,
             scaler,
@@ -348,21 +355,66 @@ fn cff_table_font(data: &FontData, index: u32) -> Option<Font> {
     Font::new(table, 0)
 }
 
-fn repaired_loca(data: &FontData, index: u32) -> Option<FontData> {
-    let font = FontRef::from_index(data.as_ref().as_ref(), index).ok()?;
-    if font.ttc_index().is_some() {
-        return None;
-    }
+enum Repair {
+    Unneeded,
+    Repaired(FontData),
+    Failed,
+}
 
-    let format = font.head().ok()?.index_to_loc_format();
-    let num_glyphs = usize::from(font.maxp().ok()?.num_glyphs());
+fn repair_loca(data: &FontData, index: u32) -> Repair {
+    let Ok(font) = FontRef::from_index(data.as_ref().as_ref(), index) else {
+        return Repair::Unneeded;
+    };
+    if font.ttc_index().is_some() {
+        return Repair::Unneeded;
+    }
+    let (Ok(head), Ok(maxp), Some(table)) =
+        (font.head(), font.maxp(), font.table_data(Tag::new(b"loca")))
+    else {
+        return Repair::Unneeded;
+    };
+    let format = head.index_to_loc_format();
+    let num_glyphs = usize::from(maxp.num_glyphs());
     let is_long = match format {
         0 => false,
         1 => true,
-        _ => font.table_data(Tag::new(b"loca"))?.len() >= (num_glyphs + 1) * 4,
+        _ => table.len() >= (num_glyphs + 1) * 4,
     };
-    let loca = font.loca(is_long).ok()?;
-    if format <= 1 && loca.all_offsets_are_ascending() {
+    let Ok(loca) = font.loca(is_long) else {
+        return Repair::Failed;
+    };
+    if matches!(format, 0 | 1) && loca.all_offsets_are_ascending() {
+        return Repair::Unneeded;
+    }
+
+    repaired_loca(&font, loca, num_glyphs).map_or(Repair::Failed, Repair::Repaired)
+}
+
+fn repaired_loca(
+    font: &FontRef<'_>,
+    loca: skrifa::raw::tables::loca::Loca<'_>,
+    num_glyphs: usize,
+) -> Option<FontData> {
+    let source = font.data().as_bytes();
+    let records = font.table_directory().table_records();
+    let mut ranges = Vec::new();
+    let mut replaced = 0;
+    for record in records {
+        if matches!(&record.tag().to_be_bytes(), b"head" | b"loca" | b"glyf") {
+            replaced += 1;
+            continue;
+        }
+        let start = record.offset() as usize;
+        let end = start.checked_add(record.length() as usize)?;
+        if start == 0 || end > source.len() {
+            return None;
+        }
+        if start != end {
+            ranges.push((start, end));
+        }
+    }
+    ranges.sort_unstable();
+    if replaced != 3 || ranges.windows(2).any(|pair| pair[1].0 < pair[0].1) {
         return None;
     }
 
@@ -398,38 +450,45 @@ fn repaired_loca(data: &FontData, index: u32) -> Option<FontData> {
         .get_mut(50..52)?
         .copy_from_slice(&1_u16.to_be_bytes());
 
-    let tables = font
-        .table_directory()
-        .table_records()
+    let tables: Vec<_> = records
         .iter()
         .map(|record| {
             let tag = record.tag();
+            let start = record.offset() as usize;
             let table = match &tag.to_be_bytes() {
-                b"head" => &new_head,
+                b"head" => new_head.as_slice(),
                 b"loca" => &new_loca,
-                b"glyf" => new_glyf.as_slice(),
-                _ => font.table_data(tag)?.as_bytes(),
+                b"glyf" => &new_glyf,
+                _ => &source[start..start + record.length() as usize],
             };
-            Some((tag, table))
+            (tag, table)
         })
-        .collect::<Option<Vec<_>>>()?;
-
-    let bytes = font.data().as_bytes();
-    let mut out = bytes.get(..12)?.to_vec();
-    let mut offset = 12 + 16 * tables.len();
+        .collect();
+    let mut offset = 12 + 16 * u32::from(font.table_directory().num_tables());
+    let total_len = tables.iter().try_fold(offset, |size, (_, table)| {
+        size.checked_add(
+            u32::try_from(table.len())
+                .ok()?
+                .checked_next_multiple_of(4)?,
+        )
+    })?;
+    let mut out = Vec::new();
+    out.try_reserve_exact(usize::try_from(total_len).ok()?)
+        .ok()?;
+    out.extend_from_slice(&source[..12]);
     for (tag, table) in &tables {
         out.extend_from_slice(&tag.to_be_bytes());
         out.extend_from_slice(&0_u32.to_be_bytes());
-        out.extend_from_slice(&u32::try_from(offset).ok()?.to_be_bytes());
-        out.extend_from_slice(&u32::try_from(table.len()).ok()?.to_be_bytes());
-        offset += table.len().next_multiple_of(4);
+        out.extend_from_slice(&offset.to_be_bytes());
+        out.extend_from_slice(&(table.len() as u32).to_be_bytes());
+        offset += (table.len() as u32).next_multiple_of(4);
     }
-    for (_, table) in &tables {
+    for (_, table) in tables {
         out.extend_from_slice(table);
         out.resize(out.len().next_multiple_of(4), 0);
     }
 
-    Some(Arc::new(out))
+    Some(Arc::new(out.into_boxed_slice()))
 }
 
 struct TableData {
@@ -465,4 +524,88 @@ fn cff_glyph_name<'a>(cff: &CffFontRef<'a>, glyph: skrifa::GlyphId) -> Option<&'
 
     let sid = cff.charset()?.string_id(glyph)?;
     std::str::from_utf8(cff.string(sid)?).ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn broken_loca(aliases: u16, len: u32) -> Vec<u8> {
+        let mut broken = b"\0\x01\0\0".to_vec();
+        let mut head = [0; 54];
+        head[51] = 2;
+        let tables = [
+            (b"glyf", &[0; 4][..]),
+            (b"head", &head),
+            (b"loca", &[0, 0, 0, 2]),
+            (b"maxp", &[0, 0, 0x50, 0, 0, 1]),
+        ];
+        let count = tables.len() as u16 + aliases;
+        broken.extend(count.to_be_bytes());
+        broken.extend([0; 6]);
+        let mut offset = 12 + 16 * u32::from(count);
+        for (tag, bytes) in tables {
+            broken.extend(tag);
+            broken.extend([0; 4]);
+            broken.extend(offset.to_be_bytes());
+            broken.extend((bytes.len() as u32).to_be_bytes());
+            offset += bytes.len() as u32;
+        }
+        for i in 0..aliases {
+            broken.extend(b"zz");
+            broken.extend(i.to_be_bytes());
+            broken.extend([0; 4]);
+            broken.extend(offset.to_be_bytes());
+            broken.extend(len.to_be_bytes());
+        }
+        for (_, bytes) in tables {
+            broken.extend(bytes);
+        }
+
+        broken.resize((offset + len) as usize, 0);
+        broken
+    }
+
+    #[test]
+    fn overlapping_unmodified_tables() {
+        for (aliases, len) in [(2, 16), (4096, 1 << 20)] {
+            let data = broken_loca(aliases, len);
+            assert!(FontProgram::new(Arc::new(data), 0, 0).is_none());
+        }
+    }
+
+    #[test]
+    fn embedded_programs_share_decoded_data() {
+        use crate::{FontCache, FontQuery, FontResolverFn, StandardFont, hash128};
+        use hayro_syntax::object::{FromBytes, Stream};
+        use std::sync::Arc;
+
+        let broken = broken_loca(0, 0);
+        for data in [
+            include_bytes!("../../assets/FoxitSans.pfb").as_slice(),
+            &broken,
+        ] {
+            let cache = FontCache::new();
+            let resolved = Arc::new(data.to_vec());
+            let resolver: FontResolverFn = Arc::new(move |_| Some((resolved.clone(), 0)));
+            let loader = cache.program_loader(&resolver);
+            let load = |id| {
+                let header = format!("<< /ID {id} /Length {} >> stream\n", data.len());
+                let raw = [header.as_bytes(), data, b"\nendstream"].concat();
+                loader.load(&Stream::from_bytes(&raw).unwrap()).unwrap()
+            };
+            let first = load(1);
+            let second = load(2);
+            let resolved = loader
+                .resolve(&FontQuery::Standard(StandardFont::Helvetica))
+                .unwrap();
+            assert!(std::ptr::eq(first.data(), second.data()));
+            assert!(std::ptr::eq(first.data(), resolved.data()));
+            let bytes = first.data().as_ref().as_ref();
+            if data == broken {
+                assert_ne!(bytes, data);
+            }
+            assert_eq!(first.content_hash(), hash128(&(bytes, 0_u32)));
+        }
+    }
 }
