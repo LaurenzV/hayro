@@ -272,7 +272,8 @@ impl Renderer<'_> {
 
         (x_scale < 1.0 || y_scale < 1.0).then(|| {
             let scale = |len: u32, scale: f32| {
-                (len as f32 * scale)
+                // Rounding errors must not add a pixel, since the image is then drawn slightly shifted.
+                (len as f32 * scale - 0.001)
                     .ceil()
                     .max(1.0)
                     .min((u16::MAX / 2) as f32) as u32
