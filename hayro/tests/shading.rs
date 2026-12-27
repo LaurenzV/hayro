@@ -19,3 +19,25 @@ fn enormous_mesh() {
 
     render(pdf.build());
 }
+
+#[test]
+fn function_shading_with_thin_stripes() {
+    let pdf = PdfBuilder::with_content(
+        "/Pattern cs /P scn 0 0 64 64 re f",
+        "/Pattern << /P << /PatternType 2 /Shading 5 0 R >> >>",
+    )
+    .object(
+        5,
+        "<< /ShadingType 1 /ColorSpace /DeviceGray /Domain [0 64 0 64] /Function 6 0 R >>",
+    )
+    .stream(
+        6,
+        "/FunctionType 4 /Domain [0 64 0 64] /Range [0 1]",
+        "{ pop cvi 2 mod }",
+    );
+    let pixmap = render(pdf.build());
+
+    for x in 0..64 {
+        assert_eq!(pixmap.sample(x, 80).r, [0, 255][x as usize % 2], "at {x}");
+    }
+}
