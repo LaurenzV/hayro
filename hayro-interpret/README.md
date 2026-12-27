@@ -24,13 +24,15 @@ the implementation of `hayro` and `hayro-svg` to get an idea on how to use this 
 This crate forbids unsafe code via a crate-level attribute.
 
 ## Cargo features
-This crate has two default features:
+This crate has three default features:
 - `embed-fonts`: PDF processors are required to support 14 predefined fonts that do not need to be
   embedded into a PDF file. If you enable this feature, hayro will embed a (permissively-licensed)
   substitute for each font, so that you don't have to implement your custom font loading logic. This
   will add around ~240KB to your binary.
 - `embed-cmaps`: Embed the 61 predefined cmaps, so that you don't have to implement your custom
   cmap loading logic. This will add around ~250KB to your binary.
+- `images`: Decode JPEG, JPEG 2000, JBIG2 and CCITT images. Without it, images using these filters
+  still reach the device, but their data cannot be decoded.
 
 <!-- cargo-rdme end -->
 
