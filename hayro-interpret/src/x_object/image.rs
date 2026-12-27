@@ -151,7 +151,7 @@ impl<'a> ImageXObject<'a> {
             opacity: context.paint(PaintTarget::Fill).alpha,
             soft_mask,
             blend_mode,
-            isolated: false,
+            isolated: true,
             knockout: false,
         });
 

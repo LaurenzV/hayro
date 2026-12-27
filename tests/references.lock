@@ -348,7 +348,7 @@ raster/custom/lopdf_issue_449_2.png 6c8cdfbd7ed58956322133dde9e0e492
 raster/custom/mask_alpha.png 8c2ffe43e3f7effb8d654629632dddd7
 raster/custom/mask_bc.png 3667fd7c450c14a9257acf0a71f1ac63
 raster/custom/mask_fallback_resources.png 08fb277bba5447fcc4f419dd89554ced
-raster/custom/mask_in_type3_glyph.png e965336926cc72d0d264ccea7190e0c5
+raster/custom/mask_in_type3_glyph.png a8c8a29dd8e317cf56bd9e86292e3356
 raster/custom/mask_luminosity.png 0d2ebca6437399c8eb7b8a7cc47dd1e6
 raster/custom/mask_luminosity_no_cs.png a5dd3b21c2ff69abed791aba019a7222
 raster/custom/mask_no_cs.png fc7a17eedc22b7d778eca7888e95a3de
@@ -795,12 +795,12 @@ raster/pdfbox/2990_p7.png cf20bc67a3dbc9b76e6fbf0ba6b22d49
 raster/pdfbox/2990_p8.png 264c891eef9c885a9b96c9dad8195389
 raster/pdfbox/3000_1.png 7bced19eedbfaab9e4f8109735e265e3
 raster/pdfbox/3000_10.png 2059f10413c7d06ea8a972d0e84b7a5f
-raster/pdfbox/3000_11.png b5adf5c0513719f85359bfb0a77e1ef5
-raster/pdfbox/3000_12.png 2c9e21a9565a6194dcc3cd67f5a006f0
+raster/pdfbox/3000_11.png 4106e6d7218a40b5e0b9f9b2779ccd57
+raster/pdfbox/3000_12.png 94af7c6d0d21547544d738b6a4dd67cd
 raster/pdfbox/3000_2.png f43cf4f83baa0d1e08214752673d889b
 raster/pdfbox/3000_3.png 6d93a405ccfe2d8eb84cdb9085ba5fd7
 raster/pdfbox/3000_4.png 32d6bba1dd5c630490e96df85057933e
-raster/pdfbox/3000_5.png 5f9a31a7bea66d1ed7cbeac784dbb918
+raster/pdfbox/3000_5.png 1ae03896329337619d4b4b6c49fbd633
 raster/pdfbox/3000_7.png bb375564e534eda638fb3cb2cfd40259
 raster/pdfbox/301.png d86b6fb43a2776063b4d4ba99f751e3f
 raster/pdfbox/3031.png b9c95c3752676d54384cea8f073de5b7
@@ -911,14 +911,14 @@ raster/pdfbox/3977.png 671149218e8e3b0f3349671c2ef6e356
 raster/pdfbox/3990_p0.png 5a1547f5439dc98b65537202c431c553
 raster/pdfbox/3990_p1.png 8e41387aa67314d0c38ee22eb1b077d9
 raster/pdfbox/4001.png bff08417ae2221cd69a16eac24d3bcca
-raster/pdfbox/4006.png d4f2d8007ad279981fd582ce6e3b4af4
+raster/pdfbox/4006.png 153d95b2adffb4f75020f67c3b39459c
 raster/pdfbox/4010.png 2e994ac947b0695fa54b142da780bc40
 raster/pdfbox/4015.png 1ea45bb3b11b610f2a1730c80d25d433
 raster/pdfbox/4059_p0.png 61293728b31ed97214243d227c203fad
 raster/pdfbox/4059_p1.png dd37b33f49cabfbf8f72df15f06bf92b
 raster/pdfbox/4060.png 6862b091f67e069643689b31d092b175
 raster/pdfbox/4064.png 00324a84702e1ef55d836f535662a601
-raster/pdfbox/4077.png ab97e65a59760e9f4c05b737a0cb8e9a
+raster/pdfbox/4077.png 2cc4df78c1e45f0d27a02061d30afcfe
 raster/pdfbox/4081.png 37f3c7b90c9d948d2171fdc4a160496f
 raster/pdfbox/4085.png 904725be119c961380b072c9a0895c3a
 raster/pdfbox/4093.png cf1aa5c699353726fd9cb3152025e95e
@@ -1117,7 +1117,7 @@ raster/pdfbox/5876.png 3046f65c9c3213dd5a30f4e6a69f1b11
 raster/pdfbox/5910.png 36c3ecde02035622d4a618c6611cc2da
 raster/pdfbox/5926_p0.png 0b2db1c47e39b0632a2f9a6115f27164
 raster/pdfbox/5926_p1.png e150645743d4bfe6268e4cac16471121
-raster/pdfbox/5952.png 62fbf1d18420af42eef09c2c2776304e
+raster/pdfbox/5952.png e227e1fa3dbd697ff992387434851075
 raster/pdfbox/5957_p0.png 35576bc7642a9b8e997046715672f81f
 raster/pdfbox/5957_p1.png 627654e83c746644f628d5e7f4422a2e
 raster/pdfbox/5963_p0.png 1107ed45cfdbd2cf46b7360cb9e89cf8
@@ -1599,7 +1599,7 @@ raster/pdfjs/issue11004_p4.png 3ea39fe4e77b3ba16c73341303163b2e
 raster/pdfjs/issue11004_p5.png a0fed26ac7af785f72a05ea8e9938b1a
 raster/pdfjs/issue11004_p6.png a8524ee1523e30032ff1d8c97d80103d
 raster/pdfjs/issue11004_p7.png bbe03d60c8151b4664ea2f9b82682746
-raster/pdfjs/issue11045.png ad77caaa743ad51a6fb9f730ac3fc0e1
+raster/pdfjs/issue11045.png e2d9df2cd15a3e270778ac03abba780e
 raster/pdfjs/issue11052.png efdbaa4447ab77ebdb953c44788a78a1
 raster/pdfjs/issue11088.png 0f572b305bb5ccbda89fd56117f1dbcc
 raster/pdfjs/issue11124.png 579d507011270765bb54c21dc6e27f78
@@ -1630,7 +1630,7 @@ raster/pdfjs/issue1133_p8.png c055488881b4b5c2273b0a2b51dc265e
 raster/pdfjs/issue1133_p9.png c6754b391a954c90d0d318d553c69086
 raster/pdfjs/issue11385.png b8489d3d547e3c8784c523cc1c6a9364
 raster/pdfjs/issue11403.png 454bb1a5e90368f1e551bb2112d1a469
-raster/pdfjs/issue11451.png 6db7e3ab2228ba243ab90bd1bb7cdf64
+raster/pdfjs/issue11451.png 876a4716da92f3dff1c1ca60db04a866
 raster/pdfjs/issue11473.png 2ffb5a3a48e183bd7b1220ecbbce2252
 raster/pdfjs/issue11477.png c7c3b1c8f2b76a10f599065158590778
 raster/pdfjs/issue11526.png a1a93ff32392840c73fb80d02e8f614a
@@ -1657,7 +1657,7 @@ raster/pdfjs/issue11794.png 3e951232eb7c8a09e9bc2fa82698ad28
 raster/pdfjs/issue11871.png 895414b4923c5902d016a566c22d8f1a
 raster/pdfjs/issue11915.png 2277dc4a0cec152b9a2aba6713c2dc60
 raster/pdfjs/issue11931.png 1f2dc9ff4446611f565d3705f30ac58a
-raster/pdfjs/issue12007_reduced.png d6475f972d5623839baaa6023dbe9b1f
+raster/pdfjs/issue12007_reduced.png c37548c56c864118d547912be0eac988
 raster/pdfjs/issue12010.png 395c4528478713a43c3e37b82e9f72c1
 raster/pdfjs/issue12120.png 8caee1066b9196a62cd7423739837e74
 raster/pdfjs/issue12213.png 74745d6a4c3429fbc2ea6933bcbaf200
@@ -1697,8 +1697,8 @@ raster/pdfjs/issue1317_p0.png 3a5428013a058c09cd2077e57420fe64
 raster/pdfjs/issue1317_p1.png 4d961b0de2940119daa55a6179f8db35
 raster/pdfjs/issue1317_p2.png c54242e65d6e4f3c5853deb6326f6d9b
 raster/pdfjs/issue13193.png 245a59aab473b4df8b093bc9313d29ae
-raster/pdfjs/issue13211.png 5cbcb1153848e50c80e118f89adfaa95
-raster/pdfjs/issue13242.png 2a21da4ecab33c69583476da51f47e4d
+raster/pdfjs/issue13211.png 5af747aea9e72843c633cd7af6e6993c
+raster/pdfjs/issue13242.png f22f5e1010dd4705c40ff19bbf3e2bfe
 raster/pdfjs/issue13316.png 0d555a2cecf615603e76120a44c6500a
 raster/pdfjs/issue13325.png 4edfd43c7e9f9a85391b9c4596ce2e56
 raster/pdfjs/issue13343_p0.png 5b56a9e6b7faf57d287679ed3b070d1b
@@ -1714,7 +1714,7 @@ raster/pdfjs/issue13610.png 29ba3e9a3a58b70e7d3fb5d4bcf889be
 raster/pdfjs/issue13626.png 01abc1b2c6dbe5912193d0a1fe466815
 raster/pdfjs/issue13783.png 502b78e0d54d5d50278c82318bdc8f77
 raster/pdfjs/issue13794.png fc9d4d586d665867a0a70bcf7fb6a8a2
-raster/pdfjs/issue13851.png 8999a4d777cdcfd45214444a2ca941a8
+raster/pdfjs/issue13851.png dedfc5dffbbaf2ef6e49fc527ac70d7f
 raster/pdfjs/issue13931.png 541d6cc30b4272afbc00917fd3d5dab5
 raster/pdfjs/issue13971.png 70a3386b2bb036cc5ef8355be222b0e4
 raster/pdfjs/issue13999.png 0ec7b9ee06ba0ae32cf6a01e717a0874
@@ -2084,7 +2084,7 @@ raster/pdfjs/issue6296.png caf909181f5706c7a655aa8f690f06d7
 raster/pdfjs/issue6298.png 2524ec15ba8ab4ade363d3254f94fab6
 raster/pdfjs/issue6305.png a8a92785fcb7425ef09f548754fa25cf
 raster/pdfjs/issue6336.png d5e1088b9a7b2f2e1263091e97cb3ef3
-raster/pdfjs/issue6342.png a132d47f84ef21cb8288ca0f73beb654
+raster/pdfjs/issue6342.png e0034842700e1c6c86369316ff4fbbcb
 raster/pdfjs/issue6360.png 8f750ec9a266dcd9672fa391bce33df7
 raster/pdfjs/issue6364.png 636052d8fb72d9e6d6fc5f32156b41b2
 raster/pdfjs/issue6365_p0.png 39b1406f1512d9ee7ccf04f27bceb60c
@@ -2111,7 +2111,7 @@ raster/pdfjs/issue6889.png d6cfccfd70f10b70308f42716bf4170c
 raster/pdfjs/issue6894.png 01781eec80616d344722f7eea88ea76c
 raster/pdfjs/issue6901_eq.png 67c6a4a98b2fd2482b97824b748038d7
 raster/pdfjs/issue6931.png a591bc55a84138276fd307eb3b652a7a
-raster/pdfjs/issue6961.png 71779cb08bf7b901e61af8d50c1e8bb6
+raster/pdfjs/issue6961.png e86f513b106bbce90db6e1f99560350c
 raster/pdfjs/issue7020.png 958dfbaf8d50babdaab6c84a85b4c4f4
 raster/pdfjs/issue7074_reduced.png c45ea936a0de7578bdb9583d5f41bef3
 raster/pdfjs/issue7101.png 1ab0a0255c36ce3060bc0b31de3d2058
