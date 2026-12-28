@@ -1,7 +1,9 @@
 use crate::GlyphId;
 use crate::ProgramLoader;
-use crate::generated::{glyph_names, metrics, standard, symbol, zapf_dings};
-use crate::glyph_name::{glyph_name_base, glyph_name_to_unicode, normalized_glyph_name};
+use crate::generated::{metrics, standard, symbol, zapf_dings};
+use crate::glyph_name::{
+    glyph_name_base, glyph_name_to_char, glyph_name_to_unicode, normalized_glyph_name,
+};
 use crate::outline::OutlineSource;
 use crate::program::FontProgram;
 use crate::simple::{GlyphMap, SimpleEncoding, Widths};
@@ -274,11 +276,7 @@ impl StandardKind {
                 [name, glyph_name_base(name)].into_iter().find_map(|name| {
                     program
                         .glyph_by_name(name)
-                        .or_else(|| {
-                            glyph_names::get(name)
-                                .and_then(|c| c.chars().next())
-                                .and_then(|c| program.cmap_glyph(c))
-                        })
+                        .or_else(|| glyph_name_to_char(name).and_then(|c| program.cmap_glyph(c)))
                         .or_else(|| program.glyph_by_name(normalized_glyph_name(name)))
                 })
             })
