@@ -92,18 +92,12 @@ impl StandardFont {
     }
 
     pub(crate) fn width(&self, name: &str) -> Option<f32> {
-        self.metrics_width(name)
-            .or_else(|| self.metrics_width(glyph_name_base(name)?))
-    }
-
-    fn metrics_width(&self, mut name: &str) -> Option<f32> {
         // <https://github.com/apache/pdfbox/blob/129aafe26548c1ff935af9c55cb40a996186c35f/pdfbox/src/main/java/org/apache/pdfbox/pdmodel/font/PDSimpleFont.java#L340>
         if name == ".notdef" {
             return Some(250.0);
         }
 
-        name = normalized_glyph_name(name);
-
+        let name = normalized_glyph_name(glyph_name_base(name));
         let latin = |column: usize| metrics::LATIN.get(name).map(|w| f32::from(w[column]));
 
         match self {
@@ -275,19 +269,18 @@ impl StandardKind {
             return GlyphId::NOTDEF;
         };
 
-        let glyph_by_name = |name: &str| {
-            program.glyph_by_name(name).or_else(|| {
-                glyph_names::get(name)
-                    .and_then(|c| c.chars().next())
-                    .and_then(|c| program.cmap_glyph(c))
-            })
-        };
-
         self.code_to_ps_name(code)
             .and_then(|name| {
-                glyph_by_name(name)
-                    .or_else(|| program.glyph_by_name(normalized_glyph_name(name)))
-                    .or_else(|| glyph_by_name(glyph_name_base(name)?))
+                [name, glyph_name_base(name)].into_iter().find_map(|name| {
+                    program
+                        .glyph_by_name(name)
+                        .or_else(|| {
+                            glyph_names::get(name)
+                                .and_then(|c| c.chars().next())
+                                .and_then(|c| program.cmap_glyph(c))
+                        })
+                        .or_else(|| program.glyph_by_name(normalized_glyph_name(name)))
+                })
             })
             .unwrap_or(GlyphId::NOTDEF)
     }
