@@ -13,7 +13,7 @@ autotests = false
 
 [features]
 default = ["std", "images", "brotli"]
-std = ["hayro-ccitt?/std", "hayro-jbig2?/std", "hayro-jpeg2000?/std", "dep:rustc-hash", "zune-jpeg?/std"]
+std = ["hayro-ccitt?/std", "hayro-jbig2?/std", "hayro-jpeg2000?/std", "dep:rustc-hash", "zune-jpeg?/std", "brotli-decompressor?/std"]
 images = ["dep:zune-jpeg", "dep:hayro-ccitt", "dep:hayro-jbig2", "dep:hayro-jpeg2000"]
 brotli = ["dep:brotli-decompressor"]
 unsafe = [
