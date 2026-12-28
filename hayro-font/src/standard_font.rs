@@ -99,19 +99,18 @@ impl StandardFont {
 
         name = normalized_glyph_name(name);
 
+        let latin = |column: usize| metrics::LATIN.get(name).map(|w| f32::from(w[column]));
+
         match self {
-            Self::Helvetica => metrics::HELVETICA.get(name).copied(),
-            Self::HelveticaBold => metrics::HELVETICA_BOLD.get(name).copied(),
-            Self::HelveticaOblique => metrics::HELVETICA_OBLIQUE.get(name).copied(),
-            Self::HelveticaBoldOblique => metrics::HELVETICA_BOLD_OBLIQUE.get(name).copied(),
-            Self::Courier => metrics::COURIER.get(name).copied(),
-            Self::CourierBold => metrics::COURIER_BOLD.get(name).copied(),
-            Self::CourierOblique => metrics::COURIER_OBLIQUE.get(name).copied(),
-            Self::CourierBoldOblique => metrics::COURIER_BOLD_OBLIQUE.get(name).copied(),
-            Self::TimesRoman => metrics::TIMES_ROMAN.get(name).copied(),
-            Self::TimesBold => metrics::TIMES_BOLD.get(name).copied(),
-            Self::TimesItalic => metrics::TIMES_ITALIC.get(name).copied(),
-            Self::TimesBoldItalic => metrics::TIMES_BOLD_ITALIC.get(name).copied(),
+            Self::Helvetica | Self::HelveticaOblique => latin(0),
+            Self::HelveticaBold | Self::HelveticaBoldOblique => latin(1),
+            Self::TimesRoman => latin(2),
+            Self::TimesBold => latin(3),
+            Self::TimesItalic => latin(4),
+            Self::TimesBoldItalic => latin(5),
+            Self::Courier | Self::CourierBold | Self::CourierOblique | Self::CourierBoldOblique => {
+                metrics::LATIN.contains_key(name).then_some(600.0)
+            }
             Self::ZapfDingBats => metrics::ZAPF_DING_BATS.get(name).copied(),
             Self::Symbol => metrics::SYMBOL.get(name).copied(),
         }
