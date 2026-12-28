@@ -801,23 +801,14 @@ fn xref_stream_subsection<'a>(
 }
 
 fn xref_stream_num(data: &[u8]) -> Option<u32> {
-    Some(match data.len() {
-        0 => return None,
-        1 => u8::from_be(data[0]) as u32,
-        2 => u16::from_be_bytes(data[0..2].try_into().ok()?) as u32,
-        3 => u32::from_be_bytes([0, data[0], data[1], data[2]]),
-        4 => u32::from_be_bytes(data[0..4].try_into().ok()?),
-        8 => {
-            if let Ok(num) = u32::try_from(u64::from_be_bytes(data[0..8].try_into().ok()?)) {
-                return Some(num);
-            } else {
-                return None;
-            }
-        }
-        _n => {
-            return None;
-        }
-    })
+    if data.is_empty() || data.len() > size_of::<u64>() {
+        return None;
+    }
+
+    let num = data
+        .iter()
+        .fold(0, |num, byte| (num << 8) | u64::from(*byte));
+    u32::try_from(num).ok()
 }
 
 fn populate_from_xref_table<'a>(
@@ -1224,5 +1215,23 @@ mod tests {
                 .entries
                 .contains_key(&ObjectIdentifier::new(u32::MAX, 0))
         );
+    }
+
+    #[test]
+    fn xref_stream_subsection_reads_all_offset_widths() {
+        for width in 2..=8 {
+            let mut data = vec![0; width + 1];
+            data[0] = 1;
+            data[width - 1..].copy_from_slice(&[0x12, 0x34]);
+
+            let mut table = Table::default();
+            let mut reader = Reader::new(&data);
+            xref_stream_subsection(&mut reader, 7, 1, 1, width as u8, 0, &mut table).unwrap();
+
+            assert!(matches!(
+                table.entries.get(&ObjectIdentifier::new(7, 0)),
+                Some(EntryType::Normal(0x1234))
+            ));
+        }
     }
 }
