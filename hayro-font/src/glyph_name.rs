@@ -10,12 +10,14 @@ pub(crate) fn glyph_name_to_unicode(name: &str, is_zapf_dingbats: bool) -> Optio
             continue;
         }
 
-        if let Some(c) = additional_glyph_names::get(component) {
+        let mut chars = agl::name_to_chars(component).peekable();
+
+        if chars.peek().is_some() {
+            out.extend(chars);
+        } else if let Some(c) = additional_glyph_names::get(component) {
             out.push(c);
         } else if let Some(unicode_str) = tex_glyph_names::get(component) {
             out.push_str(unicode_str);
-        } else {
-            out.extend(agl::name_to_chars(component));
         }
     }
 
