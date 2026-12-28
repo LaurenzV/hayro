@@ -6,7 +6,7 @@ use crate::glyph_name::{
 };
 use crate::outline::OutlineSource;
 use crate::program::FontProgram;
-use crate::simple::{GlyphMap, SimpleEncoding, Widths};
+use crate::simple::{CodeCache, SimpleEncoding, Widths};
 use crate::{FallbackFontQuery, FontQuery, stretch_factor, strip_subset_prefix};
 use hayro_cmap::BfString;
 use hayro_syntax::object::dict::keys::{BASE_FONT, FONT_DESC, FONT_WEIGHT, ITALIC_ANGLE, WIDTHS};
@@ -167,7 +167,8 @@ pub(crate) struct StandardKind {
     encoding: SimpleEncoding,
     widths: Widths,
     fallback: bool,
-    code_to_glyph: GlyphMap,
+    code_to_glyph: CodeCache<GlyphId>,
+    standard_widths: CodeCache<Option<f32>>,
 }
 
 impl StandardKind {
@@ -213,7 +214,8 @@ impl StandardKind {
             base_font,
             program,
             widths,
-            code_to_glyph: GlyphMap::new(),
+            code_to_glyph: CodeCache::new(),
+            standard_widths: CodeCache::new(),
             fallback,
             encoding,
         })
@@ -231,20 +233,16 @@ impl StandardKind {
     }
 
     pub(crate) fn glyph_stretch(&self, glyph: GlyphId, code: u8) -> f64 {
-        let standard_width = || {
-            self.code_to_ps_name(code)
-                .and_then(|name| self.base_font.width(name))
-        };
         let actual = self
             .program
             .as_ref()
             .and_then(|p| p.advance_width(glyph))
-            .or_else(standard_width);
+            .or_else(|| self.standard_width(code));
         // Viewers ignore `Widths` for recognised standard fonts, so only substitutes use it.
         let expected = if self.fallback {
             self.widths.explicit(code)
         } else {
-            standard_width()
+            self.standard_width(code)
         };
 
         match (expected, actual) {
@@ -254,16 +252,20 @@ impl StandardKind {
     }
 
     pub(crate) fn glyph_width(&self, code: u8) -> Option<f32> {
-        self.widths.get(code).or_else(|| {
-            self.code_to_ps_name(code)
-                .and_then(|c| self.base_font.width(c))
-        })
+        self.widths.get(code).or_else(|| self.standard_width(code))
     }
 
     pub(crate) fn char_code_to_unicode(&self, code: u8) -> Option<BfString> {
         let is_zapf_dingbats = matches!(self.base_font, StandardFont::ZapfDingBats);
         self.code_to_ps_name(code)
             .and_then(|name| glyph_name_to_unicode(name, is_zapf_dingbats))
+    }
+
+    fn standard_width(&self, code: u8) -> Option<f32> {
+        self.standard_widths.get(code, || {
+            self.code_to_ps_name(code)
+                .and_then(|name| self.base_font.width(name))
+        })
     }
 
     fn lookup_glyph(&self, code: u8) -> GlyphId {

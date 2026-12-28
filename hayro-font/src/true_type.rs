@@ -5,7 +5,7 @@ use crate::glyph_name::{glyph_name_to_char, glyph_name_to_unicode, unicode_from_
 use crate::outline::{OutlineFontData, OutlineSource};
 use crate::program::{CmapPlatform, CmapSubtable, FontProgram, ProgramKind};
 use crate::query::FontFlags;
-use crate::simple::{Encoding, GlyphMap, SimpleEncoding, Widths};
+use crate::simple::{CodeCache, Encoding, SimpleEncoding, Widths};
 use crate::standard_font::{StandardFont, StandardKind, select_standard_font};
 use crate::{read_to_unicode, strip_subset_prefix};
 use hayro_cmap::{BfString, CMap};
@@ -106,7 +106,7 @@ struct EmbeddedKind {
     widths: Widths,
     font_flags: FontFlags,
     encoding: SimpleEncoding,
-    code_to_glyph: GlyphMap,
+    code_to_glyph: CodeCache<GlyphId>,
     postscript_name: Option<String>,
     is_zapf_dingbats: bool,
 }
@@ -137,7 +137,7 @@ impl EmbeddedKind {
             widths,
             font_flags,
             encoding,
-            code_to_glyph: GlyphMap::new(),
+            code_to_glyph: CodeCache::new(),
             postscript_name,
             is_zapf_dingbats,
         })

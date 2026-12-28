@@ -1,4 +1,3 @@
-use crate::GlyphId;
 use crate::generated::{mac_expert, mac_roman, standard, win_ansi};
 use hayro_cmap::{BfString, CMap};
 use hayro_syntax::object::dict::keys::*;
@@ -75,14 +74,14 @@ impl SimpleEncoding {
 }
 
 #[derive(Debug)]
-pub(crate) struct GlyphMap(Box<[OnceCell<GlyphId>; 256]>);
+pub(crate) struct CodeCache<T>(Box<[OnceCell<T>; 256]>);
 
-impl GlyphMap {
+impl<T: Copy> CodeCache<T> {
     pub(crate) fn new() -> Self {
         Self(Box::new([const { OnceCell::new() }; 256]))
     }
 
-    pub(crate) fn get(&self, code: u8, lookup: impl FnOnce() -> GlyphId) -> GlyphId {
+    pub(crate) fn get(&self, code: u8, lookup: impl FnOnce() -> T) -> T {
         *self.0[usize::from(code)].get_or_init(lookup)
     }
 }
