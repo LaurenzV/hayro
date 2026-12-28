@@ -1,5 +1,5 @@
 use crate::{Renderer, convert_blend_mode};
-use hayro_interpret::{BlendMode, CacheKey, MaskType, SoftMask};
+use hayro_interpret::{BlendMode, CacheKey, MaskType, SoftMask, TransparencyGroup};
 use vello_cpu::Mask;
 use vello_cpu::color::palette::css::BLACK;
 use vello_cpu::color::{AlphaColor, Srgb};
@@ -14,24 +14,33 @@ impl Renderer<'_> {
         }
     }
 
-    pub(super) fn push_transparency_group(
-        &mut self,
-        opacity: f32,
-        mask: Option<SoftMask<'_>>,
-        blend_mode: BlendMode,
-    ) {
-        let mask = mask.map(|mask| self.soft_mask(&mask));
+    pub(super) fn push_transparency_group(&mut self, group: TransparencyGroup<'_>) {
+        // Layers are isolated, which would hide the backdrop from the blend modes used in the group.
+        let needs_layer = group.isolated
+            || group.knockout
+            || group.opacity < 1.0
+            || group.soft_mask.is_some()
+            || group.blend_mode != BlendMode::Normal;
+        self.group_has_layer.push(needs_layer);
+
+        if !needs_layer {
+            return;
+        }
+
+        let mask = group.soft_mask.map(|mask| self.soft_mask(&mask));
         self.ctx.push_layer(
             None,
-            Some(convert_blend_mode(blend_mode)),
-            Some(opacity),
+            Some(convert_blend_mode(group.blend_mode)),
+            Some(group.opacity),
             mask,
             None,
         );
     }
 
     pub(super) fn pop_transparency_group(&mut self) {
-        self.ctx.pop_layer();
+        if self.group_has_layer.pop() == Some(true) {
+            self.ctx.pop_layer();
+        }
     }
 
     fn soft_mask(&mut self, mask: &SoftMask<'_>) -> Mask {

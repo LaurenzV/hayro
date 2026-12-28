@@ -3,6 +3,7 @@
 mod image;
 mod page_size;
 mod shading;
+mod transparency_group;
 
 use hayro::hayro_interpret::InterpreterSettings;
 use hayro::hayro_syntax::Pdf;

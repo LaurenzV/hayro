@@ -243,6 +243,7 @@ struct Renderer<'a> {
     pub(crate) inside_pattern: bool,
     pub(crate) soft_mask_cache: FxHashMap<u128, Mask>,
     pub(crate) in_type3_glyph: bool,
+    pub(crate) group_has_layer: Vec<bool>,
 }
 
 impl<'r> Renderer<'r> {
@@ -253,6 +254,7 @@ impl<'r> Renderer<'r> {
             inside_pattern: false,
             soft_mask_cache: FxHashMap::default(),
             in_type3_glyph: false,
+            group_has_layer: Vec::new(),
         }
     }
 
@@ -310,7 +312,7 @@ impl<'a, 'r> Device<'a> for Renderer<'r> {
     }
 
     fn push_transparency_group(&mut self, group: TransparencyGroup<'a>) {
-        Self::push_transparency_group(self, group.opacity, group.soft_mask, group.blend_mode);
+        Self::push_transparency_group(self, group);
     }
 
     fn pop_clip(&mut self) {
