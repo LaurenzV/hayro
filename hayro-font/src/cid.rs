@@ -279,7 +279,9 @@ impl Type0Font {
         };
 
         let string = match unicode {
-            BfString::Char(c) => return self.program.cmap_glyph(c),
+            BfString::Char(c) => {
+                return Some(self.program.cmap_glyph(c).unwrap_or(GlyphId::NOTDEF));
+            }
             BfString::String(s) => s,
         };
 
@@ -569,7 +571,7 @@ fn is_variation_selector(c: char) -> bool {
 mod tests {
     use super::read_widths;
     use crate::standard_font::StandardFont;
-    use crate::{CMapResolverFn, CharCode, FontCache, FontQuery, FontResolverFn};
+    use crate::{CMapResolverFn, CharCode, FontCache, FontQuery, FontResolverFn, GlyphId};
     use hayro_syntax::object::{Array, Dict, FromBytes};
     use std::sync::{Arc, Mutex};
 
@@ -619,7 +621,7 @@ mod tests {
     }
 
     #[test]
-    fn non_embedded_glyphs_with_other_names() {
+    fn non_embedded_glyphs() {
         let data = b"<< /Type /Font /Subtype /Type0 /BaseFont /ArialMT /Encoding /Identity-H \
             /DescendantFonts [ << /Type /Font /Subtype /CIDFontType2 \
             /CIDSystemInfo << /Registry (Adobe) /Ordering (Japan1) /Supplement 0 >> >> ] >>";
@@ -628,8 +630,8 @@ mod tests {
         let cmap_resolver: CMapResolverFn = Arc::new(|_| {
             Some(
                 b"1 begincodespacerange <0000> <FFFF> endcodespacerange \
-                6 beginbfchar <0001> <0020> <0002> <00A0> <0003> <002D> <0004> <00AD> \
-                <0005> <2219> <0006> <00B7> endbfchar",
+                7 beginbfchar <0001> <0020> <0002> <00A0> <0003> <002D> <0004> <00AD> \
+                <0005> <2219> <0006> <00B7> <0007> <3042> endbfchar",
             )
         });
         let font = FontCache::new()
@@ -640,5 +642,6 @@ mod tests {
         assert_eq!(glyph(2), glyph(1));
         assert_eq!(glyph(4), glyph(3));
         assert_eq!(glyph(6), glyph(5));
+        assert_eq!(glyph(7), GlyphId::NOTDEF);
     }
 }
