@@ -1,6 +1,6 @@
 use crate::GlyphId;
 use crate::ProgramLoader;
-use crate::generated::{metrics, standard, symbol, zapf_dings};
+use crate::generated::{find_by_name, metrics, standard, symbol, zapf_dings};
 use crate::glyph_name::{
     glyph_name_base, glyph_name_to_char, glyph_name_to_unicode, normalized_glyph_name,
 };
@@ -100,7 +100,8 @@ impl StandardFont {
         }
 
         let name = normalized_glyph_name(glyph_name_base(name));
-        let latin = |column: usize| metrics::LATIN.get(name).map(|w| f32::from(w[column]));
+        let latin =
+            |column: usize| find_by_name(metrics::LATIN, name).map(|w| f32::from(w[column]));
 
         match self {
             Self::Helvetica | Self::HelveticaOblique => latin(0),
@@ -110,10 +111,10 @@ impl StandardFont {
             Self::TimesItalic => latin(4),
             Self::TimesBoldItalic => latin(5),
             Self::Courier | Self::CourierBold | Self::CourierOblique | Self::CourierBoldOblique => {
-                metrics::LATIN.contains_key(name).then_some(600.0)
+                find_by_name(metrics::LATIN, name).map(|_| 600.0)
             }
-            Self::ZapfDingBats => metrics::ZAPF_DING_BATS.get(name).copied(),
-            Self::Symbol => metrics::SYMBOL.get(name).copied(),
+            Self::ZapfDingBats => find_by_name(metrics::ZAPF_DING_BATS, name),
+            Self::Symbol => find_by_name(metrics::SYMBOL, name),
         }
     }
 
