@@ -743,16 +743,13 @@ fn xref_stream_subsection<'a>(
         let f_type = if f1_len == 0 {
             1
         } else {
-            // TODO: Support a first-field width other than 1.
-            xref_reader.read_bytes(1)?[0]
+            let data = xref_reader.read_bytes(f1_len as usize)?;
+            xref_stream_num(data)?
         };
 
         let obj_number = start.checked_add(i)?;
 
         match f_type {
-            0 => {
-                xref_reader.skip_bytes(f2_len as usize + f3_len as usize)?;
-            }
             1 => {
                 let offset = if f2_len > 0 {
                     let data = xref_reader.read_bytes(f2_len as usize)?;
@@ -791,8 +788,9 @@ fn xref_stream_subsection<'a>(
                     EntryType::ObjStream(obj_stream_number, index),
                 );
             }
+            // Free entries and reserved types both mean the null object.
             _ => {
-                return None;
+                xref_reader.skip_bytes(f2_len as usize + f3_len as usize)?;
             }
         }
     }
@@ -1196,6 +1194,35 @@ mod tests {
             stream\n\nendstream\nendobj\n";
 
         populate_xref_impl(data, 0, &mut Table::default());
+    }
+
+    #[test]
+    fn xref_stream_wide_type_field() {
+        let data = [0, 1, 0, 10, 0, 0, 1, 0, 20, 0];
+        let mut table = Table::default();
+        let result = xref_stream_subsection(&mut Reader::new(&data), 0, 2, 2, 2, 1, &mut table);
+        assert!(result.is_some());
+        assert!(matches!(
+            table.entries.get(&ObjectIdentifier::new(0, 0)),
+            Some(EntryType::Normal(10))
+        ));
+        assert!(matches!(
+            table.entries.get(&ObjectIdentifier::new(1, 0)),
+            Some(EntryType::Normal(20))
+        ));
+    }
+
+    #[test]
+    fn xref_stream_unknown_type_is_null() {
+        let data = [3, 0, 10, 0, 1, 0, 20, 0];
+        let mut table = Table::default();
+        let result = xref_stream_subsection(&mut Reader::new(&data), 0, 2, 1, 2, 1, &mut table);
+        assert!(result.is_some());
+        assert!(!table.entries.contains_key(&ObjectIdentifier::new(0, 0)));
+        assert!(matches!(
+            table.entries.get(&ObjectIdentifier::new(1, 0)),
+            Some(EntryType::Normal(20))
+        ));
     }
 
     #[test]
