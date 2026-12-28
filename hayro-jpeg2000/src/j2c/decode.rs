@@ -386,29 +386,18 @@ fn decode_sub_band_bitplanes(
 
             let x_offset = code_block.rect.x0 - sub_band.rect.x0;
             let y_offset = code_block.rect.y0 - sub_band.rect.y0;
-            let block_width = code_block.rect.width() as usize;
             let sub_band_width = sub_band.rect.width() as usize;
-            let mut base_idx = y_offset as usize * sub_band_width + x_offset as usize;
+            let base_idx = y_offset as usize * sub_band_width + x_offset as usize;
+            let output = &mut storage.coefficients[sub_band.coefficients.clone()][base_idx..];
 
-            let base_store = &mut storage.coefficients[sub_band.coefficients.clone()];
-
-            dispatch!(level, simd => {
-                for (coefficients, coefficient_states) in
-                    tile_ctx.bit_plane_decode_context.coefficient_rows()
-                {
-                    bitplane::reconstruct_row(
-                        simd,
-                        &mut base_store[base_idx..][..block_width],
-                        coefficients,
-                        coefficient_states,
-                        irreversible,
-                        component_info.roi_shift,
-                        dequantization_step,
-                    );
-
-                    base_idx += sub_band_width;
-                }
-            });
+            dispatch!(level, simd => tile_ctx.bit_plane_decode_context.reconstruct(
+                simd,
+                output,
+                sub_band_width,
+                irreversible,
+                component_info.roi_shift,
+                dequantization_step,
+            ));
         }
     }
 

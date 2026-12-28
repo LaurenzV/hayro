@@ -1,4 +1,4 @@
-use crate::{G3_2D, check};
+use crate::{G3_2D, check, check_malformed};
 
 #[test]
 fn plain() {
@@ -64,4 +64,11 @@ fn all_1d() {
 #[test]
 fn irregular_tags() {
     check("g3_2d_irregular_tags", "base", |s| s.encoding = G3_2D);
+}
+
+#[test]
+fn truncated() {
+    check_malformed("malformed_g3_2d_truncated", 1728, None, |s| {
+        s.encoding = G3_2D;
+    });
 }

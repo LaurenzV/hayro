@@ -14,10 +14,12 @@ bitflags = { workspace = true }
 hayro-cmap = { workspace = true }
 hayro-syntax = { workspace = true, features = ["std"] }
 kurbo = { workspace = true }
-phf = { workspace = true, features = ["macros"] }
 rustc-hash = { workspace = true }
 siphasher = { workspace = true }
 skrifa = { workspace = true }
+
+[dev-dependencies]
+hayro-test-support = { workspace = true }
 
 [features]
 default = ["embed-fonts"]

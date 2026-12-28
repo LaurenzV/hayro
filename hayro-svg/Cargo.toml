@@ -8,6 +8,8 @@ rust-version = { workspace = true }
 repository = { workspace = true }
 readme = "README.md"
 license = { workspace = true }
+exclude = ["/tests/"]
+autotests = false
 
 [dependencies]
 hayro-interpret = { workspace = true }
@@ -25,6 +27,11 @@ embed-fonts = ["hayro-interpret/embed-fonts"]
 embed-cmaps = ["hayro-interpret/embed-cmaps"]
 
 [dev-dependencies]
+hayro-test-support = { workspace = true }
 
 [lints]
 workspace = true
+
+[[test]]
+name = "tests"
+path = "tests/main.rs"

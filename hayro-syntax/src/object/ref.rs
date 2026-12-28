@@ -53,15 +53,15 @@ impl From<ObjectIdentifier> for ObjRef {
 }
 
 /// Either an object or a reference to one.
-#[derive(PartialEq, Eq)]
-pub enum MaybeRef<T> {
+#[derive(PartialEq)]
+pub enum MaybeRef<'a> {
     /// A reference to an object.
     Ref(ObjRef),
     /// An object.
-    NotRef(T),
+    NotRef(Object<'a>),
 }
 
-impl<T> MaybeRef<T> {
+impl<'a> MaybeRef<'a> {
     /// If the object is an object reference, return it.
     pub fn as_obj_ref(&self) -> Option<ObjRef> {
         match self {
@@ -69,9 +69,7 @@ impl<T> MaybeRef<T> {
             Self::NotRef(_) => None,
         }
     }
-}
 
-impl<'a> MaybeRef<Object<'a>> {
     #[inline]
     pub(crate) fn read(r: &mut Reader<'a>, origin: Origin<'a>) -> Option<Self> {
         if origin.has_refs()
@@ -84,21 +82,7 @@ impl<'a> MaybeRef<Object<'a>> {
     }
 }
 
-impl<T> TryFrom<MaybeRef<T>> for ObjRef {
-    type Error = ();
-
-    fn try_from(value: MaybeRef<T>) -> Result<Self, Self::Error> {
-        match value {
-            MaybeRef::Ref(r) => Ok(r),
-            MaybeRef::NotRef(_) => Err(()),
-        }
-    }
-}
-
-impl<T> Debug for MaybeRef<T>
-where
-    T: Debug,
-{
+impl Debug for MaybeRef<'_> {
     fn fmt(&self, f: &mut Formatter<'_>) -> core::fmt::Result {
         match self {
             Self::Ref(r) => write!(f, "{r:?}"),
@@ -107,7 +91,7 @@ where
     }
 }
 
-impl<T: Display> Display for MaybeRef<T> {
+impl Display for MaybeRef<'_> {
     fn fmt(&self, f: &mut Formatter<'_>) -> core::fmt::Result {
         match self {
             Self::Ref(value) => Display::fmt(value, f),
@@ -118,7 +102,7 @@ impl<T: Display> Display for MaybeRef<T> {
 
 #[cfg(test)]
 mod tests {
-    use crate::object::{MaybeRef, Number, ObjRef};
+    use crate::object::{MaybeRef, Number, ObjRef, Object};
     use crate::reader::Reader;
 
     fn read(data: &str) -> Option<ObjRef> {
@@ -128,7 +112,8 @@ mod tests {
     #[test]
     fn display() {
         assert_eq!(format!("{}", ObjRef::new(34, 1)), "34 1 R");
-        assert_eq!(format!("{}", MaybeRef::NotRef(Number::from_i32(12))), "12");
+        let number = Object::Number(Number::from_i32(12));
+        assert_eq!(format!("{}", MaybeRef::NotRef(number)), "12");
     }
 
     #[test]

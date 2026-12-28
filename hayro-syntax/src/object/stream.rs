@@ -4,7 +4,8 @@ use crate::crypto::DecryptionTarget;
 use crate::filter::Filter;
 use crate::object::Dict;
 use crate::object::Name;
-use crate::object::dict::keys::{DECODE_PARMS, DP, F, FILTER, IDENTITY, LENGTH, NAME, TYPE, XREF};
+use crate::object::dict::keys::{DECODE_PARMS, F, FILTER, LENGTH, NAME, TYPE};
+use crate::object::dict::names::{IDENTITY, XREF};
 use crate::object::{Array, Object, ObjectIdentifier};
 use crate::reader::Reader;
 use crate::trivia::is_white_space_character;
@@ -12,7 +13,6 @@ use crate::util::find_needle;
 use alloc::borrow::Cow;
 use alloc::vec::Vec;
 use core::fmt::{Debug, Display, Formatter};
-use smallvec::SmallVec;
 
 /// A stream of arbitrary data.
 #[derive(Clone)]
@@ -53,7 +53,7 @@ impl<'a> Stream<'a> {
     }
 
     /// Return the filters that are applied to the stream.
-    pub fn filters(&self) -> SmallVec<[Filter; 2]> {
+    pub fn filters(&self) -> Vec<Filter> {
         self.filters_and_params().filters
     }
 
@@ -150,33 +150,23 @@ impl<'a> Stream<'a> {
     }
 
     fn filters_and_params(&self) -> FiltersAndParams<'a> {
-        let mut collected_filters = SmallVec::new();
-        let mut collected_params = SmallVec::new();
+        let mut collected_filters = Vec::new();
+        let mut collected_params = Vec::new();
 
         if let Some(filter) = self
             .dict
-            .get::<Name<'_>>(F)
-            .or_else(|| self.dict.get::<Name<'_>>(FILTER))
+            .get::<Name<'_>>(FILTER)
             .and_then(Filter::from_name)
         {
-            let params = self
-                .dict
-                .get::<Dict<'_>>(DP)
-                .or_else(|| self.dict.get::<Dict<'_>>(DECODE_PARMS))
-                .unwrap_or_default();
+            let params = self.dict.get::<Dict<'_>>(DECODE_PARMS).unwrap_or_default();
 
             collected_filters.push(filter);
             collected_params.push(params);
-        } else if let Some(filters) = self
-            .dict
-            .get::<Array<'_>>(F)
-            .or_else(|| self.dict.get::<Array<'_>>(FILTER))
-        {
+        } else if let Some(filters) = self.dict.get::<Array<'_>>(FILTER) {
             let filters = filters.iter::<Name<'_>>().map(Filter::from_name);
             let mut params = self
                 .dict
-                .get::<Array<'_>>(DP)
-                .or_else(|| self.dict.get::<Array<'_>>(DECODE_PARMS))
+                .get::<Array<'_>>(DECODE_PARMS)
                 .map(|a| a.iter::<Object<'_>>());
 
             for filter in filters {
@@ -295,8 +285,8 @@ pub(crate) fn skip_stream_start(r: &mut Reader<'_>) -> Option<()> {
 }
 
 struct FiltersAndParams<'a> {
-    filters: SmallVec<[Filter; 2]>,
-    params: SmallVec<[Dict<'a>; 2]>,
+    filters: Vec<Filter>,
+    params: Vec<Dict<'a>>,
 }
 
 fn read_length(dict: &Dict<'_>) -> Option<u32> {
@@ -339,6 +329,7 @@ fn trim_trailing_ascii_whitespace(data: &[u8]) -> usize {
 #[cfg(test)]
 mod tests {
     use crate::object::{Dict, FromBytes, Stream};
+    use crate::reader::Reader;
 
     #[test]
     fn display() {
@@ -374,8 +365,8 @@ mod tests {
     }
 
     #[test]
-    fn inline_filter_abbreviation_still_decodes() {
-        let dict = Dict::from_bytes(b"<< /F /AHx >>").unwrap();
+    fn inline_filter_abbreviation() {
+        let dict = Dict::read_inline(&mut Reader::new(b"/F /AHx ID")).unwrap();
         let stream = Stream::new(b"41>", dict);
 
         assert_eq!(stream.decoded().unwrap().as_ref(), b"A");

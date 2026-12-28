@@ -271,3 +271,30 @@ fn insert_code(nodes: &mut Vec<HuffmanNode>, code: &[bool], line: &TableLine) ->
 
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{HuffmanTable, TableLine};
+    use crate::error::Result;
+    use alloc::vec::Vec;
+
+    fn build(prefix_lengths: &[u8]) -> Result<HuffmanTable> {
+        let lines: Vec<_> = (0..)
+            .zip(prefix_lengths)
+            .map(|(value, length)| TableLine::new(value, *length, 0))
+            .collect();
+
+        HuffmanTable::build(&lines)
+    }
+
+    #[test]
+    fn code_overflow() {
+        let _ = build(&[1, 1, 1]);
+        let _ = build(&[1, 1, 255]);
+    }
+
+    #[test]
+    fn long_prefixes() {
+        assert!(build(&[1, 255, 255]).is_ok());
+    }
+}

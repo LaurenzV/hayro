@@ -47,3 +47,18 @@ impl PathSink for OutlinePath {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::OutlinePath;
+    use skrifa::PathSink;
+
+    #[test]
+    fn segments_before_the_first_move_to() {
+        let mut path = OutlinePath::new();
+        path.line_to(1.0, 1.0);
+        path.quad_to(1.0, 1.0, 2.0, 2.0);
+        path.curve_to(1.0, 1.0, 2.0, 2.0, 3.0, 3.0);
+        path.close();
+    }
+}

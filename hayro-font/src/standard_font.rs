@@ -1,10 +1,12 @@
 use crate::GlyphId;
 use crate::ProgramLoader;
-use crate::generated::{glyph_names, metrics, standard, symbol, zapf_dings};
-use crate::glyph_name::{glyph_name_to_unicode, normalized_glyph_name};
+use crate::generated::{find_by_name, metrics, standard, symbol, zapf_dings};
+use crate::glyph_name::{
+    glyph_name_base, glyph_name_to_char, glyph_name_to_unicode, normalized_glyph_name,
+};
 use crate::outline::OutlineSource;
 use crate::program::FontProgram;
-use crate::simple::{SimpleEncoding, Widths};
+use crate::simple::{CodeCache, SimpleEncoding, Widths};
 use crate::{FallbackFontQuery, FontQuery, stretch_factor, strip_subset_prefix};
 use hayro_cmap::BfString;
 use hayro_syntax::object::dict::keys::{BASE_FONT, FONT_DESC, FONT_WEIGHT, ITALIC_ANGLE, WIDTHS};
@@ -91,29 +93,28 @@ impl StandardFont {
         (Arc::new(data), 0)
     }
 
-    pub(crate) fn width(&self, mut name: &str) -> Option<f32> {
+    pub(crate) fn width(&self, name: &str) -> Option<f32> {
         // <https://github.com/apache/pdfbox/blob/129aafe26548c1ff935af9c55cb40a996186c35f/pdfbox/src/main/java/org/apache/pdfbox/pdmodel/font/PDSimpleFont.java#L340>
         if name == ".notdef" {
             return Some(250.0);
         }
 
-        name = normalized_glyph_name(name);
+        let name = normalized_glyph_name(glyph_name_base(name));
+        let latin =
+            |column: usize| find_by_name(metrics::LATIN, name).map(|w| f32::from(w[column]));
 
         match self {
-            Self::Helvetica => metrics::HELVETICA.get(name).copied(),
-            Self::HelveticaBold => metrics::HELVETICA_BOLD.get(name).copied(),
-            Self::HelveticaOblique => metrics::HELVETICA_OBLIQUE.get(name).copied(),
-            Self::HelveticaBoldOblique => metrics::HELVETICA_BOLD_OBLIQUE.get(name).copied(),
-            Self::Courier => metrics::COURIER.get(name).copied(),
-            Self::CourierBold => metrics::COURIER_BOLD.get(name).copied(),
-            Self::CourierOblique => metrics::COURIER_OBLIQUE.get(name).copied(),
-            Self::CourierBoldOblique => metrics::COURIER_BOLD_OBLIQUE.get(name).copied(),
-            Self::TimesRoman => metrics::TIMES_ROMAN.get(name).copied(),
-            Self::TimesBold => metrics::TIMES_BOLD.get(name).copied(),
-            Self::TimesItalic => metrics::TIMES_ITALIC.get(name).copied(),
-            Self::TimesBoldItalic => metrics::TIMES_BOLD_ITALIC.get(name).copied(),
-            Self::ZapfDingBats => metrics::ZAPF_DING_BATS.get(name).copied(),
-            Self::Symbol => metrics::SYMBOL.get(name).copied(),
+            Self::Helvetica | Self::HelveticaOblique => latin(0),
+            Self::HelveticaBold | Self::HelveticaBoldOblique => latin(1),
+            Self::TimesRoman => latin(2),
+            Self::TimesBold => latin(3),
+            Self::TimesItalic => latin(4),
+            Self::TimesBoldItalic => latin(5),
+            Self::Courier | Self::CourierBold | Self::CourierOblique | Self::CourierBoldOblique => {
+                find_by_name(metrics::LATIN, name).map(|_| 600.0)
+            }
+            Self::ZapfDingBats => find_by_name(metrics::ZAPF_DING_BATS, name),
+            Self::Symbol => find_by_name(metrics::SYMBOL, name),
         }
     }
 
@@ -167,7 +168,8 @@ pub(crate) struct StandardKind {
     encoding: SimpleEncoding,
     widths: Widths,
     fallback: bool,
-    code_to_glyph: Box<[GlyphId; 256]>,
+    code_to_glyph: CodeCache<GlyphId>,
+    standard_widths: CodeCache<Option<f32>>,
 }
 
 impl StandardKind {
@@ -209,17 +211,15 @@ impl StandardKind {
 
         let program = loader.resolve(&FontQuery::Standard(base_font));
 
-        let mut kind = Self {
+        Some(Self {
             base_font,
             program,
             widths,
-            code_to_glyph: Box::new([GlyphId::NOTDEF; 256]),
+            code_to_glyph: CodeCache::new(),
+            standard_widths: CodeCache::new(),
             fallback,
             encoding,
-        };
-        kind.code_to_glyph = Box::new(std::array::from_fn(|code| kind.lookup_glyph(code as u8)));
-
-        Some(kind)
+        })
     }
 
     pub(crate) fn source(&self) -> OutlineSource {
@@ -230,24 +230,20 @@ impl StandardKind {
     }
 
     pub(crate) fn map_code(&self, code: u8) -> GlyphId {
-        self.code_to_glyph[code as usize]
+        self.code_to_glyph.get(code, || self.lookup_glyph(code))
     }
 
     pub(crate) fn glyph_stretch(&self, glyph: GlyphId, code: u8) -> f64 {
-        let standard_width = || {
-            self.code_to_ps_name(code)
-                .and_then(|name| self.base_font.width(name))
-        };
         let actual = self
             .program
             .as_ref()
             .and_then(|p| p.advance_width(glyph))
-            .or_else(standard_width);
+            .or_else(|| self.standard_width(code));
         // Viewers ignore `Widths` for recognised standard fonts, so only substitutes use it.
         let expected = if self.fallback {
             self.widths.explicit(code)
         } else {
-            standard_width()
+            self.standard_width(code)
         };
 
         match (expected, actual) {
@@ -257,10 +253,7 @@ impl StandardKind {
     }
 
     pub(crate) fn glyph_width(&self, code: u8) -> Option<f32> {
-        self.widths.get(code).or_else(|| {
-            self.code_to_ps_name(code)
-                .and_then(|c| self.base_font.width(c))
-        })
+        self.widths.get(code).or_else(|| self.standard_width(code))
     }
 
     pub(crate) fn char_code_to_unicode(&self, code: u8) -> Option<BfString> {
@@ -269,21 +262,26 @@ impl StandardKind {
             .and_then(|name| glyph_name_to_unicode(name, is_zapf_dingbats))
     }
 
+    fn standard_width(&self, code: u8) -> Option<f32> {
+        self.standard_widths.get(code, || {
+            self.code_to_ps_name(code)
+                .and_then(|name| self.base_font.width(name))
+        })
+    }
+
     fn lookup_glyph(&self, code: u8) -> GlyphId {
         let Some(program) = &self.program else {
             return GlyphId::NOTDEF;
         };
 
         self.code_to_ps_name(code)
-            .and_then(|c| {
-                program
-                    .glyph_by_name(c)
-                    .or_else(|| {
-                        glyph_names::get(c)
-                            .and_then(|c| c.chars().next())
-                            .and_then(|c| program.cmap_glyph(c))
-                    })
-                    .or_else(|| program.glyph_by_name(normalized_glyph_name(c)))
+            .and_then(|name| {
+                [name, glyph_name_base(name)].into_iter().find_map(|name| {
+                    program
+                        .glyph_by_name(name)
+                        .or_else(|| glyph_name_to_char(name).and_then(|c| program.cmap_glyph(c)))
+                        .or_else(|| program.glyph_by_name(normalized_glyph_name(name)))
+                })
             })
             .unwrap_or(GlyphId::NOTDEF)
     }
@@ -360,4 +358,19 @@ pub(crate) fn style_from_name_and_descriptor(name: &str, descriptor: &Dict<'_>) 
         || lower.contains("oblique");
 
     (is_bold, is_italic)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::StandardFont;
+
+    #[test]
+    fn suffixed_glyph_name_width() {
+        let font = StandardFont::Helvetica;
+
+        assert_eq!(font.width("h.smcp"), Some(556.0));
+        assert_eq!(font.width("h.smcp"), font.width("h"));
+        assert_eq!(font.width(".notdef"), Some(250.0));
+        assert_eq!(font.width("unknown.alt"), None);
+    }
 }

@@ -4,7 +4,7 @@ use crate::page::cached::CachedPages;
 use crate::page::{self, Page, Pages};
 use crate::reader::Reader;
 use crate::sync::{Arc, OnceLock};
-use crate::xref::{XRef, XRefError, fallback, root_xref};
+use crate::xref::XRef;
 
 pub use crate::crypto::DecryptionError;
 use crate::metadata::Metadata;
@@ -35,17 +35,7 @@ impl Pdf {
             .range(0, 2000)
             .and_then(find_version)
             .unwrap_or(PdfVersion::Pdf10);
-        let xref = match root_xref(data.clone(), password) {
-            Ok(x) => x,
-            Err(e) => match e {
-                XRefError::Unknown => {
-                    fallback(data.clone(), password).ok_or(LoadPdfError::Invalid)?
-                }
-                XRefError::Encryption(e) => return Err(LoadPdfError::Decryption(e)),
-            },
-        };
-        let xref = Arc::new(xref);
-
+        let xref = Arc::new(XRef::new(&data, password)?);
         let pages = OnceLock::new();
 
         // Listing the pages can read all over the file, so a stream does it when asked to.
@@ -74,10 +64,7 @@ impl Pdf {
 
     /// Return the version of the PDF file.
     pub fn version(&self) -> PdfVersion {
-        self.xref
-            .trailer_data()
-            .version
-            .unwrap_or(self.header_version)
+        self.xref.version().unwrap_or(self.header_version)
     }
 
     /// Return the underlying data of the PDF file.
@@ -117,7 +104,7 @@ impl Pdf {
     }
 
     /// Return the metadata in the document information dictionary of the document.
-    pub fn metadata(&self) -> &Metadata {
+    pub fn metadata(&self) -> Metadata {
         self.xref.metadata()
     }
 }
@@ -146,6 +133,12 @@ impl core::error::Error for LoadPdfError {
             Self::Decryption(e) => Some(e),
             Self::Invalid => None,
         }
+    }
+}
+
+impl From<DecryptionError> for LoadPdfError {
+    fn from(error: DecryptionError) -> Self {
+        Self::Decryption(error)
     }
 }
 
@@ -198,43 +191,4 @@ fn find_version(data: &[u8]) -> Option<PdfVersion> {
     }
 
     PdfVersion::from_bytes(r.tail()?)
-}
-
-#[cfg(test)]
-mod tests {
-    use crate::object::{ObjectIdentifier, Stream};
-    use crate::pdf::{Pdf, PdfVersion};
-
-    #[test]
-    fn issue_49() {
-        let _ = Pdf::new(Vec::new());
-    }
-
-    #[test]
-    fn pdf_version_header() {
-        let data = std::fs::read("../tests/pdfs/other/version_header.pdf").unwrap();
-        let pdf = Pdf::new(data).unwrap();
-
-        assert_eq!(pdf.version(), PdfVersion::Pdf17);
-    }
-
-    #[test]
-    fn pdf_version_catalog() {
-        let data = std::fs::read("../tests/pdfs/other/version_catalog.pdf").unwrap();
-        let pdf = Pdf::new(data).unwrap();
-
-        assert_eq!(pdf.version(), PdfVersion::Pdf17);
-    }
-
-    #[test]
-    fn xref_stream_in_encrypted_pdf() {
-        let data = std::fs::read("../tests/pdfs/custom/catalog-in-objstm-aes.pdf").unwrap();
-        let pdf = Pdf::new(data).unwrap();
-        let stream = pdf
-            .xref()
-            .get::<Stream<'_>>(ObjectIdentifier::new(13, 0))
-            .unwrap();
-
-        assert_eq!(stream.decoded().unwrap().len(), 98);
-    }
 }

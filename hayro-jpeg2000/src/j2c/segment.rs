@@ -231,7 +231,7 @@ fn resolve_segments(
             {
                 segment_idx_for_bypass(pass_idx)
             } else {
-                code_block.non_empty_layer_count
+                0
             }
         };
 
@@ -277,7 +277,6 @@ fn resolve_segments(
         let end = storage.segments.len();
         layer.segments = Some(start..end);
         code_block.number_of_coding_passes += added_coding_passes;
-        code_block.non_empty_layer_count += 1;
     }
 
     Some(())

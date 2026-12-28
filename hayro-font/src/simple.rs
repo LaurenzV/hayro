@@ -1,8 +1,10 @@
-use crate::generated::{mac_expert, mac_os_roman, mac_roman, standard, win_ansi};
+use crate::generated::{mac_expert, mac_roman, standard, win_ansi};
 use hayro_cmap::{BfString, CMap};
 use hayro_syntax::object::dict::keys::*;
+use hayro_syntax::object::dict::names::*;
 use hayro_syntax::object::{Array, Dict, Name, Object};
 use rustc_hash::FxHashMap;
+use std::cell::OnceCell;
 
 #[derive(Debug)]
 pub(crate) struct SimpleEncoding {
@@ -68,6 +70,19 @@ impl SimpleEncoding {
             Encoding::BuiltIn => builtin(),
             base => base.map_code(code),
         }
+    }
+}
+
+#[derive(Debug)]
+pub(crate) struct CodeCache<T>(Box<[OnceCell<T>; 256]>);
+
+impl<T: Copy> CodeCache<T> {
+    pub(crate) fn new() -> Self {
+        Self(Box::new([const { OnceCell::new() }; 256]))
+    }
+
+    pub(crate) fn get(&self, code: u8, lookup: impl FnOnce() -> T) -> T {
+        *self.0[usize::from(code)].get_or_init(lookup)
     }
 }
 
@@ -140,7 +155,7 @@ impl Encoding {
         }
         match self {
             Self::Standard => standard::get(code),
-            Self::MacRoman => mac_roman::get(code).or_else(|| mac_os_roman::get(code)),
+            Self::MacRoman => mac_roman::get(code),
             Self::WinAnsi => win_ansi::get(code),
             Self::MacExpert => mac_expert::get(code),
             Self::BuiltIn => None,
@@ -170,21 +185,18 @@ mod tests {
     use super::{SimpleEncoding, Widths};
     use hayro_syntax::Pdf;
     use hayro_syntax::object::Dict;
+    use hayro_syntax::object::dict::keys::FONT;
+    use hayro_test_support::PdfBuilder;
 
     fn pdf_with_font(font: &str) -> Pdf {
-        let pdf_bytes = format!(
-            "%PDF-1.4\n\
-1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n\
-2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj\n\
-3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 1 1] /Font << {font} >> >> endobj\n\
-trailer << /Root 1 0 R >>\n%%EOF"
-        );
-        Pdf::new(pdf_bytes.into_bytes()).unwrap()
+        let builder = PdfBuilder::new().page(&format!("/Font << {font} >>"));
+
+        Pdf::new(builder.build()).unwrap()
     }
 
     fn widths(font: &str) -> Widths {
         let pdf = pdf_with_font(font);
-        let dict = pdf.pages()[0].raw().get::<Dict<'_>>(b"Font").unwrap();
+        let dict = pdf.pages()[0].raw().get::<Dict<'_>>(FONT).unwrap();
 
         Widths::new(&dict, &dict).unwrap()
     }
@@ -208,7 +220,7 @@ trailer << /Root 1 0 R >>\n%%EOF"
     #[test]
     fn differences_after_huge_code() {
         let pdf = pdf_with_font("/Encoding << /Differences [9223372036854775807 /a /b] >>");
-        let dict = pdf.pages()[0].raw().get::<Dict<'_>>(b"Font").unwrap();
+        let dict = pdf.pages()[0].raw().get::<Dict<'_>>(FONT).unwrap();
         let encoding = SimpleEncoding::new(&dict);
 
         assert_eq!(encoding.glyph_name(255, || None), None);

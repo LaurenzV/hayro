@@ -8,9 +8,7 @@ use std::sync::LazyLock;
 
 mod fonts;
 mod harness;
-mod load;
 mod render;
-mod text;
 mod write;
 
 static WORKSPACE_PATH: LazyLock<PathBuf> =
@@ -78,8 +76,6 @@ fn collect(args: &Args) -> (Vec<Test>, usize) {
     let mut tests: Vec<Test> = snapshots
         .into_iter()
         .chain(write::tests())
-        .chain(load::tests())
-        .chain(text::tests())
         .filter(|test| args.matches(&test.name))
         .collect();
     tests.sort_by(|a, b| a.name.cmp(&b.name));

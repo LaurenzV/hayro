@@ -2,6 +2,7 @@ use super::{ColorSpace, ToRgb, U8Lookup, convert_with_lookup, u8_to_f32};
 use crate::cache::Cache;
 use crate::function::{Function, MAX_COMPONENTS};
 use hayro_syntax::object::array::ArrayIter;
+use hayro_syntax::object::dict::names::NONE;
 use hayro_syntax::object::{Name, Object};
 use std::ops::Deref;
 
@@ -19,7 +20,7 @@ impl Separation {
         let alternate_space = ColorSpace::new_nested(iter.next_as::<Object<'_>>()?, cache, depth)?;
         let tint_transform = Function::new(&iter.next_as::<Object<'_>>()?)?;
         // `All` is deliberately not special-cased, matching other viewers.
-        let is_none_separation = name.deref() == b"None";
+        let is_none_separation = name.deref() == NONE;
 
         Some(Self {
             alternate_space,

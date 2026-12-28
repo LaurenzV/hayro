@@ -2,7 +2,6 @@ use crate::CMapResolverFn;
 use crate::CharCode;
 use crate::FontLoader;
 use crate::GlyphId;
-use crate::generated::glyph_names;
 use crate::program::{FontProgram, ProgramKind};
 use crate::query::FontFlags;
 use crate::standard_font::{StandardMatch, select_standard_font};
@@ -13,6 +12,7 @@ use hayro_syntax::object::Dict;
 use hayro_syntax::object::Name;
 use hayro_syntax::object::Stream;
 use hayro_syntax::object::dict::keys::*;
+use hayro_syntax::object::dict::names::*;
 use hayro_syntax::object::{Array, Object};
 use kurbo::Vec2;
 use rustc_hash::FxHashMap;
@@ -279,7 +279,9 @@ impl Type0Font {
         };
 
         let string = match unicode {
-            BfString::Char(c) => return self.char_glyph(c),
+            BfString::Char(c) => {
+                return Some(self.program.cmap_glyph(c).unwrap_or(GlyphId::NOTDEF));
+            }
             BfString::String(s) => s,
         };
 
@@ -299,15 +301,6 @@ impl Type0Font {
         };
 
         Some(glyph.unwrap_or(GlyphId::NOTDEF))
-    }
-
-    fn char_glyph(&self, c: char) -> Option<GlyphId> {
-        match self.program.kind() {
-            ProgramKind::Sfnt => self.program.cmap_glyph(c),
-            ProgramKind::Cff | ProgramKind::Type1 => {
-                glyph_names::get_reverse(c).and_then(|name| self.program.glyph_by_name(name))
-            }
-        }
     }
 
     fn horizontal_width(&self, cid: u32) -> f32 {
@@ -576,9 +569,10 @@ fn is_variation_selector(c: char) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use super::read_widths;
     use crate::standard_font::StandardFont;
-    use crate::{CMapResolverFn, FontCache, FontQuery, FontResolverFn};
-    use hayro_syntax::object::{Dict, FromBytes};
+    use crate::{CMapResolverFn, CharCode, FontCache, FontQuery, FontResolverFn, GlyphId};
+    use hayro_syntax::object::{Array, Dict, FromBytes};
     use std::sync::{Arc, Mutex};
 
     fn query_for(base_font: &str, ordering: &str) -> String {
@@ -610,5 +604,44 @@ mod tests {
         assert_eq!(query_for("TimesNewRomanPSMT", "GB1"), "TimesRoman");
         assert_eq!(query_for("ArialMT", "Japan1"), "Helvetica");
         assert_eq!(query_for("NotoSans-Regular", "Identity"), "Helvetica");
+    }
+
+    #[test]
+    fn width_ranges() {
+        let array = Array::from_bytes(b"[0 4294967295 500 10 [600 700] 20 30 800 25 40 900]");
+        let widths = read_widths(&array.unwrap()).unwrap();
+        let cids = [0, 9, 10, 11, 12, 20, 24, 25, 40, 41, u32::MAX];
+
+        assert_eq!(
+            cids.map(|cid| widths.get(cid).unwrap()),
+            [
+                500.0, 500.0, 600.0, 700.0, 500.0, 800.0, 800.0, 900.0, 900.0, 500.0, 500.0
+            ]
+        );
+    }
+
+    #[test]
+    fn non_embedded_glyphs() {
+        let data = b"<< /Type /Font /Subtype /Type0 /BaseFont /ArialMT /Encoding /Identity-H \
+            /DescendantFonts [ << /Type /Font /Subtype /CIDFontType2 \
+            /CIDSystemInfo << /Registry (Adobe) /Ordering (Japan1) /Supplement 0 >> >> ] >>";
+        let dict = Dict::from_bytes(data).unwrap();
+        let font_resolver: FontResolverFn = Arc::new(|_| Some(StandardFont::Helvetica.font_data()));
+        let cmap_resolver: CMapResolverFn = Arc::new(|_| {
+            Some(
+                b"1 begincodespacerange <0000> <FFFF> endcodespacerange \
+                7 beginbfchar <0001> <0020> <0002> <00A0> <0003> <002D> <0004> <00AD> \
+                <0005> <2219> <0006> <00B7> <0007> <3042> endbfchar",
+            )
+        });
+        let font = FontCache::new()
+            .font(&dict, &font_resolver, &cmap_resolver)
+            .unwrap();
+        let glyph = |value| font.map_code(CharCode { value, len: 2 });
+
+        assert_eq!(glyph(2), glyph(1));
+        assert_eq!(glyph(4), glyph(3));
+        assert_eq!(glyph(6), glyph(5));
+        assert_eq!(glyph(7), GlyphId::NOTDEF);
     }
 }

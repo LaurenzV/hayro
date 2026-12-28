@@ -1,13 +1,10 @@
 The following parts of code have been adapted/translated from [PDFBox](https://github.com/apache/pdfbox), available 
 under the Apache 2.0 license.
  - The encoding maps for some of the standard fonts.
- - The list of common dictionary keys.
 
 The following parts of code have been adapted/translated from [pdf.js](https://github.com/mozilla/pdf.js), available
 under the Apache 2.0 license:
 - The CalRGB and CalGray conversion code.
-- The flate decoder.
-- The implementation of AES, MD5, SHA and RC4.
 
 The following parts of code have been copied from the [png crate](https://github.com/image-rs/image-png), available under the Apache 2.0:
 - Decoding of PNG predictors.

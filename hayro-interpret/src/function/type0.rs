@@ -154,7 +154,27 @@ impl SampledInput {
 #[cfg(test)]
 mod tests {
     use super::SampledInput;
-    use crate::function::Interval;
+    use crate::function::{Function, Interval};
+    use hayro_syntax::Pdf;
+    use hayro_syntax::object::{Object, ObjectIdentifier};
+    use hayro_test_support::PdfBuilder;
+
+    #[test]
+    fn input_without_samples() {
+        let builder = PdfBuilder::new().stream(
+            4,
+            "/FunctionType 0 /Domain [0 1] /Range [0 1] /Size [0] /BitsPerSample 8",
+            "",
+        );
+
+        let pdf = Pdf::new(builder.build()).unwrap();
+        let function = pdf
+            .xref()
+            .get::<Object<'_>>(ObjectIdentifier::new(4, 0))
+            .unwrap();
+
+        assert!(Function::new(&function).is_none());
+    }
 
     #[test]
     fn sample_index_stays_below_size_when_size_rounds() {

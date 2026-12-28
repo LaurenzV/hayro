@@ -10,6 +10,10 @@ use crate::types::BlendMode;
 use crate::x_object::soft_mask::SoftMask;
 use hayro_syntax::content::ops::{LineCap, LineJoin};
 use hayro_syntax::object::dict::keys::{BM, CA, CA_NS, D, FONT, LC, LJ, LW, ML, SMASK, TR, TR2};
+use hayro_syntax::object::dict::names::{
+    COLOR, COLOR_BURN, COLOR_DODGE, DARKEN, DIFFERENCE, EXCLUSION, HARD_LIGHT, HUE, LIGHTEN,
+    LUMINOSITY, MULTIPLY, NONE, NORMAL, OVERLAY, SATURATION, SCREEN, SOFT_LIGHT,
+};
 use hayro_syntax::object::{Array, Dict, Name, Number, Object};
 use hayro_syntax::page::Resources;
 use kurbo::{Affine, BezPath, Vec2};
@@ -283,7 +287,7 @@ fn handle_gs_single<'a>(
         }
         SMASK => {
             if let Some(name) = dict.get::<Name<'_>>(SMASK) {
-                if name.deref() == b"None" {
+                if name.deref() == NONE {
                     context.compositing_mut().soft_mask = None;
                 }
             } else {
@@ -330,22 +334,22 @@ fn handle_gs_single<'a>(
 
 fn convert_blend_mode(name: &[u8]) -> Option<BlendMode> {
     let bm = match name {
-        b"Normal" => BlendMode::Normal,
-        b"Multiply" => BlendMode::Multiply,
-        b"Screen" => BlendMode::Screen,
-        b"Overlay" => BlendMode::Overlay,
-        b"Darken" => BlendMode::Darken,
-        b"Lighten" => BlendMode::Lighten,
-        b"ColorDodge" => BlendMode::ColorDodge,
-        b"ColorBurn" => BlendMode::ColorBurn,
-        b"HardLight" => BlendMode::HardLight,
-        b"SoftLight" => BlendMode::SoftLight,
-        b"Difference" => BlendMode::Difference,
-        b"Exclusion" => BlendMode::Exclusion,
-        b"Hue" => BlendMode::Hue,
-        b"Saturation" => BlendMode::Saturation,
-        b"Color" => BlendMode::Color,
-        b"Luminosity" => BlendMode::Luminosity,
+        NORMAL => BlendMode::Normal,
+        MULTIPLY => BlendMode::Multiply,
+        SCREEN => BlendMode::Screen,
+        OVERLAY => BlendMode::Overlay,
+        DARKEN => BlendMode::Darken,
+        LIGHTEN => BlendMode::Lighten,
+        COLOR_DODGE => BlendMode::ColorDodge,
+        COLOR_BURN => BlendMode::ColorBurn,
+        HARD_LIGHT => BlendMode::HardLight,
+        SOFT_LIGHT => BlendMode::SoftLight,
+        DIFFERENCE => BlendMode::Difference,
+        EXCLUSION => BlendMode::Exclusion,
+        HUE => BlendMode::Hue,
+        SATURATION => BlendMode::Saturation,
+        COLOR => BlendMode::Color,
+        LUMINOSITY => BlendMode::Luminosity,
         _ => return None,
     };
 

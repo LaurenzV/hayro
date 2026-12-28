@@ -1,10 +1,8 @@
 use crate::harness::runner::Test;
 use crate::harness::snapshot::{Suite, check};
-use crate::render::{load_pdf, render_pdf, snapshot_test, store};
+use crate::render::{render_pdf, snapshot_test, store};
 use hayro::RenderSettings;
-use hayro_syntax::object::dict::keys::{DECODE_PARMS, FILTER, GROUP};
-use hayro_syntax::object::{Dict, Stream};
-use hayro_syntax::{Filter, Pdf};
+use hayro_syntax::Pdf;
 use hayro_write::ExtractionQuery;
 use pdf_writer::{Content, Finish, Name, Rect, Ref};
 
@@ -45,36 +43,13 @@ const XOBJECT_TESTS: &[WriteTest] = &[
 ];
 
 pub(crate) fn tests() -> Vec<Test> {
-    let units: [(&str, fn()); 5] = [
-        (
-            "write::dont_cache_page_references",
-            dont_cache_page_references,
-        ),
-        (
-            "write::write_xobject_does_not_synthesize_group",
-            write_xobject_does_not_synthesize_group,
-        ),
-        (
-            "write::write_xobject_preserves_page_group",
-            write_xobject_preserves_page_group,
-        ),
-        ("write::write_null_objects", write_null_objects),
-        (
-            "write::write_without_crypt_filters",
-            write_without_crypt_filters,
-        ),
-    ];
-
-    let snapshots = [
+    [
         (PAGE_TESTS, extract_pages_to_pdf as Extract),
         (XOBJECT_TESTS, extract_pages_as_xobject_to_pdf),
     ]
     .into_iter()
-    .flat_map(|(tests, extract)| tests.iter().map(move |test| snapshot(test, extract)));
-
-    snapshots
-        .chain(units.map(|(name, run)| Test::unit(name, run)))
-        .collect()
+    .flat_map(|(tests, extract)| tests.iter().map(move |test| snapshot(test, extract)))
+    .collect()
 }
 
 struct WriteTest {
@@ -116,100 +91,6 @@ fn snapshot(test: &'static WriteTest, extract: Extract) -> Test {
             check(Suite::Write, "custom", test.snapshot, rendered, 0)
         },
     )
-}
-
-fn dont_cache_page_references() {
-    let hayro_pdf = load_pdf("pdfs/custom/clip_path_evenodd.pdf");
-    let mut next_ref = Ref::new(1);
-    let extracted = hayro_write::extract(
-        &hayro_pdf,
-        &mut || next_ref.bump(),
-        hayro_write::ChunkSettings::default(),
-        &[ExtractionQuery::Page(0), ExtractionQuery::Page(0)],
-    )
-    .unwrap();
-
-    assert_ne!(extracted.root_refs[0], extracted.root_refs[1]);
-}
-
-fn write_xobject_does_not_synthesize_group() {
-    let hayro_pdf = load_pdf("pdfs/custom/clip_path_evenodd.pdf");
-    let extracted = extract_pages_as_xobject_to_pdf(&hayro_pdf, &[0]);
-    let rewritten = Pdf::new(extracted).unwrap();
-    let page = &rewritten.pages()[0];
-    let x_object = page.resources().x_objects.get::<Stream<'_>>("O1").unwrap();
-
-    assert!(x_object.dict().get::<Dict<'_>>(GROUP).is_none());
-}
-
-fn write_xobject_preserves_page_group() {
-    let hayro_pdf = load_pdf("pdfs/custom/shading_operator_2.pdf");
-    let extracted = extract_pages_as_xobject_to_pdf(&hayro_pdf, &[0]);
-    let rewritten = Pdf::new(extracted).unwrap();
-    let page = &rewritten.pages()[0];
-    let x_object = page.resources().x_objects.get::<Stream<'_>>("O1").unwrap();
-    let group = x_object.dict().get::<Dict<'_>>(GROUP).unwrap();
-
-    assert_eq!(
-        group
-            .get::<hayro_syntax::object::Name<'_>>("Type")
-            .unwrap()
-            .as_ref(),
-        b"Group"
-    );
-    assert_eq!(
-        group
-            .get::<hayro_syntax::object::Name<'_>>("S")
-            .unwrap()
-            .as_ref(),
-        b"Transparency"
-    );
-    assert_eq!(group.get::<bool>(b"I"), Some(true));
-    assert_eq!(
-        group
-            .get::<hayro_syntax::object::Name<'_>>("CS")
-            .unwrap()
-            .as_ref(),
-        b"DeviceRGB"
-    );
-}
-
-fn write_null_objects() {
-    let hayro_pdf = load_pdf("pdfs/other/issue188.pdf");
-    let extracted = extract_pages_to_pdf(&hayro_pdf, &[0]);
-
-    let reread = Pdf::new(extracted).unwrap();
-    let dict = reread.pages()[0]
-        .raw()
-        .get::<hayro_syntax::object::Dict>("Resources")
-        .unwrap()
-        .get::<hayro_syntax::object::Dict>("Font")
-        .unwrap();
-    let data = dict.data();
-
-    assert_eq!(data, b"<<\n      /F1 5 0 R\n      /F2 null\n    >>");
-}
-
-fn write_without_crypt_filters() {
-    let hayro_pdf = load_pdf("pdfs/custom/encrypted_crypt_filter_streams.pdf");
-    let extracted = extract_pages_to_pdf(&hayro_pdf, &[0]);
-    let rewritten = Pdf::new(extracted).unwrap();
-    let page = &rewritten.pages()[0];
-
-    let flate = page.resources().x_objects.get::<Stream<'_>>("A").unwrap();
-    assert_eq!(flate.filters().as_slice(), [Filter::FlateDecode]);
-    assert_eq!(
-        flate.decoded().unwrap().as_ref(),
-        b"0.9 0.5 0 rg 30 25 60 60 re f"
-    );
-
-    let rc4 = page.resources().x_objects.get::<Stream<'_>>("B").unwrap();
-    assert!(!rc4.dict().contains_key(FILTER));
-    assert!(!rc4.dict().contains_key(DECODE_PARMS));
-    assert_eq!(
-        rc4.decoded().unwrap().as_ref(),
-        b"0.6 0 0.6 rg 150 25 60 60 re f"
-    );
 }
 
 fn extract_pages_to_pdf(hayro_pdf: &Pdf, page_indices: &[usize]) -> Vec<u8> {

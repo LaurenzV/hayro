@@ -1,75 +1,46 @@
-//! Ported from <https://github.com/mozilla/pdf.js/blob/master/src/core/crypto.js>.
-
-use alloc::vec;
 use alloc::vec::Vec;
+use core::array::from_fn;
 
-#[derive(Clone)]
-pub(crate) struct Rc4 {
-    a: u8,
-    b: u8,
-    s: [u8; 256],
-}
+pub(crate) fn rc4(key: &[u8], data: &[u8]) -> Vec<u8> {
+    let mut state: [u8; 256] = from_fn(|i| i as u8);
+    let mut j = 0_u8;
 
-impl Rc4 {
-    pub(crate) fn new(key: &[u8]) -> Self {
-        let mut s = [0_u8; 256];
-        let key_length = key.len();
-
-        for (i, s) in s.iter_mut().enumerate() {
-            *s = i as u8;
-        }
-
-        let mut j = 0_u8;
-        for i in 0..256 {
-            let tmp = s[i];
-            j = j.wrapping_add(tmp).wrapping_add(key[i % key_length]);
-            s[i] = s[j as usize];
-            s[j as usize] = tmp;
-        }
-
-        Self { a: 0, b: 0, s }
+    for (i, key) in (0..256).zip(key.iter().cycle()) {
+        j = j.wrapping_add(state[i]).wrapping_add(*key);
+        state.swap(i, usize::from(j));
     }
 
-    pub(crate) fn decrypt(&mut self, data: &[u8]) -> Vec<u8> {
-        let n = data.len();
-        let mut output = vec![0_u8; n];
+    let mut output = data.to_vec();
+    let mut i = 0_u8;
+    let mut j = 0_u8;
 
-        for i in 0..n {
-            self.a = self.a.wrapping_add(1);
-            let tmp = self.s[self.a as usize];
-            self.b = self.b.wrapping_add(tmp);
-            let tmp2 = self.s[self.b as usize];
-            self.s[self.a as usize] = tmp2;
-            self.s[self.b as usize] = tmp;
-            output[i] = data[i] ^ self.s[tmp.wrapping_add(tmp2) as usize];
-        }
-
-        output
+    for byte in &mut output {
+        i = i.wrapping_add(1);
+        let a = state[usize::from(i)];
+        j = j.wrapping_add(a);
+        let b = state[usize::from(j)];
+        state[usize::from(i)] = b;
+        state[usize::from(j)] = a;
+        *byte ^= state[usize::from(a.wrapping_add(b))];
     }
+
+    output
 }
 
 #[cfg(test)]
-mod rc4_tests {
-    use crate::crypto::rc4::Rc4;
-
-    fn rc4_decrypt(key: &[u8], input: &[u8]) -> Vec<u8> {
-        let mut cipher = Rc4::new(key);
-        cipher.decrypt(input)
-    }
+mod tests {
+    use super::rc4;
 
     #[test]
     fn correctness() {
-        assert_eq!(rc4_decrypt(b"a", &[0x68]), b"x");
-        assert_eq!(rc4_decrypt(b"key", &[0x7F, 0x09, 0x47, 0x99]), b"test");
-        assert_eq!(
-            rc4_decrypt(b"hello", &[0x78, 0x3E, 0xCD, 0x96, 0xCF]),
-            b"world"
-        );
-        assert_eq!(rc4_decrypt(b"\x01\x02", &[0x0C, 0x74, 0xB9]), b"Hi!");
-        assert_eq!(rc4_decrypt(b"secret", &[0x80, 0x45, 0xB5]), b"msg");
+        assert_eq!(rc4(b"a", &[0x68]), b"x");
+        assert_eq!(rc4(b"key", &[0x7F, 0x09, 0x47, 0x99]), b"test");
+        assert_eq!(rc4(b"hello", &[0x78, 0x3E, 0xCD, 0x96, 0xCF]), b"world");
+        assert_eq!(rc4(b"\x01\x02", &[0x0C, 0x74, 0xB9]), b"Hi!");
+        assert_eq!(rc4(b"secret", &[0x80, 0x45, 0xB5]), b"msg");
 
         assert_eq!(
-            rc4_decrypt(
+            rc4(
                 b"encryption",
                 &[
                     0x8A, 0x36, 0x3F, 0x85, 0xDB, 0x9A, 0x62, 0x7C, 0x6C, 0x56, 0x81, 0x89
@@ -78,7 +49,7 @@ mod rc4_tests {
             b"Hello World!"
         );
         assert_eq!(
-            rc4_decrypt(
+            rc4(
                 b"my_secret_key",
                 &[
                     0x1D, 0xE2, 0xCE, 0x64, 0x4C, 0x88, 0x1C, 0x42, 0x7D, 0x94, 0x7B, 0x1C, 0x49,
@@ -88,7 +59,7 @@ mod rc4_tests {
             b"The quick brown fox"
         );
         assert_eq!(
-            rc4_decrypt(
+            rc4(
                 b"abcdefghijklmnop",
                 &[
                     0xF8, 0xA8, 0x2A, 0xAE, 0x92, 0x2F, 0x8C, 0x3B, 0x13, 0xC7, 0x4B, 0x99, 0xDB,
@@ -98,7 +69,7 @@ mod rc4_tests {
             b"This is a test message"
         );
         assert_eq!(
-            rc4_decrypt(
+            rc4(
                 b"password123",
                 &[
                     0xDB, 0xC3, 0xA3, 0x21, 0x7E, 0x55, 0x0B, 0x65, 0xA2, 0x3F, 0x0E, 0xB7, 0x58,
@@ -108,7 +79,7 @@ mod rc4_tests {
             b"Decryption successful"
         );
         assert_eq!(
-            rc4_decrypt(
+            rc4(
                 b"very_long_key",
                 &[
                     0xC6, 0xD2, 0x00, 0x3B, 0x8C, 0x18, 0x49, 0x2C, 0xD0, 0x5C, 0x8A, 0x34, 0xEC,

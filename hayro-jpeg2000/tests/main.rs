@@ -6,6 +6,7 @@ mod codestream;
 mod errors;
 mod integration;
 mod jp2;
+mod malformed;
 mod mct;
 mod packets;
 mod palette;

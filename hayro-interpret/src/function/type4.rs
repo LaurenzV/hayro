@@ -760,6 +760,7 @@ mod tests {
         op_impl("1 2 3 3 1 roll", &[3.0, 1.0, 2.0]);
         op_impl("1 2 3 3 0 roll", &[1.0, 2.0, 3.0]);
         op_impl("1 2 3 3 5 roll", &[2.0, 3.0, 1.0]);
+        op_impl("1 2 3 3 -5 roll", &[3.0, 1.0, 2.0]);
         op_impl("0 2 roll", &[]);
         op_impl(
             "1 2 3 4 5 6 7 5 2 roll",

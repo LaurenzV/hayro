@@ -1,6 +1,6 @@
 //! Reading PDFs from a byte stream.
 
-use hayro_syntax::object::Array;
+use hayro_syntax::object::{Array, Stream};
 use hayro_syntax::{ByteStream, Pdf, PdfData};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -97,7 +97,7 @@ fn one_page_reads_one_page() {
 
     let page = pdf.page(30).unwrap();
     assert_eq!(page.render_dimensions().0, 31.0);
-    assert_eq!(page.page_stream().unwrap(), vec![b'0'; IMAGE]);
+    assert_eq!(page.content(), vec![b'0'; IMAGE]);
 
     let read = stats.read.load(Ordering::Relaxed);
     assert!(read < 2 * IMAGE, "read {read} of {}", data.len());
@@ -174,14 +174,14 @@ fn threads_share_what_they_read() {
                     let page = pdf.page(i).unwrap();
                     assert_eq!(page.render_dimensions().0, (i + 1) as f32);
                     let content = vec![b'0' + (i % 10) as u8; IMAGE];
-                    assert_eq!(page.page_stream().unwrap(), content);
+                    assert_eq!(page.content(), content);
                 }
             });
         }
     });
 
     let before = stats.read.load(Ordering::Relaxed);
-    assert!((0..20).all(|i| pdf.page(i).unwrap().page_stream().is_some()));
+    assert!((0..20).all(|i| pdf.page(i).unwrap().content().len() == IMAGE));
     assert_eq!(stats.read.load(Ordering::Relaxed), before);
 }
 
@@ -602,7 +602,7 @@ fn an_object_cut_by_another_entry_is_read_whole() {
         for pdf in [&memory, &pdf] {
             let page = pdf.page(0).unwrap();
             assert_eq!(page.render_dimensions(), (9.0, 50.0), "{entry}");
-            let stream = page.page_stream().unwrap();
+            let stream = page.content();
             assert_eq!(stream.trim_ascii_end(), content.as_bytes(), "{entry}");
         }
         let read = stats.read.load(Ordering::Relaxed);
@@ -624,7 +624,7 @@ fn a_cut_stream_that_contains_an_end_is_read_whole() {
         ];
         let (pdf, _) = open(&file(&objects, &["7 8 9"]));
         let pdf = pdf.unwrap();
-        let stream = pdf.page(0).unwrap().page_stream().unwrap().to_vec();
+        let stream = pdf.page(0).unwrap().content();
         assert_eq!(stream, content.as_bytes(), "{length}");
     }
 }
@@ -670,10 +670,7 @@ fn a_cut_stream_with_its_length_in_an_object_stream_is_read_whole() {
 
     let (pdf, _) = open(&data);
     let pdf = pdf.unwrap();
-    assert_eq!(
-        pdf.page(0).unwrap().page_stream().unwrap(),
-        content.as_bytes()
-    );
+    assert_eq!(pdf.page(0).unwrap().content(), content.as_bytes());
 }
 
 #[test]
@@ -734,10 +731,10 @@ fn cut_object_streams_take_linear_time() {
     let (sender, receiver) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         let pdf = open(&data).0.unwrap();
-        let _ = sender.send(pdf.page(0).unwrap().page_stream().map(<[u8]>::to_vec));
+        let _ = sender.send(pdf.page(0).unwrap().content().into_owned());
     });
     let found = receiver.recv_timeout(std::time::Duration::from_secs(10));
-    assert_eq!(found, Ok(Some(b"q Q".to_vec())));
+    assert_eq!(found, Ok(b"q Q".to_vec()));
 }
 
 #[test]
@@ -753,7 +750,8 @@ fn a_chain_of_lengths_does_not_overflow_the_stack() {
         .stack_size(2 << 20)
         .spawn(move || {
             let pdf = open(&data).0.unwrap();
-            assert!(pdf.page(0).unwrap().page_stream().is_some());
+            let page = pdf.page(0).unwrap();
+            assert!(page.raw().get::<Stream<'_>>(b"Contents").is_some());
         })
         .unwrap()
         .join()
@@ -798,7 +796,7 @@ fn same_objects_as_from_memory() {
                     (
                         p.render_dimensions(),
                         p.raw().data().to_vec(),
-                        p.page_stream().map(<[u8]>::to_vec),
+                        p.content().into_owned(),
                     )
                 })
                 .collect();

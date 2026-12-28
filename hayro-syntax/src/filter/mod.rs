@@ -17,7 +17,7 @@ mod run_length;
 
 use crate::object::Dict;
 use crate::object::Name;
-use crate::object::dict::keys::*;
+use crate::object::dict::names::*;
 use crate::object::stream::{DecodeFailure, FilterResult, ImageDecodeParams};
 use core::ops::Deref;
 

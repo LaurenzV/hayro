@@ -1,10 +1,10 @@
 use hayro_ccitt::{CancelHandle, DecodeError, DecodeSettings, decode};
 
-use crate::{Collector, G4, load_reference, tests_dir};
+use crate::{Collector, G4, load_reference, read_stream};
 
 #[test]
 fn cancelled() {
-    let data = std::fs::read(tests_dir().join("streams").join("g4.bin")).unwrap();
+    let data = read_stream("g4");
     let reference = load_reference("base");
     let settings = DecodeSettings {
         columns: reference[0].len() as u32,

@@ -8,6 +8,8 @@ authors = { workspace = true }
 repository = { workspace = true }
 license = { workspace = true }
 readme = "README.md"
+exclude = ["/tests/"]
+autotests = false
 
 [dependencies]
 ab_glyph_rasterizer = { workspace = true }
@@ -26,5 +28,12 @@ embed-fonts = ["hayro-interpret/embed-fonts"]
 # Embed the 61 predefined cmaps into the binary. Adds about ~250KB of brotli-encoded data.
 embed-cmaps = ["hayro-interpret/embed-cmaps"]
 
+[dev-dependencies]
+hayro-test-support = { workspace = true }
+
 [lints]
 workspace = true
+
+[[test]]
+name = "tests"
+path = "tests/main.rs"

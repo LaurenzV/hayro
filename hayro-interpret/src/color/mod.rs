@@ -27,6 +27,7 @@ use hayro_syntax::object::Name;
 use hayro_syntax::object::Object;
 use hayro_syntax::object::Stream;
 use hayro_syntax::object::dict::keys::*;
+use hayro_syntax::object::dict::names::*;
 use smallvec::{SmallVec, smallvec};
 use std::ops::Deref;
 use std::sync::{Arc, OnceLock};
@@ -606,30 +607,19 @@ mod tests {
     use super::{ColorSpace, MAX_COLOR_SPACE_DEPTH};
     use crate::cache::Cache;
     use hayro_syntax::Pdf;
-    use hayro_syntax::object::{Object, ObjectIdentifier};
+    use hayro_syntax::object::{FromBytes, Object, ObjectIdentifier};
+    use hayro_test_support::PdfBuilder;
 
-    fn indexed_chain(len: usize) -> Pdf {
-        let mut data = b"%PDF-1.7\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n\
-2 0 obj\n<< /Type /Pages /Kids [] /Count 0 >>\nendobj\n"
-            .to_vec();
+    fn color_space_of_chain(len: u32) -> Option<ColorSpace> {
+        let last = 10 + len - 1;
+        let pdf = (10..last)
+            .fold(PdfBuilder::new(), |pdf, number| {
+                pdf.object(number, format!("[/Indexed {} 0 R 0 <00>]", number + 1))
+            })
+            .object(last, "/DeviceGray")
+            .build();
 
-        for i in 0..len {
-            let num = 10 + i;
-            let body = if i + 1 == len {
-                "/DeviceGray".to_string()
-            } else {
-                format!("[/Indexed {} 0 R 0 <00>]", num + 1)
-            };
-            data.extend(format!("{num} 0 obj\n{body}\nendobj\n").as_bytes());
-        }
-
-        data.extend(b"trailer\n<< /Root 1 0 R >>\n%%EOF\n");
-
-        Pdf::new(data).unwrap()
-    }
-
-    fn color_space_of_chain(len: usize) -> Option<ColorSpace> {
-        let pdf = indexed_chain(len);
+        let pdf = Pdf::new(pdf).unwrap();
         let object = pdf
             .xref()
             .get::<Object<'_>>(ObjectIdentifier::new(10, 0))
@@ -640,8 +630,8 @@ mod tests {
 
     #[test]
     fn color_space_nesting_bound() {
-        assert!(color_space_of_chain(MAX_COLOR_SPACE_DEPTH as usize).is_some());
-        assert!(color_space_of_chain(MAX_COLOR_SPACE_DEPTH as usize + 1).is_none());
+        assert!(color_space_of_chain(u32::from(MAX_COLOR_SPACE_DEPTH)).is_some());
+        assert!(color_space_of_chain(u32::from(MAX_COLOR_SPACE_DEPTH) + 1).is_none());
     }
 
     #[test]
@@ -651,20 +641,26 @@ mod tests {
 
     #[test]
     fn indexed_with_lookup_string_reference() {
-        let pdf = Pdf::new(
-            b"%PDF-1.7\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n\
-2 0 obj\n<< /Type /Pages /Kids [] /Count 0 >>\nendobj\n\
-3 0 obj\n[/Indexed /DeviceRGB 0 4 0 R]\nendobj\n\
-4 0 obj\n<FF0000>\nendobj\n\
-trailer\n<< /Root 1 0 R >>\n%%EOF\n"
-                .to_vec(),
-        )
-        .unwrap();
+        let builder = PdfBuilder::new()
+            .object(4, "[/Indexed /DeviceRGB 0 5 0 R]")
+            .object(5, "<FF0000>");
+
+        let pdf = Pdf::new(builder.build()).unwrap();
         let object = pdf
             .xref()
-            .get::<Object<'_>>(ObjectIdentifier::new(3, 0))
+            .get::<Object<'_>>(ObjectIdentifier::new(4, 0))
             .unwrap();
 
         assert!(ColorSpace::new(object, &Cache::new()).is_some());
+    }
+
+    #[test]
+    fn color_with_missing_components() {
+        for name in [&b"/DeviceRGB"[..], b"/Pattern"] {
+            let color_space =
+                ColorSpace::new(Object::from_bytes(name).unwrap(), &Cache::new()).unwrap();
+
+            color_space.to_rgba(&[1.0], 1.0);
+        }
     }
 }
