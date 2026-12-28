@@ -2,10 +2,9 @@ use crate::generated::{glyph_names, tex_glyph_names, zapf_dings};
 use hayro_cmap::BfString;
 
 pub(crate) fn glyph_name_to_unicode(name: &str, is_zapf_dingbats: bool) -> Option<BfString> {
-    let base = name.split('.').next().unwrap_or_default();
     let mut out = String::new();
 
-    for component in base.split('_') {
+    for component in glyph_name_base(name).split('_') {
         if is_zapf_dingbats && let Some(c) = zapf_dings::glyph_name_to_unicode(component) {
             out.push(c);
         } else if let Some(unicode_str) =
@@ -36,6 +35,10 @@ pub(crate) fn normalized_glyph_name(name: &str) -> &str {
         "sfthyphen" => "hyphen",
         _ => name,
     }
+}
+
+pub(crate) fn glyph_name_base(name: &str) -> &str {
+    name.split_once('.').map_or(name, |(base, _)| base)
 }
 
 fn uni_component(component: &str) -> Option<String> {
