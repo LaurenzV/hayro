@@ -99,21 +99,21 @@ impl StandardFont {
 
         name = normalized_glyph_name(name);
 
-        let column = match self {
-            Self::Courier | Self::CourierBold | Self::CourierOblique | Self::CourierBoldOblique => {
-                return metrics::LATIN.contains_key(name).then_some(600.0);
-            }
-            Self::Helvetica | Self::HelveticaOblique => 0,
-            Self::HelveticaBold | Self::HelveticaBoldOblique => 1,
-            Self::TimesRoman => 2,
-            Self::TimesBold => 3,
-            Self::TimesItalic => 4,
-            Self::TimesBoldItalic => 5,
-            Self::ZapfDingBats => return metrics::ZAPF_DING_BATS.get(name).copied(),
-            Self::Symbol => return metrics::SYMBOL.get(name).copied(),
-        };
+        let latin = |column: usize| metrics::LATIN.get(name).map(|w| f32::from(w[column]));
 
-        Some(f32::from(metrics::LATIN.get(name)?[column]))
+        match self {
+            Self::Helvetica | Self::HelveticaOblique => latin(0),
+            Self::HelveticaBold | Self::HelveticaBoldOblique => latin(1),
+            Self::TimesRoman => latin(2),
+            Self::TimesBold => latin(3),
+            Self::TimesItalic => latin(4),
+            Self::TimesBoldItalic => latin(5),
+            Self::Courier | Self::CourierBold | Self::CourierOblique | Self::CourierBoldOblique => {
+                metrics::LATIN.contains_key(name).then_some(600.0)
+            }
+            Self::ZapfDingBats => metrics::ZAPF_DING_BATS.get(name).copied(),
+            Self::Symbol => metrics::SYMBOL.get(name).copied(),
+        }
     }
 
     pub(crate) fn from_style(family: StandardFontFamily, is_bold: bool, is_italic: bool) -> Self {
