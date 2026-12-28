@@ -743,21 +743,13 @@ fn xref_stream_subsection<'a>(
         let f_type = if f1_len == 0 {
             1
         } else {
-            let mut f_type: u32 = 0;
-
-            for byte in xref_reader.read_bytes(f1_len as usize)? {
-                f_type = f_type.checked_mul(256)?.checked_add(u32::from(*byte))?;
-            }
-
-            f_type
+            let data = xref_reader.read_bytes(f1_len as usize)?;
+            xref_stream_num(data)?
         };
 
         let obj_number = start.checked_add(i)?;
 
         match f_type {
-            0 => {
-                xref_reader.skip_bytes(f2_len as usize + f3_len as usize)?;
-            }
             1 => {
                 let offset = if f2_len > 0 {
                     let data = xref_reader.read_bytes(f2_len as usize)?;
@@ -796,7 +788,7 @@ fn xref_stream_subsection<'a>(
                     EntryType::ObjStream(obj_stream_number, index),
                 );
             }
-            // Any other type is reserved and means the null object.
+            // Free entries and reserved types both mean the null object.
             _ => {
                 xref_reader.skip_bytes(f2_len as usize + f3_len as usize)?;
             }
