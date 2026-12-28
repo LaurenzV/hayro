@@ -48,6 +48,7 @@ fn parse_inner<'a>(
         let Some(packet) = progression_iterator.next(cancel)? else {
             return Ok(None);
         };
+
         if parse_packet(&mut tile_part, packet, component_infos, storage).is_none() {
             return Ok(None);
         }

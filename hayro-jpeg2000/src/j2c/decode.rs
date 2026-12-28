@@ -4,7 +4,7 @@ use super::bitplane::{BitPlaneDecodeBuffers, BitPlaneDecodeContext};
 use super::build::{CodeBlock, Decomposition, Layer, Precinct, Segment, SubBand, SubBandType};
 use super::codestream::{ComponentInfo, Header, QuantizationStyle, WaveletTransform};
 use super::idwt::IDWTOutput;
-use super::progression::{ProgressionIterator, main_progression, progression_iterator};
+use super::progression::ProgressionIterator;
 use super::rect::IntRect;
 use super::tag_tree::TagNode;
 use super::tile::{ComponentTile, ResolutionTile, Tile};
@@ -65,13 +65,12 @@ pub(crate) fn decode<'a>(
         bail!(TileError::Invalid);
     }
 
-    let main = main_progression(&tiles, &header.progression_changes, cancel)?;
     ctx.reset(header, &tiles[0], cancel)?;
 
     for tile in &tiles {
         cancel.check()?;
 
-        let progression_iterator = progression_iterator(tile, main.as_deref(), cancel)?;
+        let progression_iterator = ProgressionIterator::new(tile, header);
 
         decode_tile(
             tile,
