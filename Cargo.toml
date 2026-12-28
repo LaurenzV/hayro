@@ -50,7 +50,6 @@ resvg = { version = "0.51.0" }
 flate2 = { version = "1" }
 miniz_oxide = { version = "0.9", default-features = false, features = ["with-alloc"] }
 zlib-rs = { version = "0.6.8", default-features = false, features = ["rust-allocator"] }
-phf = { version = "0.14", default-features = false }
 moxcms = { version = "0.9.3" }
 rustc-hash = { version = "2" }
 siphasher = "1"
