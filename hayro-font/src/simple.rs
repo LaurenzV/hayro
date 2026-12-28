@@ -1,9 +1,11 @@
+use crate::GlyphId;
 use crate::generated::{mac_expert, mac_os_roman, mac_roman, standard, win_ansi};
 use hayro_cmap::{BfString, CMap};
 use hayro_syntax::object::dict::keys::*;
 use hayro_syntax::object::dict::names::*;
 use hayro_syntax::object::{Array, Dict, Name, Object};
 use rustc_hash::FxHashMap;
+use std::cell::OnceCell;
 
 #[derive(Debug)]
 pub(crate) struct SimpleEncoding {
@@ -69,6 +71,19 @@ impl SimpleEncoding {
             Encoding::BuiltIn => builtin(),
             base => base.map_code(code),
         }
+    }
+}
+
+#[derive(Debug)]
+pub(crate) struct GlyphMap(Box<[OnceCell<GlyphId>; 256]>);
+
+impl GlyphMap {
+    pub(crate) fn new() -> Self {
+        Self(Box::new([const { OnceCell::new() }; 256]))
+    }
+
+    pub(crate) fn get(&self, code: u8, lookup: impl FnOnce() -> GlyphId) -> GlyphId {
+        *self.0[usize::from(code)].get_or_init(lookup)
     }
 }
 

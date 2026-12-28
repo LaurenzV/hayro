@@ -3,7 +3,7 @@ use crate::glyph_name::{glyph_name_to_unicode, normalized_glyph_name};
 use crate::outline::OutlineSource;
 use crate::program::FontProgram;
 use crate::read_to_unicode;
-use crate::simple::{SimpleEncoding, Widths, non_nul_to_unicode};
+use crate::simple::{GlyphMap, SimpleEncoding, Widths, non_nul_to_unicode};
 use crate::standard_font::{StandardFont, StandardKind, select_standard_font};
 use crate::{FontLoader, ProgramLoader};
 use hayro_cmap::{BfString, CMap};
@@ -99,6 +99,7 @@ struct EmbeddedKind {
     encoding: SimpleEncoding,
     widths: Widths,
     standard_font: Option<StandardFont>,
+    code_to_glyph: GlyphMap,
 }
 
 impl EmbeddedKind {
@@ -118,6 +119,7 @@ impl EmbeddedKind {
             encoding,
             widths,
             standard_font,
+            code_to_glyph: GlyphMap::new(),
         })
     }
 
@@ -128,6 +130,10 @@ impl EmbeddedKind {
     }
 
     fn map_code(&self, code: u8) -> GlyphId {
+        self.code_to_glyph.get(code, || self.lookup_glyph(code))
+    }
+
+    fn lookup_glyph(&self, code: u8) -> GlyphId {
         match self.encoding.glyph_name(code, || None) {
             Some(name) => self.glyph_by_name(name),
             // Deliberately uses the CFF encoding of OpenType programs instead of their `cmap`.
