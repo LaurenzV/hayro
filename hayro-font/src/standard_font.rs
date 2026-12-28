@@ -99,22 +99,21 @@ impl StandardFont {
 
         name = normalized_glyph_name(name);
 
-        match self {
-            Self::Helvetica => metrics::HELVETICA.get(name).copied(),
-            Self::HelveticaBold => metrics::HELVETICA_BOLD.get(name).copied(),
-            Self::HelveticaOblique => metrics::HELVETICA_OBLIQUE.get(name).copied(),
-            Self::HelveticaBoldOblique => metrics::HELVETICA_BOLD_OBLIQUE.get(name).copied(),
-            Self::Courier => metrics::COURIER.get(name).copied(),
-            Self::CourierBold => metrics::COURIER_BOLD.get(name).copied(),
-            Self::CourierOblique => metrics::COURIER_OBLIQUE.get(name).copied(),
-            Self::CourierBoldOblique => metrics::COURIER_BOLD_OBLIQUE.get(name).copied(),
-            Self::TimesRoman => metrics::TIMES_ROMAN.get(name).copied(),
-            Self::TimesBold => metrics::TIMES_BOLD.get(name).copied(),
-            Self::TimesItalic => metrics::TIMES_ITALIC.get(name).copied(),
-            Self::TimesBoldItalic => metrics::TIMES_BOLD_ITALIC.get(name).copied(),
-            Self::ZapfDingBats => metrics::ZAPF_DING_BATS.get(name).copied(),
-            Self::Symbol => metrics::SYMBOL.get(name).copied(),
-        }
+        let column = match self {
+            Self::Courier | Self::CourierBold | Self::CourierOblique | Self::CourierBoldOblique => {
+                return metrics::LATIN.contains_key(name).then_some(600.0);
+            }
+            Self::Helvetica | Self::HelveticaOblique => 0,
+            Self::HelveticaBold | Self::HelveticaBoldOblique => 1,
+            Self::TimesRoman => 2,
+            Self::TimesBold => 3,
+            Self::TimesItalic => 4,
+            Self::TimesBoldItalic => 5,
+            Self::ZapfDingBats => return metrics::ZAPF_DING_BATS.get(name).copied(),
+            Self::Symbol => return metrics::SYMBOL.get(name).copied(),
+        };
+
+        Some(f32::from(metrics::LATIN.get(name)?[column]))
     }
 
     pub(crate) fn from_style(family: StandardFontFamily, is_bold: bool, is_italic: bool) -> Self {
