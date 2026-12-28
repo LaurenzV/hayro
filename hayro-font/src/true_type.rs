@@ -1,6 +1,6 @@
 use crate::FontLoader;
 use crate::GlyphId;
-use crate::generated::{mac_os_roman, mac_roman};
+use crate::generated::mac_roman;
 use crate::glyph_name::{glyph_name_to_char, glyph_name_to_unicode, unicode_from_name};
 use crate::outline::{OutlineFontData, OutlineSource};
 use crate::program::{CmapPlatform, CmapSubtable, FontProgram, ProgramKind};
@@ -202,8 +202,7 @@ impl EmbeddedKind {
             unicode
                 .and_then(|c| find(CmapPlatform::Windows, 1, u32::from(c)))
                 .or_else(|| {
-                    let mac_code =
-                        mac_os_roman::get_inverse(name).or_else(|| mac_roman::get_inverse(name))?;
+                    let mac_code = mac_roman::get_inverse(name)?;
                     find(CmapPlatform::Macintosh, 0, u32::from(mac_code))
                 })
                 .or_else(|| self.program.glyph_by_name(name))
