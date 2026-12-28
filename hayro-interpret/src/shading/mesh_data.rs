@@ -1,8 +1,6 @@
 use crate::color::ColorComponents;
-use crate::function::interpolate;
 use crate::shading::raster::canvas;
 use crate::shading::{Patch, Triangle, TriangleVertex};
-use crate::util::Float32Ext;
 use hayro_syntax::bit_reader::BitReader;
 use kurbo::Point;
 use smallvec::smallvec;
@@ -12,8 +10,6 @@ pub(crate) struct MeshReader<'a> {
     bp_coord: u8,
     bp_comp: u8,
     bpf: u8,
-    coord_max: f32,
-    comp_max: f32,
     x_range: [f32; 2],
     y_range: [f32; 2],
     color_decode: &'a [f32],
@@ -36,8 +32,6 @@ impl<'a> MeshReader<'a> {
             bp_coord,
             bp_comp,
             bpf,
-            coord_max: 2.0_f32.powi(bp_coord as i32) - 1.0,
-            comp_max: 2.0_f32.powi(bp_comp as i32) - 1.0,
             x_range: [*x_min, *x_max],
             y_range: [*y_min, *y_max],
             color_decode,
@@ -50,20 +44,20 @@ impl<'a> MeshReader<'a> {
     }
 
     fn point(&mut self) -> Option<Point> {
-        let x = self.coord(self.x_range)?;
-        let y = self.coord(self.y_range)?;
-        Some(Point::new(x as f64, y as f64))
+        let x = self.sample(self.bp_coord, self.x_range)?;
+        let y = self.sample(self.bp_coord, self.y_range)?;
+        Some(Point::new(x, y))
     }
 
     fn colors(&mut self) -> Option<ColorComponents> {
-        let mut colors = smallvec![];
-        if self.has_function {
-            let range = [*self.color_decode.first()?, *self.color_decode.get(1)?];
-            colors.push(self.component(range)?);
+        let decode = if self.has_function {
+            self.color_decode.get(..2)?
         } else {
-            for range in self.color_decode.as_chunks::<2>().0 {
-                colors.push(self.component(*range)?);
-            }
+            self.color_decode
+        };
+        let mut colors = smallvec![];
+        for &range in decode.as_chunks::<2>().0 {
+            colors.push(self.sample(self.bp_comp, range)? as f32);
         }
         Some(colors)
     }
@@ -76,14 +70,15 @@ impl<'a> MeshReader<'a> {
         Some(TriangleVertex { point, colors })
     }
 
-    fn coord(&mut self, [min, max]: [f32; 2]) -> Option<f32> {
-        let n = self.reader.read(self.bp_coord)?;
-        Some(interpolate(n as f32, 0.0, self.coord_max, min, max))
-    }
-
-    fn component(&mut self, [min, max]: [f32; 2]) -> Option<f32> {
-        let n = self.reader.read(self.bp_comp)?;
-        Some(interpolate(n as f32, 0.0, self.comp_max, min, max))
+    fn sample(&mut self, bits: u8, range: [f32; 2]) -> Option<f64> {
+        let sample = self.reader.read(bits)?;
+        let limit = ((1_u64 << bits) - 1) as u32;
+        let [start, end] = range.map(f64::from);
+        Some(match sample {
+            0 => start,
+            n if n == limit => end,
+            n => start + f64::from(n) * (end - start) / f64::from(limit),
+        })
     }
 }
 
@@ -114,7 +109,7 @@ pub(crate) fn read_free_form_triangles(
         };
 
         let [p0, p1, p2] = &vertices;
-        if !nearly_same(p0.point, p1.point) && !nearly_same(p1.point, p2.point) {
+        if p0.point != p1.point && p1.point != p2.point && p0.point != p2.point {
             triangles.push(Triangle {
                 vertices: vertices.clone(),
             });
@@ -278,13 +273,9 @@ fn extend_bounds(bounds: &mut Option<kurbo::Rect>, rect: kurbo::Rect) {
     *bounds = Some(bounds.map_or(rect, |bounds| bounds.union(rect)));
 }
 
-fn nearly_same(a: Point, b: Point) -> bool {
-    (a.x as f32).is_nearly_equal(b.x as f32) && (a.y as f32).is_nearly_equal(b.y as f32)
-}
-
 #[cfg(test)]
 mod tests {
-    use super::{MeshReader, read_lattice_triangles};
+    use super::{MeshReader, read_free_form_triangles, read_lattice_triangles};
 
     const DECODE: [f32; 6] = [0.0, 100.0, 0.0, 100.0, 0.0, 1.0];
 
@@ -296,5 +287,32 @@ mod tests {
     fn lattice_rejects_rows_of_fewer_than_two_vertices() {
         assert!(read_lattice_triangles(mesh(&[]), 0).is_none());
         assert!(read_lattice_triangles(mesh(&[0; 3]), 1).is_none());
+    }
+
+    #[test]
+    fn free_form_mesh_keeps_adjacent_samples_after_a_degenerate_triangle() {
+        let y = 1_u32 << 31;
+        let mut data = Vec::new();
+        for (flag, x, y) in [(0, 0, y), (0, u32::MAX, y), (0, 0, y), (1, 0, y + 1)] {
+            data.push(flag);
+            data.extend(x.to_be_bytes());
+            data.extend(y.to_be_bytes());
+            data.push(255);
+        }
+
+        let decode = [0., 1., 1., 0., 0., 1.];
+        let mesh = MeshReader::new(&data, 32, 8, 8, &decode, false).unwrap();
+        let (triangles, _) = read_free_form_triangles(mesh).unwrap();
+        assert_eq!(triangles.len(), 1);
+        let [a, b, c] = &triangles[0].vertices;
+        assert_eq!([a.point.x, b.point.x, c.point.x], [1., 0., 0.]);
+        assert!(c.point.y < b.point.y);
+    }
+
+    #[test]
+    fn maximum_color_sample_decodes_to_the_endpoint() {
+        let decode = [0., 1., 0., 1., -f32::MAX, 1.];
+        let mut mesh = MeshReader::new(&[255], 8, 8, 0, &decode, false).unwrap();
+        assert_eq!(mesh.colors().unwrap().as_slice(), &[1.]);
     }
 }
