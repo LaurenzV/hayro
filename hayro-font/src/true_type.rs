@@ -5,7 +5,7 @@ use crate::glyph_name::{glyph_name_to_unicode, unicode_from_name};
 use crate::outline::{OutlineFontData, OutlineSource};
 use crate::program::{CmapPlatform, CmapSubtable, FontProgram, ProgramKind};
 use crate::query::FontFlags;
-use crate::simple::{Encoding, SimpleEncoding, Widths};
+use crate::simple::{Encoding, GlyphMap, SimpleEncoding, Widths};
 use crate::standard_font::{StandardFont, StandardKind, select_standard_font};
 use crate::{read_to_unicode, strip_subset_prefix};
 use hayro_cmap::{BfString, CMap};
@@ -106,7 +106,7 @@ struct EmbeddedKind {
     widths: Widths,
     font_flags: FontFlags,
     encoding: SimpleEncoding,
-    code_to_glyph: Box<[GlyphId; 256]>,
+    code_to_glyph: GlyphMap,
     postscript_name: Option<String>,
     is_zapf_dingbats: bool,
 }
@@ -132,22 +132,15 @@ impl EmbeddedKind {
             Some((StandardFont::ZapfDingBats, _))
         );
 
-        let mut kind = Self {
+        Some(Self {
             program,
             widths,
             font_flags,
             encoding,
-            code_to_glyph: Box::new([GlyphId::NOTDEF; 256]),
+            code_to_glyph: GlyphMap::new(),
             postscript_name,
             is_zapf_dingbats,
-        };
-        let program = kind.program.clone();
-        let subtables = program.cmap_subtables();
-        kind.code_to_glyph = Box::new(std::array::from_fn(|code| {
-            kind.lookup_glyph(code as u8, &subtables)
-        }));
-
-        Some(kind)
+        })
     }
 
     fn is_non_symbolic(&self) -> bool {
@@ -162,7 +155,7 @@ impl EmbeddedKind {
     }
 
     fn map_code(&self, code: u8) -> GlyphId {
-        self.code_to_glyph[code as usize]
+        self.code_to_glyph.get(code, || self.lookup_glyph(code))
     }
 
     fn char_code_to_unicode(&self, code: u8) -> Option<BfString> {
@@ -181,7 +174,7 @@ impl EmbeddedKind {
             .and_then(|name| glyph_name_to_unicode(name, self.is_zapf_dingbats))
     }
 
-    fn lookup_glyph(&self, code: u8, subtables: &[CmapSubtable<'_>]) -> GlyphId {
+    fn lookup_glyph(&self, code: u8) -> GlyphId {
         // Some PDFs mistakenly embed an OpenType font with CFF outlines.
         if self.program.has_cff_outlines() {
             return self
@@ -194,10 +187,10 @@ impl EmbeddedKind {
             subtable.map(code).filter(|glyph| *glyph != GlyphId::NOTDEF)
         };
         let find = |platform: CmapPlatform, encoding: u16, code: u32| {
-            subtables
-                .iter()
+            self.program
+                .cmap_subtables()
                 .filter(|s| s.platform() == platform && s.encoding_id() == encoding)
-                .find_map(|s| map(s, code))
+                .find_map(|s| map(&s, code))
         };
 
         let glyph = if self.is_non_symbolic() {
@@ -219,13 +212,15 @@ impl EmbeddedKind {
                 .or_else(|| self.program.glyph_by_name(name))
                 .or_else(|| glyph_num_string(name).map(GlyphId::new))
         } else {
-            subtables
-                .iter()
+            self.program
+                .cmap_subtables()
                 .find_map(|s| match (s.platform(), s.encoding_id()) {
                     (CmapPlatform::Windows, 0 | 1) => [0x0000_u32, 0xF000, 0xF100, 0xF200]
                         .into_iter()
-                        .find_map(|offset| map(s, u32::from(code) + offset)),
-                    (CmapPlatform::Macintosh | CmapPlatform::Unicode, 0) => map(s, u32::from(code)),
+                        .find_map(|offset| map(&s, u32::from(code) + offset)),
+                    (CmapPlatform::Macintosh | CmapPlatform::Unicode, 0) => {
+                        map(&s, u32::from(code))
+                    }
                     _ => None,
                 })
         };

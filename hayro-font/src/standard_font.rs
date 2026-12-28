@@ -4,7 +4,7 @@ use crate::generated::{glyph_names, metrics, standard, symbol, zapf_dings};
 use crate::glyph_name::{glyph_name_to_unicode, normalized_glyph_name};
 use crate::outline::OutlineSource;
 use crate::program::FontProgram;
-use crate::simple::{SimpleEncoding, Widths};
+use crate::simple::{GlyphMap, SimpleEncoding, Widths};
 use crate::{FallbackFontQuery, FontQuery, stretch_factor, strip_subset_prefix};
 use hayro_cmap::BfString;
 use hayro_syntax::object::dict::keys::{BASE_FONT, FONT_DESC, FONT_WEIGHT, ITALIC_ANGLE, WIDTHS};
@@ -167,7 +167,7 @@ pub(crate) struct StandardKind {
     encoding: SimpleEncoding,
     widths: Widths,
     fallback: bool,
-    code_to_glyph: Box<[GlyphId; 256]>,
+    code_to_glyph: GlyphMap,
 }
 
 impl StandardKind {
@@ -209,17 +209,14 @@ impl StandardKind {
 
         let program = loader.resolve(&FontQuery::Standard(base_font));
 
-        let mut kind = Self {
+        Some(Self {
             base_font,
             program,
             widths,
-            code_to_glyph: Box::new([GlyphId::NOTDEF; 256]),
+            code_to_glyph: GlyphMap::new(),
             fallback,
             encoding,
-        };
-        kind.code_to_glyph = Box::new(std::array::from_fn(|code| kind.lookup_glyph(code as u8)));
-
-        Some(kind)
+        })
     }
 
     pub(crate) fn source(&self) -> OutlineSource {
@@ -230,7 +227,7 @@ impl StandardKind {
     }
 
     pub(crate) fn map_code(&self, code: u8) -> GlyphId {
-        self.code_to_glyph[code as usize]
+        self.code_to_glyph.get(code, || self.lookup_glyph(code))
     }
 
     pub(crate) fn glyph_stretch(&self, glyph: GlyphId, code: u8) -> f64 {
