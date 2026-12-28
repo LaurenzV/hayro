@@ -702,7 +702,7 @@ fn populate_from_xref_stream<'a>(
 
     let [f1_len, f2_len, f3_len] = stream.dict().get::<[u8; 3]>(W)?;
 
-    if f2_len == 0 || f2_len > size_of::<u64>() as u8 {
+    if f2_len == 0 {
         return None;
     }
 
@@ -801,14 +801,9 @@ fn xref_stream_subsection<'a>(
 }
 
 fn xref_stream_num(data: &[u8]) -> Option<u32> {
-    if data.is_empty() || data.len() > size_of::<u64>() {
-        return None;
-    }
-
-    let num = data
-        .iter()
-        .fold(0, |num, byte| (num << 8) | u64::from(*byte));
-    u32::try_from(num).ok()
+    data.iter().try_fold(0_u32, |num, byte| {
+        num.checked_mul(256)?.checked_add(u32::from(*byte))
+    })
 }
 
 fn populate_from_xref_table<'a>(
@@ -1219,7 +1214,7 @@ mod tests {
 
     #[test]
     fn xref_stream_subsection_reads_all_offset_widths() {
-        for width in 2..=8 {
+        for width in 2..=12 {
             let mut data = vec![0; width + 1];
             data[0] = 1;
             data[width - 1..].copy_from_slice(&[0x12, 0x34]);
