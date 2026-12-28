@@ -1,24 +1,34 @@
-use crate::generated::{glyph_names, tex_glyph_names, zapf_dings};
+use crate::generated::{additional_glyph_names, tex_glyph_names};
 use hayro_cmap::BfString;
+use skrifa::raw::ps::agl;
 
 pub(crate) fn glyph_name_to_unicode(name: &str, is_zapf_dingbats: bool) -> Option<BfString> {
     let mut out = String::new();
 
     for component in glyph_name_base(name).split('_') {
-        if is_zapf_dingbats && let Some(c) = zapf_dings::glyph_name_to_unicode(component) {
+        if !is_zapf_dingbats && is_dingbat_name(component) {
+            continue;
+        }
+
+        if let Some(c) = additional_glyph_names::get(component) {
             out.push(c);
-        } else if let Some(unicode_str) =
-            glyph_names::get(component).or_else(|| tex_glyph_names::get(component))
-        {
+        } else if let Some(unicode_str) = tex_glyph_names::get(component) {
             out.push_str(unicode_str);
-        } else if let Some(unicode_str) = uni_component(component) {
-            out.push_str(&unicode_str);
-        } else if let Some(c) = u_component(component) {
-            out.push(c);
+        } else {
+            out.extend(agl::name_to_chars(component));
         }
     }
 
     BfString::from_string(out)
+}
+
+pub(crate) fn glyph_name_to_char(name: &str) -> Option<char> {
+    // `agl` maps variants such as `A.alt` to the character of their base glyph.
+    if name.contains('.') || is_dingbat_name(name) {
+        return None;
+    }
+
+    agl::name_to_char(name).or_else(|| additional_glyph_names::get(name))
 }
 
 pub(crate) fn unicode_from_name(name: &str) -> Option<char> {
@@ -41,46 +51,15 @@ pub(crate) fn glyph_name_base(name: &str) -> &str {
     name.split_once('.').map_or(name, |(base, _)| base)
 }
 
-fn uni_component(component: &str) -> Option<String> {
-    let digits = component.strip_prefix("uni")?.as_bytes();
-
-    if digits.is_empty() || digits.len() % 4 != 0 {
-        return None;
-    }
-
-    digits
-        .as_chunks::<4>()
-        .0
-        .iter()
-        .map(|group| char::from_u32(parse_uppercase_hex(group)?))
-        .collect()
-}
-
-fn u_component(component: &str) -> Option<char> {
-    let digits = component.strip_prefix('u')?.as_bytes();
-
-    if !(4..=6).contains(&digits.len()) {
-        return None;
-    }
-
-    char::from_u32(parse_uppercase_hex(digits)?)
-}
-
-fn parse_uppercase_hex(digits: &[u8]) -> Option<u32> {
-    digits.iter().try_fold(0_u32, |value, digit| {
-        let digit = match digit {
-            b'0'..=b'9' => digit - b'0',
-            b'A'..=b'F' => digit - b'A' + 10,
-            _ => return None,
-        };
-
-        Some(value * 16 + u32::from(digit))
-    })
+// `agl` includes the names of ITC Zapf Dingbats, which other fonts can use for unrelated glyphs.
+fn is_dingbat_name(name: &str) -> bool {
+    name.strip_prefix('a')
+        .is_some_and(|digits| !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()))
 }
 
 #[cfg(test)]
 mod tests {
-    use super::glyph_name_to_unicode;
+    use super::{glyph_name_to_char, glyph_name_to_unicode};
     use hayro_cmap::BfString;
 
     fn map(name: &str) -> Option<String> {
@@ -114,5 +93,23 @@ mod tests {
         assert_eq!(map("uni000A0020").as_deref(), Some("\n "));
         assert_eq!(map("u41"), None);
         assert_eq!(map("u110000"), None);
+    }
+
+    #[test]
+    fn dingbat_names() {
+        assert_eq!(map("a1"), None);
+        assert_eq!(glyph_name_to_char("a1"), None);
+        assert_eq!(
+            glyph_name_to_unicode("a1", true),
+            Some(BfString::Char('\u{2701}'))
+        );
+    }
+
+    #[test]
+    fn single_characters() {
+        assert_eq!(glyph_name_to_char("A"), Some('A'));
+        assert_eq!(glyph_name_to_char("circlecopyrt"), Some('\u{A9}'));
+        assert_eq!(glyph_name_to_char("A.alt"), None);
+        assert_eq!(glyph_name_to_char("f_i"), None);
     }
 }
