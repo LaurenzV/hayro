@@ -1,5 +1,6 @@
 //! Interprets pages with the public API of `hayro-interpret` and checks what they draw.
 
+mod annotation;
 mod color;
 mod graphics;
 mod marked_content;

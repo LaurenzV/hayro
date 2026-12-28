@@ -13,10 +13,10 @@ use crate::x_object::{FormXObject, ImageXObject, XObject, with_optional_content}
 use crate::{InterpreterWarning, RenderContent};
 use hayro_syntax::content::TypedIter;
 use hayro_syntax::content::ops::TypedInstruction;
-use hayro_syntax::object::dict::keys::{ANNOTS, AP, AS, F, N, OC, RECT};
-use hayro_syntax::object::dict::names::OFF_STATE;
+use hayro_syntax::object::dict::keys::{ANNOTS, AP, AS, F, N, OC, RECT, SUBTYPE};
+use hayro_syntax::object::dict::names::{OFF_STATE, TEXT};
 use hayro_syntax::object::{Array, Dict, Name, Number, Object, Rect, Stream, dict_or_stream};
-use hayro_syntax::page::{Page, Resources};
+use hayro_syntax::page::{Page, Resources, Rotation};
 use kurbo::{Affine, Point};
 use rustc_hash::FxHashMap;
 use smallvec::smallvec;
@@ -46,7 +46,7 @@ pub fn interpret_page<'a>(
     {
         for annot in annot_arr.filter_iter::<Dict<'_>>() {
             with_optional_content(&annot, context, |context| {
-                interpret_annotation(&annot, resources, context, device);
+                interpret_annotation(&annot, page.rotation(), resources, context, device);
             });
         }
     }
@@ -300,6 +300,7 @@ pub fn interpret<'a>(
 }
 
 const ANNOTATION_HIDDEN: u32 = 1 << 1;
+const ANNOTATION_NO_ROTATE: u32 = 1 << 4;
 const ANNOTATION_NO_VIEW: u32 = 1 << 5;
 
 fn is_color_operator(op: &TypedInstruction<'_, '_>) -> bool {
@@ -322,6 +323,7 @@ fn is_color_operator(op: &TypedInstruction<'_, '_>) -> bool {
 
 fn interpret_annotation<'a>(
     annot: &Dict<'a>,
+    page_rotation: Rotation,
     resources: &Resources<'a>,
     context: &mut Context<'a>,
     device: &mut impl Device<'a>,
@@ -352,6 +354,14 @@ fn interpret_annotation<'a>(
         ]);
 
         context.save_state();
+
+        if flags & ANNOTATION_NO_ROTATE != 0
+            || annot.get::<Name<'_>>(SUBTYPE).as_deref() == Some(TEXT)
+        {
+            let upper_left = Point::new(annot_rect.x0, annot_rect.y1);
+            context.pre_concat_affine(upright_transform(page_rotation, upper_left));
+        }
+
         context.pre_concat_affine(affine);
         context.push_root_transform();
 
@@ -361,6 +371,17 @@ fn interpret_annotation<'a>(
     } else if annot.get::<Dict<'_>>(AP).is_some() {
         (context.settings.warning_sink)(InterpreterWarning::UnresolvedAnnotationAppearance);
     }
+}
+
+fn upright_transform(page_rotation: Rotation, pivot: Point) -> Affine {
+    let rotation = match page_rotation {
+        Rotation::None => Affine::IDENTITY,
+        Rotation::Horizontal => Affine::new([0.0, 1.0, -1.0, 0.0, 0.0, 0.0]),
+        Rotation::Flipped => Affine::scale(-1.0),
+        Rotation::FlippedHorizontal => Affine::new([0.0, -1.0, 1.0, 0.0, 0.0, 0.0]),
+    };
+
+    Affine::translate(pivot.to_vec2()) * rotation * Affine::translate(-pivot.to_vec2())
 }
 
 fn appearance_stream<'a>(annot: &Dict<'a>) -> Option<Stream<'a>> {
