@@ -1,5 +1,6 @@
 //! Reading PDFs from a byte stream.
 
+use crate::rfind;
 use hayro_syntax::object::{Array, Stream};
 use hayro_syntax::{ByteStream, Pdf, PdfData};
 use std::path::{Path, PathBuf};
@@ -25,6 +26,24 @@ impl ByteStream for Counted {
         }
 
         self.1.read.fetch_add(buf.len(), Ordering::Relaxed);
+        buf.copy_from_slice(&self.0[offset..][..buf.len()]);
+        true
+    }
+}
+
+/// Fails the reads for which the function returns true, given their offset and length.
+struct Failing<F>(Vec<u8>, F);
+
+impl<F: Fn(usize, usize) -> bool + Send + Sync> ByteStream for Failing<F> {
+    fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    fn read_at(&self, offset: usize, buf: &mut [u8]) -> bool {
+        if self.1(offset, buf.len()) {
+            return false;
+        }
+
         buf.copy_from_slice(&self.0[offset..][..buf.len()]);
         true
     }
@@ -216,6 +235,45 @@ fn a_failed_read_does_not_read_the_rest() {
 }
 
 /// A PDF with these objects, 1 up, and xref entries for further objects at places in them.
+#[test]
+fn a_failed_read_does_not_hide_the_encryption() {
+    // The encryption dictionary is in the trailer of the first file, and an object in the second.
+    for name in ["password_aes_128", "password_pdfdoc_encoding"] {
+        let mut data = std::fs::read(format!("tests/pdfs/{name}.pdf")).unwrap();
+        let end = data[rfind(&data, b"startxref")..].to_vec();
+        data.extend(b"%\n".repeat(30_000));
+        data.extend(end);
+
+        for failing in 0..20 {
+            let reads = AtomicUsize::new(0);
+            let stream = Failing(data.clone(), move |_, _| {
+                reads.fetch_add(1, Ordering::Relaxed) == failing
+            });
+            let pdf = Pdf::new(PdfData::from_stream(stream));
+            assert!(pdf.is_err(), "{name} {failing}");
+        }
+    }
+}
+
+#[test]
+fn a_failed_read_of_the_whole_file_keeps_the_xref() {
+    let filler = "x".repeat(IMAGE);
+    let objects = [
+        "<</Type/Catalog/Pages 2 0 R>>".to_owned(),
+        "<</Type/Pages/Count 2/Kids[3 0 R 4 0 R]>>".to_owned(),
+        "<</Type/Page/MediaBox[0 0 50 9]>>".to_owned(),
+        "<</Type/Page/MediaBox[0 0 60 9]/Cut 1>>".to_owned(),
+        format!("({filler})"),
+    ];
+    let data = file(&objects, &["Cut 1"]);
+    let len = data.len();
+    let stream = Failing(data, move |_, read| read == len);
+    let pdf = Pdf::new(PdfData::from_stream(stream)).unwrap();
+    let objects = pdf.len();
+    assert!(pdf.page(1).is_none());
+    assert_eq!(pdf.len(), objects);
+}
+
 fn file(objects: &[String], entries: &[&str]) -> Vec<u8> {
     let mut out = "%PDF-1.4\n".to_owned();
     let mut offsets = vec![];

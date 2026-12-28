@@ -40,7 +40,8 @@ pub struct XRef {
     // Built from the objects in the file once an entry of `table` turns out to be wrong.
     repaired: OnceLock<Table>,
     decryptor: Option<Decryptor>,
-    trailer_offset: Option<usize>,
+    // The start of an xref section, and the offset of the trailer in it.
+    trailer_offset: Option<(usize, usize)>,
     root_id: ObjectIdentifier,
 }
 
@@ -168,6 +169,17 @@ impl XRef {
         let mut xref = Self::with_table(data, table);
         xref.trailer_offset = Some(trailer_offset);
         xref.set_up_decryption(password)?;
+
+        // An encrypted file must not look unencrypted because a read failed.
+        if data.is_partial()
+            && xref.decryptor.is_none()
+            && xref
+                .trailer()
+                .is_none_or(|trailer| trailer.contains_key(ENCRYPT))
+        {
+            return Err(LoadPdfError::Invalid);
+        }
+
         xref.root_id = xref
             .trailer()
             .and_then(|trailer| trailer.get_ref(ROOT))
@@ -185,10 +197,14 @@ impl XRef {
         let mut found_root = self.find_root(&scan);
 
         if self.trailer_offset.is_none() {
-            self.trailer_offset = scan.trailer_offsets.iter().copied().rfind(|offset| {
-                self.trailer_at(*offset)
-                    .is_some_and(|trailer| trailer.contains_key(ENCRYPT))
-            });
+            self.trailer_offset = scan
+                .trailer_offsets
+                .iter()
+                .map(|offset| (*offset, 0))
+                .rfind(|offset| {
+                    self.trailer_at(*offset)
+                        .is_some_and(|trailer| trailer.contains_key(ENCRYPT))
+                });
         }
 
         if self
@@ -237,7 +253,8 @@ impl XRef {
     fn find_root(&mut self, scan: &Scan) -> bool {
         let mut visited = FxHashSet::default();
         let trailer = scan.trailer_offsets.iter().rev().find_map(|offset| {
-            let root_id = self.trailer_at(*offset)?.get_ref(ROOT)?.into();
+            let offset = (*offset, 0);
+            let root_id = self.trailer_at(offset)?.get_ref(ROOT)?.into();
 
             if !visited.insert(root_id) {
                 return None;
@@ -245,7 +262,7 @@ impl XRef {
 
             let root = self.get::<Dict<'_>>(root_id)?;
 
-            root.contains_key(PAGES).then_some((*offset, root_id))
+            root.contains_key(PAGES).then_some((offset, root_id))
         });
 
         if let Some((trailer_offset, root_id)) = trailer {
@@ -304,10 +321,8 @@ impl XRef {
         self.trailer_at(self.trailer_offset?)
     }
 
-    fn trailer_at(&self, offset: usize) -> Option<Dict<'_>> {
-        let bytes = read_until(&self.data, offset, |mut r| {
-            Dict::read(&mut r, Origin::Detached).is_some()
-        })?;
+    fn trailer_at(&self, (section, offset): (usize, usize)) -> Option<Dict<'_>> {
+        let bytes = xref_section(&self.data, section)?.get(offset..)?;
 
         Dict::read(&mut Reader::new(bytes), Origin::file(self))
     }
@@ -356,7 +371,10 @@ impl XRef {
 
                 // The next offset might be wrong and cut the object short.
                 if next_offset.is_some() && !is_complete(bytes, origin, read) {
-                    bytes = self.data.as_ref().get(offset..).unwrap_or_default();
+                    let Some(all) = self.data.as_ref().get(offset..) else {
+                        return Ok(None);
+                    };
+                    bytes = all;
                 }
 
                 let mut r = Reader::new(bytes);
@@ -643,12 +661,8 @@ fn last_xref_pos(data: &PdfData) -> Option<usize> {
     }
 }
 
-/// The bytes from `pos` on, at least up to where `is_complete` holds.
-fn read_until<'a>(
-    data: &'a PdfData,
-    pos: usize,
-    is_complete: impl Fn(Reader<'a>) -> bool,
-) -> Option<&'a [u8]> {
+/// The bytes from `pos` on, at least up to the end of the xref section there.
+fn xref_section(data: &PdfData, pos: usize) -> Option<&[u8]> {
     let mut end = if data.is_partial() {
         pos.saturating_add(16 * 1024)
     } else {
@@ -656,23 +670,23 @@ fn read_until<'a>(
     };
 
     loop {
-        let bytes = data.range(pos, end)?;
+        let section = data.range(pos, end)?;
 
-        if end >= data.len() || is_complete(Reader::new(bytes)) {
-            return Some(bytes);
+        if end >= data.len() {
+            return Some(section);
+        }
+
+        let mut reader = Reader::new(section);
+        reader.skip_white_spaces_and_comments();
+
+        if read_xref_table_trailer(&mut reader.clone()).is_some()
+            || read_xref_stream(&mut reader).is_some_and(|(_, stream)| !stream.is_short())
+        {
+            return Some(section);
         }
 
         end = pos.saturating_add((end - pos).saturating_mul(8));
     }
-}
-
-fn xref_section(data: &PdfData, pos: usize) -> Option<&[u8]> {
-    read_until(data, pos, |mut r| {
-        r.skip_white_spaces_and_comments();
-
-        read_xref_table_trailer(&mut r.clone()).is_some()
-            || read_xref_stream(&mut r).is_some_and(|(_, stream)| !stream.is_short())
-    })
 }
 
 fn sorted_offsets(entries: &FxHashMap<ObjectIdentifier, EntryType>) -> Vec<usize> {
@@ -769,7 +783,7 @@ fn find_stream_end(data: &Reader<'_>) -> Option<usize> {
     }
 }
 
-fn populate_xref_impl(data: &PdfData, pos: usize, table: &mut Table) -> Option<usize> {
+fn populate_xref_impl(data: &PdfData, pos: usize, table: &mut Table) -> Option<(usize, usize)> {
     let mut visited = BTreeSet::new();
     populate_xref_impl_inner(data, pos, table, &mut visited)
 }
@@ -779,7 +793,7 @@ fn populate_xref_impl_inner(
     pos: usize,
     table: &mut Table,
     visited: &mut BTreeSet<usize>,
-) -> Option<usize> {
+) -> Option<(usize, usize)> {
     if !visited.insert(pos) {
         return None;
     }
@@ -798,7 +812,7 @@ fn populate_xref_impl_inner(
         populate_from_xref_table(data, &mut reader, table, visited)
     }?;
 
-    Some(pos + trailer_offset)
+    Some((pos, trailer_offset))
 }
 
 fn populate_from_xref_stream<'a>(
