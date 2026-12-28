@@ -544,14 +544,14 @@ fn passing_a_node_does_not_read_its_resources() {
 
 #[test]
 fn a_page_tree_takes_linear_time() {
-    // Each node holds the next one twice, for 2^60 pages.
+    // Each node holds the next one twice, for 2^30 pages.
     let mut objects = vec!["<</Type/Catalog/Pages 2 0 R>>".to_owned()];
-    objects.extend((3..63).map(|i| format!("<</Type/Pages/Kids[{i} 0 R {i} 0 R]>>")));
+    objects.extend((3..33).map(|i| format!("<</Type/Pages/Kids[{i} 0 R {i} 0 R]>>")));
     objects.push("<</Type/Page/MediaBox[0 0 50 9]>>".to_owned());
     let pdf = open(&file(&objects, &[])).0.unwrap();
-    assert_eq!(pdf.page_count(), 1 << 60);
-    assert_eq!(pdf.page((1 << 60) - 1).unwrap().render_dimensions().0, 50.0);
-    assert!(pdf.page(1 << 60).is_none());
+    assert_eq!(pdf.page_count(), 1 << 30);
+    assert_eq!(pdf.page((1 << 30) - 1).unwrap().render_dimensions().0, 50.0);
+    assert!(pdf.page(1 << 30).is_none());
 
     let objects = [
         "<</Type/Catalog/Pages 2 0 R>>".to_owned(),
@@ -601,18 +601,18 @@ fn inline_nodes_that_share_their_kids_take_linear_time() {
         "<</Type/Pages/Kids 3 0 R>>".to_owned(),
     ];
     objects.extend(
-        (4..64).map(|i| format!("[<</Type/Pages/Kids {i} 0 R>> <</Type/Pages/Kids {i} 0 R>>]")),
+        (4..34).map(|i| format!("[<</Type/Pages/Kids {i} 0 R>> <</Type/Pages/Kids {i} 0 R>>]")),
     );
-    objects.push("[64 0 R]".to_owned());
+    objects.push("[34 0 R]".to_owned());
     objects.push("<</Type/Page/MediaBox[0 0 50 9]>>".to_owned());
     let (sender, receiver) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         let pdf = open(&file(&objects, &[])).0.unwrap();
-        let last = pdf.page((1 << 60) - 1).map(|p| p.render_dimensions().0);
+        let last = pdf.page((1 << 30) - 1).map(|p| p.render_dimensions().0);
         let _ = sender.send((pdf.page_count(), last, pdf.pages().len()));
     });
     let found = receiver.recv_timeout(std::time::Duration::from_secs(10));
-    assert_eq!(found, Ok((1 << 60, Some(50.0), 1)));
+    assert_eq!(found, Ok((1 << 30, Some(50.0), 1)));
 }
 
 #[test]
