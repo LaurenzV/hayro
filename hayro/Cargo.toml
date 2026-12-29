@@ -17,8 +17,6 @@ hayro-interpret = { workspace = true }
 kurbo = { workspace = true }
 bytemuck = { workspace = true, features = ["bytemuck_derive"] }
 vello_cpu = { workspace = true }
-# We don't use `rdm` because it causes larger discrepancies between platforms.
-pic-scale = { workspace = true, features = ["neon", "sse", "avx"] }
 rustc-hash = { workspace = true }
 fearless_simd = { workspace = true }
 

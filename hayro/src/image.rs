@@ -1,11 +1,9 @@
 use crate::Renderer;
+use crate::resize::{resize_luma, resize_rgb_to_rgba};
 use fearless_simd::{Level, Select, Simd, SimdBase, SimdInto, mask8x32, u8x32, u16x16};
 use hayro_interpret::util::x_y_advances;
 use hayro_interpret::{ImageData, ImageDrawProps, LumaData, Paint};
 use kurbo::{Affine, Rect};
-use pic_scale::{
-    ImageSize, ImageStore, ImageStoreMut, PicScaleError, Resampling, ResamplingFunction, Scaler,
-};
 use std::sync::Arc;
 use vello_cpu::peniko::{Compose, Fill, ImageQuality, ImageSampler, Mix};
 use vello_cpu::{Image, ImageSource, Mask, PixelMetadata, Pixmap, peniko};
@@ -135,12 +133,13 @@ impl Renderer<'_> {
 
         let target = self.resize_target(size);
         let has_alpha = alpha.is_some();
-        let (level, scaler) = (self.global.level, &self.global.scaler);
+        let level = self.global.level;
 
+        // TODO: Pass luma and RGB images on without converting them once `vello_cpu` supports them.
         let rgba = match (image, alpha) {
             (ImageData::Luma(luma), None) => {
                 let luma = match target {
-                    Some(target) => resize_luma(scaler, &luma.data, size, target),
+                    Some(target) => resize_luma(level, &luma.data, size, target),
                     None => luma.data,
                 };
 
@@ -155,9 +154,9 @@ impl Renderer<'_> {
                     let luma = {
                         let mut luma = luma.data;
                         premultiply_with_alpha::<1>(level, &mut luma, &alpha.data);
-                        resize_luma(scaler, &luma, size, target)
+                        resize_luma(level, &luma, size, target)
                     };
-                    let resized_alpha = resize_luma(scaler, &alpha.data, size, target);
+                    let resized_alpha = resize_luma(level, &alpha.data, size, target);
                     drop(alpha);
 
                     luma.iter()
@@ -176,34 +175,32 @@ impl Renderer<'_> {
                     rgba
                 }
             },
-            (ImageData::Rgb(rgb), None) => {
-                let rgb = match target {
-                    Some(target) => resize_rgb(scaler, &rgb.data, size, target),
-                    None => rgb.data,
-                };
-
-                rgb.as_chunks::<3>()
+            (ImageData::Rgb(rgb), None) => match target {
+                Some(target) => resize_rgb_to_rgba(level, &rgb.data, size, target),
+                None => rgb
+                    .data
+                    .as_chunks::<3>()
                     .0
                     .iter()
                     .flat_map(|rgb| [rgb[0], rgb[1], rgb[2], 255])
-                    .collect()
-            }
+                    .collect(),
+            },
             (ImageData::Rgb(rgb), Some(alpha)) => match target {
                 Some(target) => {
-                    let rgb = {
+                    let mut rgba = {
                         let mut rgb = rgb.data;
                         premultiply_with_alpha::<3>(level, &mut rgb, &alpha.data);
-                        resize_rgb(scaler, &rgb, size, target)
+                        resize_rgb_to_rgba(level, &rgb, size, target)
                     };
-                    let resized_alpha = resize_luma(scaler, &alpha.data, size, target);
+                    let resized_alpha = resize_luma(level, &alpha.data, size, target);
                     drop(alpha);
 
-                    rgb.as_chunks::<3>()
-                        .0
-                        .iter()
-                        .zip(resized_alpha)
-                        .flat_map(|(rgb, a)| [rgb[0], rgb[1], rgb[2], a])
-                        .collect()
+                    for (pixel, alpha) in rgba.as_chunks_mut::<4>().0.iter_mut().zip(resized_alpha)
+                    {
+                        pixel[3] = alpha;
+                    }
+
+                    rgba
                 }
                 None => {
                     let mut rgba = rgb
@@ -229,7 +226,7 @@ impl Renderer<'_> {
         let target = self.resize_target(size);
 
         let alpha = match target {
-            Some(target) => resize_luma(&self.global.scaler, &alpha.data, size, target),
+            Some(target) => resize_luma(self.global.level, &alpha.data, size, target),
             None => alpha.data,
         };
 
@@ -360,40 +357,6 @@ impl Renderer<'_> {
         self.ctx
             .fill_rect(&Rect::new(0.0, 0.0, width as f64, height as f64));
     }
-}
-
-// Hermite has no negative weights, so resampled premultiplied color never exceeds alpha.
-pub(super) const RESAMPLING_FUNCTION: ResamplingFunction = ResamplingFunction::Hermite;
-
-fn resize_luma(scaler: &Scaler, data: &[u8], from: (u32, u32), to: (u32, u32)) -> Vec<u8> {
-    resize::<1>(data, from, to, |source, target| {
-        scaler.plan_planar_resampling(source, target)
-    })
-}
-
-fn resize_rgb(scaler: &Scaler, data: &[u8], from: (u32, u32), to: (u32, u32)) -> Vec<u8> {
-    resize::<3>(data, from, to, |source, target| {
-        scaler.plan_rgb_resampling(source, target)
-    })
-}
-
-fn resize<const N: usize>(
-    data: &[u8],
-    (src_width, src_height): (u32, u32),
-    (new_width, new_height): (u32, u32),
-    plan: impl FnOnce(ImageSize, ImageSize) -> Result<Arc<Resampling<u8, N>>, PicScaleError>,
-) -> Vec<u8> {
-    let source_size = ImageSize::new(src_width as usize, src_height as usize);
-    let target_size = ImageSize::new(new_width as usize, new_height as usize);
-    let src =
-        ImageStore::<u8, N>::from_slice(data, src_width as usize, src_height as usize).unwrap();
-    let mut out = vec![0; new_width as usize * new_height as usize * N];
-    let mut dst =
-        ImageStoreMut::<u8, N>::from_slice(&mut out, new_width as usize, new_height as usize)
-            .unwrap();
-    let plan = plan(source_size, target_size).unwrap();
-    plan.resample(&src, &mut dst).unwrap();
-    out
 }
 
 fn premultiply_with_alpha<const N: usize>(level: Level, color: &mut [u8], alpha: &[u8]) {

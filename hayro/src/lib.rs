@@ -44,7 +44,6 @@ use hayro_interpret::util::{RectExt, TransformExt, x_y_advances};
 use hayro_interpret::{BlendMode, Context, DrawMode, DrawProps, ImageDrawProps, TransparencyGroup};
 use hayro_interpret::{ClipPath, Path, interpret_page};
 use kurbo::{Affine, Rect};
-use pic_scale::Scaler;
 use rustc_hash::FxHashMap;
 use std::cell::RefCell;
 
@@ -65,6 +64,7 @@ mod image;
 mod mask;
 mod paint;
 mod path;
+mod resize;
 mod tiling;
 
 // `vello_cpu` rounds target sizes up to a multiple of 128 pixels, which must still fit into a `u16`.
@@ -220,7 +220,6 @@ struct GlobalState<'a> {
     outline_cache: &'a RefCell<OutlineCache>,
     glyph_cache: &'a RefCell<GlyphCache>,
     hinting_cache: &'a HintingCache,
-    scaler: Scaler,
     settings: RenderSettings,
 }
 
@@ -231,7 +230,6 @@ impl<'a> GlobalState<'a> {
             outline_cache: &cache.outline_cache,
             glyph_cache: &cache.glyph_cache,
             hinting_cache: &cache.hinting_cache,
-            scaler: Scaler::new(image::RESAMPLING_FUNCTION),
             settings: *settings,
         }
     }
