@@ -6,7 +6,9 @@ use crate::program::{FontProgram, ProgramKind};
 use crate::query::FontFlags;
 use crate::standard_font::{StandardMatch, select_standard_font};
 use crate::{FallbackFontQuery, FontQuery, read_to_unicode, stretch_factor, strip_subset_prefix};
-use hayro_cmap::{BfString, CMap, CharacterCollection, Cid, CidFamily, WritingMode};
+use hayro_cmap::{
+    BfString, CMap, CharacterCollection, Cid, CidFamily, CodespaceRange, WritingMode,
+};
 use hayro_syntax::object;
 use hayro_syntax::object::Dict;
 use hayro_syntax::object::Name;
@@ -16,8 +18,11 @@ use hayro_syntax::object::dict::names::*;
 use hayro_syntax::object::{Array, Object};
 use kurbo::Vec2;
 use rustc_hash::FxHashMap;
+use std::cmp::Reverse;
 use std::collections::BTreeMap;
 use std::ops::Deref;
+
+const MAX_CODESPACE_RANGES: usize = 100;
 
 #[derive(Debug)]
 pub(crate) struct Type0Font {
@@ -234,7 +239,14 @@ impl Type0Font {
             }
         }
 
-        bytes.first().copied().map(CharCode::single_byte)
+        let bytes = &bytes[..self.undefined_code_len(bytes).min(bytes.len())];
+
+        (!bytes.is_empty()).then(|| CharCode {
+            value: bytes
+                .iter()
+                .fold(0, |value, byte| (value << 8) | *byte as u32),
+            len: bytes.len() as u8,
+        })
     }
 
     pub(crate) fn origin_displacement(&self, code: CharCode) -> Vec2 {
@@ -255,6 +267,14 @@ impl Type0Font {
             UnicodeMap::ByCode(cmap) => lookup_unicode(cmap, code.value),
             UnicodeMap::ByCid(cmap) => cmap.lookup_bf_string(self.code_to_cid(code).unwrap_or(0)),
         }
+    }
+
+    fn undefined_code_len(&self, bytes: &[u8]) -> usize {
+        std::iter::successors(Some(&self.encoding), |cmap| cmap.base())
+            .flat_map(|cmap| cmap.codespace_ranges())
+            .take(MAX_CODESPACE_RANGES)
+            .max_by_key(|range| (matching_bytes(range, bytes), Reverse(range.byte_len())))
+            .map_or(1, |range| usize::from(range.byte_len()))
     }
 
     fn wants_vertical_form(&self, code: CharCode, cid: u32) -> bool {
@@ -554,6 +574,18 @@ fn read_encoding(object: &Object<'_>, cmap_resolver: &CMapResolverFn, depth: u32
     }
 }
 
+fn matching_bytes(range: &CodespaceRange, bytes: &[u8]) -> usize {
+    let start = 4 - usize::from(range.byte_len());
+    let (low, high) = (range.low().to_be_bytes(), range.high().to_be_bytes());
+
+    low[start..]
+        .iter()
+        .zip(&high[start..])
+        .zip(bytes)
+        .take_while(|&((low, high), byte)| (low..=high).contains(&byte))
+        .count()
+}
+
 fn lookup_unicode(cmap: &CMap, code: u32) -> Option<BfString> {
     cmap.lookup_bf_string(code).or_else(|| {
         // Some `ToUnicode` maps use `cidrange` instead of `bfrange` (pdfjs_issue9367).
@@ -643,5 +675,33 @@ mod tests {
         assert_eq!(glyph(4), glyph(3));
         assert_eq!(glyph(6), glyph(5));
         assert_eq!(glyph(7), GlyphId::NOTDEF);
+    }
+
+    #[test]
+    fn undefined_codes() {
+        let data = b"<< /Type /Font /Subtype /Type0 /BaseFont /Custom /Encoding /GBK2K-H \
+            /DescendantFonts [ << /Type /Font /Subtype /CIDFontType0 \
+            /CIDSystemInfo << /Registry (Adobe) /Ordering (GB1) /Supplement 0 >> >> ] >>";
+        let dict = Dict::from_bytes(data).unwrap();
+        let font_resolver: FontResolverFn = Arc::new(|_| Some(StandardFont::Helvetica.font_data()));
+        let cmap_resolver: CMapResolverFn = Arc::new(|_| {
+            Some(
+                b"3 begincodespacerange <00> <7F> <8140> <FEFE> <81308130> <FE39FE39> \
+                endcodespacerange 1 begincidchar <8141> 1 endcidchar",
+            )
+        });
+        let font = FontCache::new()
+            .font(&dict, &font_resolver, &cmap_resolver)
+            .unwrap();
+        let read = |bytes: &[u8]| font.read_code(bytes).map(|code| (code.value, code.len));
+
+        assert_eq!(read(&[0x81, 0x41, 0x81, 0x41]), Some((0x8141, 2)));
+        assert_eq!(read(&[0x41, 0x81, 0x41]), Some((0x41, 1)));
+        assert_eq!(read(&[0x81, 0x42, 0x81, 0x41]), Some((0x8142, 2)));
+        assert_eq!(read(&[0x81, 0x31, 0x81, 0x31]), Some((0x81318131, 4)));
+        assert_eq!(read(&[0x81, 0x20, 0x81, 0x41]), Some((0x8120, 2)));
+        assert_eq!(read(&[0xFF, 0x81, 0x41]), Some((0xFF, 1)));
+        assert_eq!(read(&[0x81]), Some((0x81, 1)));
+        assert_eq!(read(&[]), None);
     }
 }
