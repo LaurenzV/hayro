@@ -236,10 +236,6 @@ pub enum DecodingError {
     TooManyCodingPasses,
     /// Invalid number of bitplanes in a code-block.
     InvalidBitplaneCount,
-    /// A precinct was invalid.
-    InvalidPrecinct,
-    /// A progression iterator was invalid.
-    InvalidProgressionIterator,
 }
 
 impl fmt::Display for DecodingError {
@@ -251,10 +247,6 @@ impl fmt::Display for DecodingError {
                 write!(f, "code-block contains too many coding passes")
             }
             Self::InvalidBitplaneCount => write!(f, "invalid number of bitplanes"),
-            Self::InvalidPrecinct => write!(f, "a precinct was invalid"),
-            Self::InvalidProgressionIterator => {
-                write!(f, "a progression iterator was invalid")
-            }
         }
     }
 }

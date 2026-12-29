@@ -187,6 +187,7 @@ impl<'a> ComponentTile<'a> {
     }
 }
 
+#[derive(Clone, Copy)]
 pub(crate) struct ResolutionTile<'a> {
     pub(crate) resolution: u8,
     pub(crate) decomposition_level: u8,
@@ -263,7 +264,7 @@ impl<'a> ResolutionTile<'a> {
         self.num_precincts_x() as u64 * self.num_precincts_y() as u64
     }
 
-    pub(crate) fn precincts(&self) -> Option<impl Iterator<Item = PrecinctData>> {
+    pub(crate) fn precincts(&self) -> impl Iterator<Item = PrecinctData> {
         let num_precincts_y = self.num_precincts_y();
         let num_precincts_x = self.num_precincts_x();
 
@@ -275,8 +276,8 @@ impl<'a> ResolutionTile<'a> {
 
         // The spec only reduces PPx/PPy for code-blocks, but precincts need it too.
         if self.resolution > 0 {
-            ppx = ppx.checked_sub(1)?;
-            ppy = ppy.checked_sub(1)?;
+            ppx -= 1;
+            ppy -= 1;
 
             x_start /= 2;
             y_start /= 2;
@@ -290,7 +291,7 @@ impl<'a> ResolutionTile<'a> {
         let scale_x = u64::from(size.horizontal_resolution) << self.decomposition_level;
         let scale_y = u64::from(size.vertical_resolution) << self.decomposition_level;
 
-        let iter = (0..num_precincts_y).flat_map(move |y| {
+        (0..num_precincts_y).flat_map(move |y| {
             let y0 = y * ppy_pow2 + y_start;
             (0..num_precincts_x).map(move |x| {
                 let x0 = x * ppx_pow2 + x_start;
@@ -302,9 +303,7 @@ impl<'a> ResolutionTile<'a> {
                     idx: num_precincts_x as u64 * y as u64 + x as u64,
                 }
             })
-        });
-
-        Some(iter)
+        })
     }
 
     pub(crate) fn code_block_width(&self) -> u32 {
