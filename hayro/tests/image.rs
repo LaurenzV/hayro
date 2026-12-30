@@ -25,23 +25,19 @@ fn missing_rows() {
 }
 
 #[test]
-fn downscaled_to_whole_pixels() {
-    // 100 / 180 * 180 is slightly above 100 in single precision.
-    let row = [vec![0; 72], vec![255; 108]].concat();
-    let pdf = PdfBuilder::with_content("100 0 0 100 0 0 cm /I Do", "/XObject << /I 5 0 R >>")
+fn downscaled_without_skipped_columns() {
+    let ramp = (0..20).map(|x| x * 10).collect::<Vec<u8>>();
+    let pdf = PdfBuilder::with_content("10.2 0 0 10 0 0 cm /I Do", "/XObject << /I 5 0 R >>")
         .stream(
             5,
-            "/Subtype /Image /Width 180 /Height 180 /ColorSpace /DeviceGray /BitsPerComponent 8",
-            row.repeat(180),
+            "/Subtype /Image /Width 20 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8",
+            ramp,
         )
         .build();
     let pixmap = render(pdf);
+    let row = (1..9)
+        .map(|x| pixmap.sample(x, pixmap.height() - 5).r)
+        .collect::<Vec<_>>();
 
-    // The edge is between two pixels, so it has to look the same from both sides.
-    for offset in 0..40 {
-        let left = pixmap.sample(39 - offset, 50).r;
-        let right = pixmap.sample(40 + offset, 50).r;
-
-        assert!(left.abs_diff(255 - right) <= 1, "{left} {right}");
-    }
+    assert_eq!(row, [25, 45, 65, 85, 105, 125, 145, 165]);
 }
