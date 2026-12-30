@@ -1,9 +1,10 @@
-use crate::generated::{mac_expert, mac_os_roman, mac_roman, standard, win_ansi};
+use crate::generated::{mac_expert, mac_roman, standard, win_ansi};
 use hayro_cmap::{BfString, CMap};
 use hayro_syntax::object::dict::keys::*;
 use hayro_syntax::object::dict::names::*;
 use hayro_syntax::object::{Array, Dict, Name, Object};
 use rustc_hash::FxHashMap;
+use std::cell::OnceCell;
 
 #[derive(Debug)]
 pub(crate) struct SimpleEncoding {
@@ -69,6 +70,19 @@ impl SimpleEncoding {
             Encoding::BuiltIn => builtin(),
             base => base.map_code(code),
         }
+    }
+}
+
+#[derive(Debug)]
+pub(crate) struct CodeCache<T>(Box<[OnceCell<T>; 256]>);
+
+impl<T: Copy> CodeCache<T> {
+    pub(crate) fn new() -> Self {
+        Self(Box::new([const { OnceCell::new() }; 256]))
+    }
+
+    pub(crate) fn get(&self, code: u8, lookup: impl FnOnce() -> T) -> T {
+        *self.0[usize::from(code)].get_or_init(lookup)
     }
 }
 
@@ -141,7 +155,7 @@ impl Encoding {
         }
         match self {
             Self::Standard => standard::get(code),
-            Self::MacRoman => mac_roman::get(code).or_else(|| mac_os_roman::get(code)),
+            Self::MacRoman => mac_roman::get(code),
             Self::WinAnsi => win_ansi::get(code),
             Self::MacExpert => mac_expert::get(code),
             Self::BuiltIn => None,
