@@ -286,8 +286,8 @@ impl Renderer<'_> {
             );
         }
 
-        let limit = |len: f64| len.ceil().clamp(1.0, (u16::MAX / 2) as f64);
-        let target = (limit(size.0), limit(size.1));
+        let pixel_count = |len: f64| len.ceil().clamp(1.0, (u16::MAX / 2) as f64);
+        let target = (pixel_count(size.0), pixel_count(size.1));
         let scale = Affine::scale_non_uniform(size.0 / (target.0 * x), size.1 / (target.1 * y));
 
         Some(ResizeTarget {
