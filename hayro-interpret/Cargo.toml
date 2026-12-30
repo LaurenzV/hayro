@@ -15,7 +15,7 @@ autotests = false
 hayro-cmap = { workspace = true }
 hayro-font = { workspace = true }
 hayro-postscript = { workspace = true }
-hayro-syntax = { workspace = true, features = ["std", "images", "brotli", "unsafe"] }
+hayro-syntax = { workspace = true, features = ["std", "brotli", "unsafe"] }
 kurbo = { workspace = true }
 smallvec = { workspace = true }
 moxcms = { workspace = true, features = ["in_place"] }
@@ -28,11 +28,13 @@ hayro-test-support = { workspace = true }
 image = { workspace = true, features = ["png"] }
 
 [features]
-default = ["embed-fonts", "embed-cmaps"]
+default = ["embed-fonts", "embed-cmaps", "images"]
 # Embed a light-weight set of fonts (around 240KB) that can be used as a substitute for the 14 PDF standard fonts.
 embed-fonts = ["hayro-font/embed-fonts"]
 # Embed the 61 predefined cmaps into the binary. Adds about ~250KB of brotli-encoded data.
 embed-cmaps = ["hayro-cmap/embed-cmaps"]
+# Decode JPEG, JPEG 2000, JBIG2 and CCITT images.
+images = ["hayro-syntax/images"]
 
 [[test]]
 name = "tests"

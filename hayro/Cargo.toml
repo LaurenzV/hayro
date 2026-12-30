@@ -13,7 +13,7 @@ autotests = false
 
 [dependencies]
 ab_glyph_rasterizer = { workspace = true }
-hayro-interpret = { workspace = true }
+hayro-interpret = { workspace = true, features = ["images"] }
 kurbo = { workspace = true }
 bytemuck = { workspace = true, features = ["bytemuck_derive"] }
 vello_cpu = { workspace = true }
