@@ -259,7 +259,7 @@ mod tests {
     use crate::object::Object;
     use crate::object::{Dict, FromBytes};
     fn n(num: i32) -> Number {
-        Number::from_i32(num)
+        num.into()
     }
 
     #[test]
@@ -375,7 +375,7 @@ f
 
         match iter.next() {
             Some(TypedInstruction::NonStrokeColorNamed(NonStrokeColorNamed(nums, None))) => {
-                assert_eq!(nums.as_slice(), &[Number::from_f32(0.0)]);
+                assert_eq!(nums.as_slice(), &[Number::Real(0.0)]);
             }
             other => panic!("unexpected instruction: {other:?}"),
         }
@@ -384,11 +384,7 @@ f
             Some(TypedInstruction::StrokeColorNamed(StrokeColorNamed(nums, Some(name)))) => {
                 assert_eq!(
                     nums.as_slice(),
-                    &[
-                        Number::from_f32(1.0),
-                        Number::from_f32(1.0),
-                        Number::from_f32(1.0)
-                    ]
+                    &[Number::Real(1.0), Number::Real(1.0), Number::Real(1.0)]
                 );
                 assert_eq!(name.as_ref(), b"DeviceRgb");
             }
@@ -406,7 +402,7 @@ f
 
         match iter.next() {
             Some(TypedInstruction::NonStrokeColorNamed(NonStrokeColorNamed(nums, Some(name)))) => {
-                assert_eq!(nums.as_slice(), &[Number::from_f32(0.5); 32]);
+                assert_eq!(nums.as_slice(), &[Number::Real(0.5); 32]);
                 assert_eq!(name.as_ref(), b"P0");
             }
             other => panic!("unexpected instruction: {other:?}"),

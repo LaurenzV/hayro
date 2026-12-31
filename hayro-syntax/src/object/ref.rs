@@ -112,7 +112,7 @@ mod tests {
     #[test]
     fn display() {
         assert_eq!(format!("{}", ObjRef::new(34, 1)), "34 1 R");
-        let number = Object::Number(Number::from_i32(12));
+        let number = Object::Number(Number::Integer(12));
         assert_eq!(format!("{}", MaybeRef::NotRef(number)), "12");
     }
 
