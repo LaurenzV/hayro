@@ -34,9 +34,7 @@ impl<'a> Array<'a> {
 
     /// Returns an iterator over the entries that resolve to `T`, skipping all others.
     pub fn filter_iter<T: FromObject<'a>>(&self) -> impl Iterator<Item = T> + use<'a, T> {
-        let origin = self.origin;
-        self.raw_iter()
-            .filter_map(move |item| origin.resolve(item)?.cast())
+        self.raw_iter().filter_map(MaybeRef::resolve)
     }
 
     /// Return the raw data of the array.
@@ -120,8 +118,7 @@ impl<'a> ArrayIter<'a> {
     /// Resolve the next item and convert it to `T`.
     #[inline]
     pub fn next_as<T: FromObject<'a>>(&mut self) -> Option<T> {
-        let item = self.next()?;
-        self.origin.resolve(item)?.cast()
+        self.next()?.resolve()
     }
 }
 
@@ -140,7 +137,8 @@ impl<'a> Iterator for ArrayIter<'a> {
 #[cfg(test)]
 mod tests {
     use crate::object::Object;
-    use crate::object::r#ref::{MaybeRef, ObjRef};
+    use crate::object::ObjectIdentifier;
+    use crate::object::r#ref::MaybeRef;
     use crate::object::{Array, FromBytes};
 
     fn array_impl(data: &[u8]) -> Option<Vec<Object<'_>>> {
@@ -217,10 +215,7 @@ mod tests {
         assert!(matches!(res[0], MaybeRef::NotRef(Object::Number(_))));
         assert!(matches!(
             res[1],
-            MaybeRef::Ref(ObjRef {
-                obj_number: 34,
-                gen_number: 5
-            })
+            MaybeRef::Ref(r) if r.id() == ObjectIdentifier::new(34, 5)
         ));
         assert!(matches!(res[2], MaybeRef::NotRef(Object::Number(_))));
     }

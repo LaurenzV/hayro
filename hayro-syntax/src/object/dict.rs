@@ -1,6 +1,6 @@
 //! Dictionaries.
 
-use crate::object::{FromObject, MaybeRef, Name, ObjRef, Object, ObjectIdentifier, Origin};
+use crate::object::{FromObject, MaybeRef, Name, Object, ObjectIdentifier, Origin};
 use crate::reader::Reader;
 use crate::sync::Arc;
 use alloc::format;
@@ -49,18 +49,12 @@ impl<'a> Dict<'a> {
     /// Return the value of a key, resolving references.
     #[inline]
     pub fn get<T: FromObject<'a>>(&self, key: impl AsRef<[u8]>) -> Option<T> {
-        self.get_object(key.as_ref())?.cast()
+        self.get_raw(key)?.resolve()
     }
 
-    /// Get the object reference linked to a key.
-    pub fn get_ref(&self, key: impl AsRef<[u8]>) -> Option<ObjRef> {
-        let offset = self.offset(key.as_ref())?;
-
-        if !self.origin().has_refs() {
-            return None;
-        }
-
-        ObjRef::read(&mut Reader::new(&self.data()[offset..]))
+    /// Return the identifier of the object that the value of a key refers to.
+    pub fn get_ref(&self, key: impl AsRef<[u8]>) -> Option<ObjectIdentifier> {
+        self.get_raw(key)?.ref_id()
     }
 
     /// Return the unresolved value of a key.
@@ -187,10 +181,6 @@ impl<'a> Dict<'a> {
         Some(offsets)
     }
 
-    fn get_object(&self, key: &[u8]) -> Option<Object<'a>> {
-        self.origin().resolve(self.get_raw(key)?)
-    }
-
     fn read_at(&self, offset: usize) -> Option<MaybeRef<'a>> {
         MaybeRef::read(&mut Reader::new(&self.data()[offset..]), self.origin())
     }
@@ -282,7 +272,7 @@ mod tests {
     };
     use crate::object::string;
     use crate::object::{FromBytes, Number};
-    use crate::object::{Name, ObjRef};
+    use crate::object::{Name, ObjectIdentifier};
     use crate::reader::Reader;
 
     fn dict_impl(data: &[u8]) -> Option<Dict<'_>> {
@@ -418,8 +408,8 @@ mod tests {
             panic!("failed to parse ext g state");
         };
 
-        assert_eq!(dict.get_ref("GS2"), Some(ObjRef::new(14, 0)));
-        assert_eq!(dict.get_ref("GS3"), Some(ObjRef::new(15, 0)));
+        assert_eq!(dict.get_ref("GS2"), Some(ObjectIdentifier::new(14, 0)));
+        assert_eq!(dict.get_ref("GS3"), Some(ObjectIdentifier::new(15, 0)));
     }
 
     #[test]

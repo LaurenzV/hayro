@@ -3,7 +3,6 @@
 use crate::object::Array;
 use crate::object::Dict;
 use crate::object::Name;
-use crate::object::ObjectIdentifier;
 use crate::object::Rect;
 use crate::object::Stream;
 use crate::object::array::ArrayIter;
@@ -388,7 +387,7 @@ fn resolve_pages<'a>(
         visited.insert(id);
     }
 
-    visited_kids.extend(pages_dict.get_ref(KIDS).map(ObjectIdentifier::from));
+    visited_kids.extend(pages_dict.get_ref(KIDS));
 
     let mut stack = vec![PageTreeFrame::new(pages_dict, inherited)?];
 
@@ -400,12 +399,12 @@ fn resolve_pages<'a>(
         };
 
         let dict = match kid {
-            MaybeRef::Ref(id) => {
-                if !visited.insert(id.into()) {
+            MaybeRef::Ref(kid) => {
+                if !visited.insert(kid.id()) {
                     continue;
                 }
 
-                xref.get::<Dict<'a>>(id.into())
+                kid.resolve::<Dict<'_>>()
             }
             MaybeRef::NotRef(object) => object.cast::<Dict<'_>>(),
         };
@@ -416,7 +415,7 @@ fn resolve_pages<'a>(
 
         match dict.get::<Name<'_>>(TYPE).as_deref() {
             Some(PAGES) => {
-                let kids = dict.get_ref(KIDS).map(ObjectIdentifier::from);
+                let kids = dict.get_ref(KIDS);
 
                 if kids.is_some_and(|kids| visited_kids.contains(&kids)) {
                     continue;

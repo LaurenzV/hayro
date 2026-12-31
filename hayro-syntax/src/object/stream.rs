@@ -6,7 +6,7 @@ use crate::object::Dict;
 use crate::object::Name;
 use crate::object::dict::keys::{DECODE_PARMS, F, FILTER, LENGTH, NAME, TYPE};
 use crate::object::dict::names::{IDENTITY, XREF};
-use crate::object::{Array, Object, ObjectIdentifier};
+use crate::object::{Array, MaybeRef, Object, ObjectIdentifier};
 use crate::reader::Reader;
 use crate::trivia::is_white_space_character;
 use crate::util::find_needle;
@@ -127,10 +127,13 @@ impl<'a> Stream<'a> {
 
     pub(super) fn read(r: &mut Reader<'a>, dict: Dict<'a>) -> Option<Self> {
         // The length can't be a stream, and trying to read one could recurse endlessly.
-        let length = dict
-            .get_raw(LENGTH)
-            .and_then(|length| dict.origin().resolve_direct(length)?.cast::<u32>());
+        let length = match dict.get_raw(LENGTH) {
+            Some(MaybeRef::Ref(length)) => length.resolve_with(Object::read),
+            Some(MaybeRef::NotRef(length)) => Some(length),
+            None => None,
+        };
         let data = length
+            .and_then(|length| length.cast::<u32>())
             .and_then(|length| r.attempt(|r| read_data(r, length as usize)))
             .or_else(|| find_data(r))?;
 

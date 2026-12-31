@@ -1,5 +1,5 @@
 use crate::util::hash128;
-use hayro_syntax::object::{Array, Dict, MaybeRef, Name, Null, ObjRef, Object, Stream};
+use hayro_syntax::object::{Array, Dict, MaybeRef, Name, Null, Object, Ref, Stream};
 use hayro_syntax::page::Resources;
 use kurbo::{Affine, Rect};
 use rustc_hash::FxHashMap;
@@ -102,9 +102,9 @@ impl CacheKey for Object<'_> {
     }
 }
 
-impl CacheKey for ObjRef {
+impl CacheKey for Ref<'_> {
     fn cache_key(&self) -> u128 {
-        hash128(self)
+        hash128(&self.id())
     }
 }
 

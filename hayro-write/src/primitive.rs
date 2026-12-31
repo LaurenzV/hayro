@@ -15,10 +15,10 @@ pub(crate) trait WriteDirect {
     fn write_direct(&self, obj: Obj<'_>, _: &mut ExtractionContext<'_>);
 }
 
-impl WriteDirect for object::ObjRef {
+impl WriteDirect for object::Ref<'_> {
     fn write_direct(&self, obj: Obj<'_>, ctx: &mut ExtractionContext<'_>) {
         // A ref to a missing object would dangle in the output chunk, so write null instead.
-        match ctx.map_ref(*self) {
+        match ctx.map_ref(self.id()) {
             Some(mapped_ref) => obj.primitive(mapped_ref),
             None => obj.primitive(pdf_writer::Null),
         }
