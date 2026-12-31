@@ -1,5 +1,5 @@
 use crate::util::hash128;
-use hayro_syntax::object::{Array, Dict, MaybeRef, Name, Null, Object, Ref, Stream};
+use hayro_syntax::object::{Dict, Object, Stream};
 use hayro_syntax::page::Resources;
 use kurbo::{Affine, Rect};
 use rustc_hash::FxHashMap;
@@ -19,101 +19,35 @@ impl<T: CacheKey, U: CacheKey> CacheKey for (T, U) {
     }
 }
 
+impl CacheKey for Object<'_> {
+    fn cache_key(&self) -> u128 {
+        hash128(self)
+    }
+}
+
 impl CacheKey for Dict<'_> {
     fn cache_key(&self) -> u128 {
-        hash128(self.data())
+        hash128(self)
     }
 }
 
 impl CacheKey for Stream<'_> {
     fn cache_key(&self) -> u128 {
-        match self.obj_id() {
-            Some(obj_id) => hash128(&obj_id),
-            None => hash128(&(self.dict().data(), self.raw_data().as_ref())),
-        }
+        hash128(self)
     }
 }
 
 impl CacheKey for Resources<'_> {
     fn cache_key(&self) -> u128 {
-        hash128(
-            &[
-                &self.ext_g_states,
-                &self.fonts,
-                &self.properties,
-                &self.color_spaces,
-                &self.x_objects,
-                &self.patterns,
-                &self.shadings,
-            ]
-            .map(Dict::cache_key),
-        )
-    }
-}
-
-impl CacheKey for Null {
-    fn cache_key(&self) -> u128 {
-        hash128(self)
-    }
-}
-
-impl CacheKey for bool {
-    fn cache_key(&self) -> u128 {
-        hash128(self)
-    }
-}
-
-impl CacheKey for hayro_syntax::object::Number {
-    fn cache_key(&self) -> u128 {
-        hash128(&self.as_f64().to_bits())
-    }
-}
-
-impl CacheKey for hayro_syntax::object::String<'_> {
-    fn cache_key(&self) -> u128 {
-        hash128(self.as_ref())
-    }
-}
-
-impl CacheKey for Name<'_> {
-    fn cache_key(&self) -> u128 {
-        hash128(self)
-    }
-}
-
-impl CacheKey for Array<'_> {
-    fn cache_key(&self) -> u128 {
-        hash128(self.data())
-    }
-}
-
-impl CacheKey for Object<'_> {
-    fn cache_key(&self) -> u128 {
-        match self {
-            Object::Null(n) => n.cache_key(),
-            Object::Boolean(b) => b.cache_key(),
-            Object::Number(n) => n.cache_key(),
-            Object::String(s) => s.cache_key(),
-            Object::Name(n) => n.cache_key(),
-            Object::Dict(d) => d.cache_key(),
-            Object::Array(a) => a.cache_key(),
-            Object::Stream(s) => s.cache_key(),
-        }
-    }
-}
-
-impl CacheKey for Ref<'_> {
-    fn cache_key(&self) -> u128 {
-        hash128(&self.id())
-    }
-}
-
-impl CacheKey for MaybeRef<'_> {
-    fn cache_key(&self) -> u128 {
-        match self {
-            Self::Ref(r) => r.cache_key(),
-            Self::NotRef(o) => o.cache_key(),
-        }
+        hash128(&[
+            &self.ext_g_states,
+            &self.fonts,
+            &self.properties,
+            &self.color_spaces,
+            &self.x_objects,
+            &self.patterns,
+            &self.shadings,
+        ])
     }
 }
 

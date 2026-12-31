@@ -3,6 +3,7 @@
 use crate::object::{FromObject, MaybeRef, Object, Origin};
 use crate::reader::Reader;
 use core::fmt::{Debug, Display, Formatter};
+use core::hash::{Hash, Hasher};
 
 /// An array of PDF objects.
 #[derive(Clone)]
@@ -37,11 +38,6 @@ impl<'a> Array<'a> {
         self.raw_iter().filter_map(MaybeRef::resolve)
     }
 
-    /// Return the raw data of the array.
-    pub fn data(&self) -> &'a [u8] {
-        self.data
-    }
-
     pub(crate) fn read(r: &mut Reader<'a>, origin: Origin<'a>) -> Option<Self> {
         let bytes = r.span(|r| Self::skip(r, origin.has_refs(), 0))?;
 
@@ -74,6 +70,12 @@ impl<'a> Array<'a> {
 impl PartialEq for Array<'_> {
     fn eq(&self, other: &Self) -> bool {
         self.data == other.data
+    }
+}
+
+impl Hash for Array<'_> {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.data.hash(state);
     }
 }
 

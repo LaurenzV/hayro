@@ -2,6 +2,7 @@ use crate::object::{FromObject, Object, ObjectIdentifier, Origin};
 use crate::reader::Reader;
 use crate::xref::{ReadObject, XRef};
 use core::fmt::{Debug, Display, Formatter};
+use core::hash::{Hash, Hasher};
 
 /// A reference to an indirect object.
 #[derive(Clone, Copy)]
@@ -60,6 +61,12 @@ impl PartialEq for Ref<'_> {
     }
 }
 
+impl Hash for Ref<'_> {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.id.hash(state);
+    }
+}
+
 impl Debug for Ref<'_> {
     fn fmt(&self, f: &mut Formatter<'_>) -> core::fmt::Result {
         Display::fmt(self, f)
@@ -73,7 +80,7 @@ impl Display for Ref<'_> {
 }
 
 /// Either an object or a reference to one.
-#[derive(PartialEq)]
+#[derive(PartialEq, Hash)]
 pub enum MaybeRef<'a> {
     /// A reference to an object.
     Ref(Ref<'a>),

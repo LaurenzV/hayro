@@ -18,7 +18,7 @@ This crate forbids unsafe code via a crate-level attribute.
 use crate::cid::Type0Font;
 use crate::true_type::TrueTypeFont;
 use crate::type1::Type1Font;
-use crate::util::{CacheKey, Memo, hash128};
+use crate::util::{Memo, hash128};
 use hayro_cmap::{BfString, CMap, CMapName};
 use hayro_syntax::object::Name;
 use hayro_syntax::object::dict::keys::SUBTYPE;
@@ -73,7 +73,7 @@ impl<'a> FontCache<'a> {
         font_resolver: &FontResolverFn,
         cmap_resolver: &CMapResolverFn,
     ) -> Option<Font<'a>> {
-        self.0.fonts.get_or_insert_with(dict.cache_key(), || {
+        self.0.fonts.get_or_insert_with(hash128(&dict), || {
             let loader = FontLoader {
                 programs: self.program_loader(font_resolver),
                 cmap_resolver,
@@ -388,7 +388,7 @@ struct ProgramLoader<'l> {
 
 impl ProgramLoader<'_> {
     fn load(&self, stream: &Stream<'_>) -> Option<FontProgram> {
-        let key = hash128(&("font program", stream.cache_key()));
+        let key = hash128(&("font program", stream));
 
         self.cache.get_or_insert_with(key, || {
             FontProgram::new(Arc::new(stream.decoded_data().ok()?.into_owned()), 0)

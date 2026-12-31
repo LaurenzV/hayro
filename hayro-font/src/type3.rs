@@ -1,7 +1,7 @@
 use crate::GlyphId;
 use crate::glyph_name::glyph_name_to_unicode;
 use crate::simple::{SimpleEncoding, Widths, non_nul_to_unicode};
-use crate::util::{CacheKey, hash128};
+use crate::util::hash128;
 use crate::{CMapResolverFn, UNITS_PER_EM, read_to_unicode};
 use hayro_cmap::{BfString, CMap};
 use hayro_syntax::object::dict::keys::{CHAR_PROCS, FONT_MATRIX, RESOURCES};
@@ -148,7 +148,7 @@ impl<'a> Type3Font<'a> {
     }
 
     fn cache_key(&self) -> u128 {
-        self.dict.cache_key()
+        hash128(&self.dict)
     }
 
     fn code_to_ps_name(&self, code: u8) -> Option<&[u8]> {

@@ -13,6 +13,7 @@ use crate::util::find_needle;
 use alloc::borrow::Cow;
 use alloc::vec::Vec;
 use core::fmt::{Debug, Display, Formatter};
+use core::hash::{Hash, Hasher};
 
 /// A stream of arbitrary data.
 #[derive(Clone)]
@@ -195,6 +196,19 @@ impl<'a> Stream<'a> {
 impl PartialEq for Stream<'_> {
     fn eq(&self, other: &Self) -> bool {
         self.dict == other.dict && self.data == other.data
+    }
+}
+
+impl Hash for Stream<'_> {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        let id = self.obj_id();
+        id.hash(state);
+
+        // An indirect object is already identified by its number.
+        if id.is_none() {
+            self.dict.hash(state);
+            self.data.hash(state);
+        }
     }
 }
 

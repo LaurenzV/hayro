@@ -32,7 +32,7 @@ pub mod dict;
 pub mod stream;
 
 /// A primitive PDF object.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Hash)]
 pub enum Object<'a> {
     /// A null object.
     Null(Null),
