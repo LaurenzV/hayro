@@ -13,50 +13,38 @@ const MAX_EXACT_MANTISSA: u64 = 1 << 53;
 
 /// A number.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Number(pub(crate) InternalNumber);
+pub enum Number {
+    /// An integer.
+    Integer(i64),
+    /// A real number.
+    Real(f64),
+}
 
 impl Number {
-    /// The number zero.
-    pub const ZERO: Self = Self::from_i32(0);
-    /// The number one.
-    pub const ONE: Self = Self::from_i32(1);
-
     /// Returns the number as a f64.
-    pub fn as_f64(&self) -> f64 {
-        match self.0 {
-            InternalNumber::Real(r) => r,
-            InternalNumber::Integer(i) => i as f64,
+    pub fn as_f64(self) -> f64 {
+        match self {
+            Self::Real(r) => r,
+            Self::Integer(i) => i as f64,
         }
     }
 
     /// Returns the number as a f32.
-    pub fn as_f32(&self) -> f32 {
-        match self.0 {
-            InternalNumber::Real(r) => r as f32,
-            InternalNumber::Integer(i) => i as f32,
+    pub fn as_f32(self) -> f32 {
+        match self {
+            Self::Real(r) => r as f32,
+            Self::Integer(i) => i as f32,
         }
     }
 
     /// Returns the number as an i64.
-    pub fn as_i64(&self) -> i64 {
-        match self.0 {
-            InternalNumber::Real(r) => r as i64,
-            InternalNumber::Integer(i) => i,
+    pub fn as_i64(self) -> i64 {
+        match self {
+            Self::Real(r) => r as i64,
+            Self::Integer(i) => i,
         }
     }
 
-    /// Create a new `Number` from an f32 number.
-    pub const fn from_f32(num: f32) -> Self {
-        Self(InternalNumber::Real(num as f64))
-    }
-
-    /// Create a new `Number` from an i32 number.
-    pub const fn from_i32(num: i32) -> Self {
-        Self(InternalNumber::Integer(num as i64))
-    }
-}
-
-impl Number {
     #[inline]
     pub(crate) fn read(r: &mut Reader<'_>) -> Option<Self> {
         r.attempt(Self::read_simple)
@@ -112,11 +100,11 @@ impl Number {
         match decimal_shift {
             None => {
                 let value = mantissa as i64;
-                Some(Self(InternalNumber::Integer(if negative {
+                Some(Self::Integer(if negative {
                     value.wrapping_neg()
                 } else {
                     value
-                })))
+                }))
             }
             Some(shift) => {
                 if mantissa > MAX_EXACT_MANTISSA {
@@ -124,11 +112,7 @@ impl Number {
                 }
 
                 let value = mantissa as f64 / POWERS_OF_10.get(shift as usize)?;
-                Some(Self(InternalNumber::Real(if negative {
-                    -value
-                } else {
-                    value
-                })))
+                Some(Self::Real(if negative { -value } else { value }))
             }
         }
     }
@@ -136,18 +120,24 @@ impl Number {
 
 impl Display for Number {
     fn fmt(&self, f: &mut Formatter<'_>) -> core::fmt::Result {
-        match self.0 {
-            InternalNumber::Real(value) => write!(f, "{value:?}"),
-            InternalNumber::Integer(value) => write!(f, "{value}"),
+        match self {
+            Self::Real(value) => write!(f, "{value:?}"),
+            Self::Integer(value) => write!(f, "{value}"),
         }
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) enum InternalNumber {
-    Real(f64),
-    Integer(i64),
+macro_rules! into_number {
+    ($($t:ty => $variant:ident),* $(,)?) => {
+        $(impl From<$t> for Number {
+            fn from(value: $t) -> Self {
+                Self::$variant(value.into())
+            }
+        })*
+    };
 }
+
+into_number!(i32 => Integer, i64 => Integer, f32 => Real, f64 => Real);
 
 pub(super) fn skip(r: &mut Reader<'_>) -> Option<()> {
     let has_sign = r.forward_if(|b| b == b'+' || b == b'-').is_some();
@@ -238,7 +228,7 @@ fn read_inner(r: &mut Reader<'_>) -> Option<Number> {
     if !has_digits {
         if has_dot || (has_sign && r.peek_byte().is_some_and(|b| !is_regular_character(b))) {
             // Treat numbers like just `-`, `+` or `-.` as zero.
-            return Some(Number(InternalNumber::Integer(0)));
+            return Some(Number::Integer(0));
         }
         return None;
     }
@@ -262,11 +252,11 @@ fn read_inner(r: &mut Reader<'_>) -> Option<Number> {
     let number = core::str::from_utf8(r.range(start_offset..end_offset)?).ok()?;
 
     if !has_dot && let Ok(value) = number.parse::<i64>() {
-        return Some(Number(InternalNumber::Integer(value)));
+        return Some(Number::Integer(value));
     }
 
     let value = number.parse::<f64>().ok()?;
-    Some(Number(InternalNumber::Real(value)))
+    Some(Number::Real(value))
 }
 
 fn is_digit(byte: u8) -> bool {
@@ -284,9 +274,9 @@ mod tests {
 
     #[test]
     fn display() {
-        assert_eq!(format!("{}", Number::from_i32(10)), "10");
-        assert_eq!(format!("{}", Number::from_f32(10.0)), "10.0");
-        assert_eq!(format!("{}", Number::from_f32(10.5)), "10.5");
+        assert_eq!(format!("{}", Number::Integer(10)), "10");
+        assert_eq!(format!("{}", Number::Real(10.0)), "10.0");
+        assert_eq!(format!("{}", Number::Real(10.5)), "10.5");
     }
 
     #[test]
@@ -317,7 +307,7 @@ mod tests {
     #[test]
     fn int_min_stays_integer() {
         let number = Number::from_bytes(b"-9223372036854775808").unwrap();
-        assert_eq!(number.0, super::InternalNumber::Integer(i64::MIN));
+        assert_eq!(number, Number::Integer(i64::MIN));
         assert_eq!(number.as_i64(), i64::MIN);
     }
 

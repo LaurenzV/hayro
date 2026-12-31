@@ -253,7 +253,7 @@ mod tests {
     fn array_repr() {
         let array = Array::from_bytes(b"[34]").unwrap();
 
-        assert_eq!(format!("{array:?}"), "[Number(Number(Integer(34)))]");
+        assert_eq!(format!("{array:?}"), "[Number(Integer(34))]");
     }
 
     #[test]

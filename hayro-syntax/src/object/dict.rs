@@ -441,10 +441,7 @@ mod tests {
     fn dict_repr() {
         let dict = Dict::from_bytes(b"<< /Hi 34 >>").unwrap();
 
-        assert_eq!(
-            format!("{dict:?}"),
-            "Dict { \"Hi\": Number(Number(Integer(34))) }"
-        );
+        assert_eq!(format!("{dict:?}"), "Dict { \"Hi\": Number(Integer(34)) }");
     }
 
     #[test]
