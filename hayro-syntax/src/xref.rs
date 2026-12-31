@@ -18,6 +18,7 @@ use crate::reader::Reader;
 use crate::sync::{FxHashMap, FxHashSet, OnceLock};
 use crate::trivia::is_white_space_character;
 use crate::util::{find_needle, findr_needle};
+use alloc::borrow::Cow;
 use alloc::boxed::Box;
 use alloc::collections::BTreeSet;
 use alloc::vec;
@@ -126,12 +127,12 @@ impl XRef {
     }
 
     #[inline]
-    pub(crate) fn decrypt(
+    pub(crate) fn decrypt<'a>(
         &self,
         id: ObjectIdentifier,
-        data: &[u8],
+        data: &'a [u8],
         target: DecryptionTarget<'_>,
-    ) -> Option<Vec<u8>> {
+    ) -> Option<Cow<'a, [u8]>> {
         self.decryptor.as_ref()?.decrypt(id, data, target)
     }
 

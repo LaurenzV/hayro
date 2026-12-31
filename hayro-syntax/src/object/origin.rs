@@ -1,7 +1,7 @@
 use crate::crypto::DecryptionTarget;
 use crate::object::{ObjectIdentifier, Ref};
 use crate::xref::XRef;
-use alloc::vec::Vec;
+use alloc::borrow::Cow;
 
 /// Where an object is read from.
 #[derive(Clone, Copy, Debug)]
@@ -58,7 +58,11 @@ impl<'a> Origin<'a> {
         }
     }
 
-    pub(crate) fn decrypt(self, data: &[u8], target: DecryptionTarget<'_>) -> Option<Vec<u8>> {
+    pub(crate) fn decrypt<'b>(
+        self,
+        data: &'b [u8],
+        target: DecryptionTarget<'_>,
+    ) -> Option<Cow<'b, [u8]>> {
         match self {
             Self::File {
                 xref, id: Some(id), ..
