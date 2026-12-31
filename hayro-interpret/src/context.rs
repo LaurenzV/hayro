@@ -14,7 +14,7 @@ use crate::{
     StrokeProps,
 };
 use hayro_syntax::content::ops::Transform;
-use hayro_syntax::object::{Dict, Name, ObjectIdentifier};
+use hayro_syntax::object::{Dict, Name};
 use hayro_syntax::page::Resources;
 use hayro_syntax::xref::XRef;
 use kurbo::{Affine, Rect, Shape};
@@ -251,7 +251,7 @@ impl<'a> Context<'a> {
         self.stack.len()
     }
 
-    pub(crate) fn begin_nested_interpretation(&mut self, stream: ObjectIdentifier) -> bool {
+    pub(crate) fn begin_nested_interpretation(&mut self, stream: u128) -> bool {
         if self.active_streams.len() >= MAX_NESTED_INTERPRETATION_DEPTH
             || self.active_streams.contains(&stream)
         {
@@ -385,4 +385,4 @@ impl<'a> NestedContext<'a> {
 
 const MAX_NESTED_INTERPRETATION_DEPTH: usize = 50;
 
-type ActiveStreams = SmallVec<[ObjectIdentifier; 4]>;
+type ActiveStreams = SmallVec<[u128; 4]>;

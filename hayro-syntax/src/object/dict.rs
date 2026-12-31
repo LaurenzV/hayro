@@ -78,11 +78,6 @@ impl<'a> Dict<'a> {
             .filter_map(|(name, offset)| Some((name.clone(), self.read_at(*offset)?)))
     }
 
-    /// Return the object identifier of the dict, if it's an indirect object.
-    pub fn obj_id(&self) -> Option<ObjectIdentifier> {
-        self.origin().id()
-    }
-
     pub(crate) fn origin(&self) -> Origin<'a> {
         self.0.as_ref().map_or(Origin::Detached, |repr| repr.origin)
     }

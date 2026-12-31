@@ -45,11 +45,11 @@ impl<'a> Stream<'a> {
         &self.dict
     }
 
-    /// Return the object identifier of the stream.
-    pub fn obj_id(&self) -> ObjectIdentifier {
-        self.dict
-            .obj_id()
-            .unwrap_or_else(|| ObjectIdentifier::new(0, 0))
+    /// Return the object identifier of the stream, if it's an indirect object.
+    // TODO: Reconsider this design. Streams in a file are always indirect objects, so this is only
+    // optional because other data, like inline images, uses the same type.
+    pub fn obj_id(&self) -> Option<ObjectIdentifier> {
+        self.dict.origin().id()
     }
 
     /// Return the filters that are applied to the stream.
