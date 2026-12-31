@@ -4,11 +4,9 @@ use crate::simple::{SimpleEncoding, Widths, non_nul_to_unicode};
 use crate::util::{CacheKey, hash128};
 use crate::{CMapResolverFn, UNITS_PER_EM, read_to_unicode};
 use hayro_cmap::{BfString, CMap};
-use hayro_syntax::object::Dict;
-use hayro_syntax::object::Stream;
 use hayro_syntax::object::dict::keys::{CHAR_PROCS, FONT_MATRIX, RESOURCES};
+use hayro_syntax::object::{Dict, Name, Stream};
 use kurbo::Affine;
-use rustc_hash::FxHashMap;
 use std::rc::Rc;
 
 /// A glyph of a Type 3 font, defined by a content stream of the font.
@@ -70,7 +68,7 @@ pub struct Type3Font<'a> {
     widths: Widths,
     encoding: SimpleEncoding,
     dict: Dict<'a>,
-    char_procs: Vec<(String, Stream<'a>)>,
+    char_procs: Vec<(Name<'a>, Stream<'a>)>,
     matrix: Affine,
     to_unicode: Option<CMap>,
 }
@@ -95,18 +93,11 @@ impl<'a> Type3Font<'a> {
                 .unwrap_or([0.001, 0.0, 0.0, 0.001, 0.0, 0.0]),
         );
 
-        let mut char_procs = {
-            let mut procs = FxHashMap::default();
-            let dict = dict.get::<Dict<'_>>(CHAR_PROCS).unwrap_or_default();
-
-            for name in dict.keys() {
-                if let Some(prog) = dict.get::<Stream<'_>>(name.as_ref()) {
-                    procs.insert(name.as_str().to_string(), prog);
-                }
-            }
-
-            procs.into_iter().collect::<Vec<_>>()
-        };
+        let procs = dict.get::<Dict<'_>>(CHAR_PROCS).unwrap_or_default();
+        let mut char_procs = procs
+            .keys()
+            .filter_map(|name| Some((name.clone(), procs.get::<Stream<'_>>(&name)?)))
+            .collect::<Vec<_>>();
         // Glyph IDs are indices into `char_procs` plus one, keeping 0 for `.notdef`.
         char_procs.sort_unstable_by(|(a, _), (b, _)| a.cmp(b));
 
@@ -135,7 +126,7 @@ impl<'a> Type3Font<'a> {
             .and_then(|name| {
                 let index = self
                     .char_procs
-                    .binary_search_by(|(n, _)| n.as_str().cmp(name))
+                    .binary_search_by(|(n, _)| n.as_ref().cmp(name))
                     .ok()?;
                 Some(GlyphId::new(index as u32 + 1))
             })
@@ -152,7 +143,7 @@ impl<'a> Type3Font<'a> {
     fn char_code_to_unicode(&self, char_code: u32) -> Option<BfString> {
         non_nul_to_unicode(self.to_unicode.as_ref(), char_code).or_else(|| {
             let name = self.code_to_ps_name(u8::try_from(char_code).ok()?)?;
-            glyph_name_to_unicode(name, false)
+            glyph_name_to_unicode(str::from_utf8(name).ok()?, false)
         })
     }
 
@@ -160,8 +151,38 @@ impl<'a> Type3Font<'a> {
         self.dict.cache_key()
     }
 
-    fn code_to_ps_name(&self, code: u8) -> Option<&str> {
+    fn code_to_ps_name(&self, code: u8) -> Option<&[u8]> {
         self.encoding
-            .glyph_name(code, || (code == 0).then_some(".notdef"))
+            .glyph_name_bytes(code, || (code == 0).then_some(".notdef"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Type3Font;
+    use crate::CMapResolverFn;
+    use hayro_syntax::Pdf;
+    use hayro_syntax::object::dict::keys::FONT;
+    use hayro_syntax::object::{Dict, ObjectIdentifier};
+    use hayro_test_support::PdfBuilder;
+    use std::sync::Arc;
+
+    #[test]
+    fn glyph_names_that_are_not_utf8() {
+        let builder = PdfBuilder::new()
+            .page(
+                "/Font << /Encoding << /Differences [1 /#E4 /#F6] >> \
+                 /CharProcs << /#E4 4 0 R /#F6 5 0 R >> >>",
+            )
+            .stream(4, "", "")
+            .stream(5, "", "");
+        let pdf = Pdf::new(builder.build()).unwrap();
+        let dict = pdf.pages()[0].raw().get::<Dict<'_>>(FONT).unwrap();
+        let no_cmap: CMapResolverFn = Arc::new(|_| None);
+        let font = Type3Font::new(&dict, &no_cmap).unwrap();
+        let program = |code| font.glyph_program(font.map_code(code)).unwrap().obj_id();
+
+        assert_eq!(program(1), ObjectIdentifier::new(4, 0));
+        assert_eq!(program(2), ObjectIdentifier::new(5, 0));
     }
 }

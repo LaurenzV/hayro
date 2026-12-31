@@ -7,7 +7,7 @@ use crate::program::{CmapPlatform, CmapSubtable, FontProgram, ProgramKind};
 use crate::query::FontFlags;
 use crate::simple::{CodeCache, Encoding, SimpleEncoding, Widths};
 use crate::standard_font::{StandardFont, StandardKind, select_standard_font};
-use crate::{read_to_unicode, strip_subset_prefix};
+use crate::{font_name, read_to_unicode};
 use hayro_cmap::{BfString, CMap};
 use hayro_syntax::object::Dict;
 use hayro_syntax::object::Name;
@@ -124,9 +124,7 @@ impl EmbeddedKind {
             .and_then(|stream| loader.programs.load(&stream))
             .filter(|program| program.kind() == ProgramKind::Sfnt)?;
 
-        let postscript_name = dict
-            .get::<Name<'_>>(BASE_FONT)
-            .map(|n| strip_subset_prefix(n.as_str()).to_string());
+        let postscript_name = dict.get::<Name<'_>>(BASE_FONT).map(|n| font_name(&n));
         let is_zapf_dingbats = matches!(
             select_standard_font(dict, &descriptor),
             Some((StandardFont::ZapfDingBats, _))
