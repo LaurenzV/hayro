@@ -253,12 +253,12 @@ macro_rules! from_number {
 }
 
 from_number!(
-    u8, |n| n.as_i64().try_into().ok();
-    u16, |n| n.as_i64().try_into().ok();
-    u32, |n| n.as_i64().try_into().ok();
-    usize, |n| n.as_i64().try_into().ok();
-    i32, |n| n.as_i64().try_into().ok();
-    i64, |n| Some(n.as_i64());
+    u8, |n| n.as_i64()?.try_into().ok();
+    u16, |n| n.as_i64()?.try_into().ok();
+    u32, |n| n.as_i64()?.try_into().ok();
+    usize, |n| n.as_i64()?.try_into().ok();
+    i32, |n| n.as_i64()?.try_into().ok();
+    i64, |n| n.as_i64();
     f32, |n| Some(n.as_f32());
     f64, |n| Some(n.as_f64());
 );

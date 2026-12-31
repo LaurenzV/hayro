@@ -5,7 +5,7 @@ use crate::interpret::state::{PaintTarget, TextStateFont};
 use crate::{DrawMode, FillRule};
 use hayro_cmap::WritingMode;
 use hayro_syntax::object;
-use hayro_syntax::object::{Array, Object};
+use hayro_syntax::object::{Array, Number, Object};
 use hayro_syntax::page::Resources;
 use kurbo::{Affine, BezPath};
 
@@ -70,15 +70,15 @@ pub(crate) enum TextRenderingMode {
 }
 
 impl TextRenderingMode {
-    pub(crate) fn from_i64(mode: i64) -> Self {
-        match mode {
-            1 => Self::Stroke,
-            2 => Self::FillStroke,
-            3 => Self::Invisible,
-            4 => Self::FillAndClip,
-            5 => Self::StrokeAndClip,
-            6 => Self::FillAndStrokeAndClip,
-            7 => Self::Clip,
+    pub(crate) fn from_number(mode: Number) -> Self {
+        match mode.as_i64() {
+            Some(1) => Self::Stroke,
+            Some(2) => Self::FillStroke,
+            Some(3) => Self::Invisible,
+            Some(4) => Self::FillAndClip,
+            Some(5) => Self::StrokeAndClip,
+            Some(6) => Self::FillAndStrokeAndClip,
+            Some(7) => Self::Clip,
             _ => Self::Fill,
         }
     }

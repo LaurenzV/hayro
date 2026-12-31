@@ -28,7 +28,7 @@ impl SimpleEncoding {
 
             for obj in array.iter::<Object<'_>>() {
                 match obj {
-                    Object::Number(num) => code = num.as_i64(),
+                    Object::Number(num) => code = num.as_i64().unwrap_or(code),
                     Object::Name(name) => {
                         if let Ok(code) = code.try_into() {
                             differences.insert(code, name.as_str().to_string());
