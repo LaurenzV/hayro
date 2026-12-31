@@ -47,7 +47,7 @@ impl<'a> TypedIter<'a> {
                     &b"h"[..],
                     &b"re"[..],
                 ]
-                .contains(&op.operator.0.deref())
+                .contains(&op.operator.0)
                 {
                     None
                 } else {
@@ -110,44 +110,27 @@ impl<'b, 'a> Instruction<'b, 'a> {
 }
 
 /// A content stream operator.
-#[derive(Clone, PartialEq)]
-pub struct Operator<'a>(Name<'a>);
+#[derive(Clone, Copy, PartialEq)]
+pub struct Operator<'a>(&'a [u8]);
 
 impl<'a> Operator<'a> {
     fn read(r: &mut Reader<'a>) -> Option<Self> {
         let start = r.offset();
-        let mut escaped = false;
+        r.forward_while_1(is_regular_character)?;
 
-        while let Some(b) = r.peek_byte().filter(|b| is_regular_character(*b)) {
-            escaped |= b == b'#';
-            r.forward();
-        }
-
-        let data = r.range(start..r.offset())?;
-
-        if data.is_empty() {
-            return None;
-        }
-
-        let name = if escaped {
-            Name::new_escaped(data)?
-        } else {
-            Name::new_unescaped(data)
-        };
-
-        Some(Self(name))
+        r.range(start..r.offset()).map(Self)
     }
 }
 
 impl Debug for Operator<'_> {
     fn fmt(&self, f: &mut Formatter<'_>) -> core::fmt::Result {
-        f.write_str(&String::from_utf8_lossy(&self.0))
+        f.write_str(&String::from_utf8_lossy(self.0))
     }
 }
 
 impl Display for Operator<'_> {
     fn fmt(&self, f: &mut Formatter<'_>) -> core::fmt::Result {
-        f.write_str(&String::from_utf8_lossy(&self.0))
+        f.write_str(&String::from_utf8_lossy(self.0))
     }
 }
 
@@ -155,7 +138,7 @@ impl Deref for Operator<'_> {
     type Target = [u8];
 
     fn deref(&self) -> &Self::Target {
-        self.0.as_ref()
+        self.0
     }
 }
 
