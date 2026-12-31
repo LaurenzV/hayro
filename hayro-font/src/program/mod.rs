@@ -160,25 +160,22 @@ impl FontProgram {
             .map(GlyphId::from_skrifa)
     }
 
-    pub(crate) fn cmap_subtables(&self) -> Vec<CmapSubtable<'_>> {
+    pub(crate) fn cmap_subtables(&self) -> impl Iterator<Item = CmapSubtable<'_>> {
         let charmap = self.font().charmap();
-        charmap
-            .encodings()
-            .filter_map(|encoding| {
-                let (platform, encoding_id) = encoding.sfnt_ids()?;
-                Some(CmapSubtable {
-                    font: self.font(),
-                    platform: match platform {
-                        0 => CmapPlatform::Unicode,
-                        1 => CmapPlatform::Macintosh,
-                        3 => CmapPlatform::Windows,
-                        _ => CmapPlatform::Other,
-                    },
-                    encoding_id,
-                    encoding,
-                })
+        charmap.encodings().filter_map(move |encoding| {
+            let (platform, encoding_id) = encoding.sfnt_ids()?;
+            Some(CmapSubtable {
+                font: self.font(),
+                platform: match platform {
+                    0 => CmapPlatform::Unicode,
+                    1 => CmapPlatform::Macintosh,
+                    3 => CmapPlatform::Windows,
+                    _ => CmapPlatform::Other,
+                },
+                encoding_id,
+                encoding,
             })
-            .collect()
+        })
     }
 
     pub(crate) fn advance_width(&self, glyph: GlyphId) -> Option<f32> {

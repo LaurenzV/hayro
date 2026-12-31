@@ -1,12 +1,11 @@
 use super::mask::decode_mask;
 use super::{DecodeContext, decode_context, decode_u8_samples, fix_image_length, unpack_samples};
-use crate::color::{ColorComponents, ToLuma, ToRgb};
+use crate::color::{ToLuma, ToRgb};
 use crate::function::ActiveTransferFunction;
 use crate::x_object::image::ImageXObject;
 use crate::{ImageData, LumaData, RgbData};
 use hayro_syntax::object::Stream;
 use hayro_syntax::object::dict::keys::*;
-use smallvec::SmallVec;
 
 pub(crate) struct DecodedImage {
     pub(crate) image: ImageData,
@@ -24,13 +23,13 @@ struct ImageDecoder<'a, 'b> {
     obj: &'a ImageXObject<'b>,
     ctx: DecodeContext<'b>,
     target_dimension: Option<(u32, u32)>,
-    color_key_mask: Option<SmallVec<[u16; 4]>>,
+    color_key_mask: Option<Vec<u16>>,
 }
 
 impl<'a, 'b> ImageDecoder<'a, 'b> {
     fn new(obj: &'a ImageXObject<'b>, target_dimension: Option<(u32, u32)>) -> Option<Self> {
         let dict = obj.stream.dict();
-        let color_key_mask = dict.get::<SmallVec<[u16; 4]>>(MASK);
+        let color_key_mask = dict.get::<Vec<u16>>(MASK);
         let is_indexed = obj.color_space.as_ref().is_some_and(|cs| cs.is_indexed());
         let has_equally_sized_mask = dict.get::<u8>(SMASK_IN_DATA) == Some(1)
             || dict
@@ -214,7 +213,7 @@ impl<'a, 'b> ImageDecoder<'a, 'b> {
 
     fn resolve_matte(&self) -> Option<(LumaData, [u8; 3])> {
         let s_mask = self.obj.stream.dict().get::<Stream<'_>>(SMASK)?;
-        let matte = s_mask.dict().get::<ColorComponents>(MATTE)?;
+        let matte = s_mask.dict().get::<Vec<f32>>(MATTE)?;
 
         if matte.len() != self.ctx.color_space.num_components() as usize {
             return None;

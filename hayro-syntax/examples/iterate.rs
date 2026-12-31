@@ -1,6 +1,7 @@
 //! This example shows how you can iterate over the content stream of all pages in a PDF.
 
 use hayro_syntax::Pdf;
+use hayro_syntax::content::TypedIter;
 use std::path::PathBuf;
 
 fn main() {
@@ -17,7 +18,8 @@ fn main() {
     // content stream and print them.
     let pages = pdf.pages();
     for page in pages.iter() {
-        let mut ops = page.typed_operations();
+        let content = page.content();
+        let mut ops = TypedIter::new(&content);
 
         while let Some(op) = ops.next() {
             println!("{op}");

@@ -4,6 +4,7 @@ use alloc::vec::Vec;
 use super::DecodeSettings;
 use super::bitplane::BITPLANE_BIT_SIZE;
 use super::build::SubBandType;
+use super::progression::NextLayers;
 use crate::error::{MarkerError, Result, ValidationError, bail};
 use crate::reader::BitReader;
 
@@ -144,6 +145,16 @@ pub(crate) fn read_header<'a>(
     size_data.y_resolution_shrink_factor *= 1 << skipped_resolution_levels;
 
     let ppm_packets = ppm_packets(ppm_markers).ok_or(MarkerError::ParseFailure("PPM"))?;
+
+    // Drop changes that don't add any packets, so that not every tile has to go through them.
+    let mut next_layers =
+        NextLayers::new(MAX_RESOLUTION_COUNT + 1, num_components.into(), |_, _| true);
+
+    progression_changes.retain(|change| {
+        let mut contributes = false;
+        next_layers.claim(change, u8::MAX, |_, _, _| contributes = true);
+        contributes
+    });
 
     let header = Header {
         size_data,
@@ -830,12 +841,16 @@ fn coding_style_parameters(
 
     let mut precinct_exponents = Vec::new();
     if coding_style.has_precincts() {
-        for _ in 0..num_resolution_levels {
+        for resolution in 0..num_resolution_levels {
             let precinct_size = reader.read_byte()?;
             let width_exp = precinct_size & 0xF;
             let height_exp = precinct_size >> 4;
 
             if width_exp > MAX_PRECINCT_EXPONENT || height_exp > MAX_PRECINCT_EXPONENT {
+                return None;
+            }
+
+            if resolution > 0 && (width_exp == 0 || height_exp == 0) {
                 return None;
             }
 

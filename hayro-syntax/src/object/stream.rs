@@ -13,7 +13,6 @@ use crate::util::find_needle;
 use alloc::borrow::Cow;
 use alloc::vec::Vec;
 use core::fmt::{Debug, Display, Formatter};
-use smallvec::SmallVec;
 
 /// A stream of arbitrary data.
 #[derive(Clone)]
@@ -54,7 +53,7 @@ impl<'a> Stream<'a> {
     }
 
     /// Return the filters that are applied to the stream.
-    pub fn filters(&self) -> SmallVec<[Filter; 2]> {
+    pub fn filters(&self) -> Vec<Filter> {
         self.filters_and_params().filters
     }
 
@@ -150,8 +149,8 @@ impl<'a> Stream<'a> {
     }
 
     fn filters_and_params(&self) -> FiltersAndParams<'a> {
-        let mut collected_filters = SmallVec::new();
-        let mut collected_params = SmallVec::new();
+        let mut collected_filters = Vec::new();
+        let mut collected_params = Vec::new();
 
         if let Some(filter) = self
             .dict
@@ -285,8 +284,8 @@ pub(crate) fn skip_stream_start(r: &mut Reader<'_>) -> Option<()> {
 }
 
 struct FiltersAndParams<'a> {
-    filters: SmallVec<[Filter; 2]>,
-    params: SmallVec<[Dict<'a>; 2]>,
+    filters: Vec<Filter>,
+    params: Vec<Dict<'a>>,
 }
 
 fn read_data<'a>(r: &mut Reader<'a>, length: usize) -> Option<&'a [u8]> {

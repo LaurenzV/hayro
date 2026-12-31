@@ -12,7 +12,7 @@ exclude = ["/tests/"]
 autotests = false
 
 [dependencies]
-hayro-interpret = { workspace = true }
+hayro-interpret = { workspace = true, features = ["images"] }
 xmlwriter = { workspace = true }
 siphasher = { workspace = true }
 kurbo = { workspace = true }

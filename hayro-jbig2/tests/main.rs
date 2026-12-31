@@ -42,17 +42,20 @@ fn decode_with(
     page: &hayro_jbig2::Page<'_>,
     options: &hayro_jbig2::DecodeOptions,
 ) -> hayro_jbig2::Result<Bitmap> {
-    let bitmap = page.decode_with(options)?;
+    Ok(unpack(&page.decode_with(options)?))
+}
+
+fn unpack(bitmap: &hayro_jbig2::PageBitmap) -> Bitmap {
     let width = bitmap.width() as usize;
 
-    Ok(bitmap
+    bitmap
         .rows()
         .map(|row| {
             (0..width)
                 .map(|x| row[x / 32] & (0x8000_0000 >> (x % 32)) != 0)
                 .collect()
         })
-        .collect())
+        .collect()
 }
 
 fn check(stream: &str, reference: &str) {

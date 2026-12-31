@@ -29,13 +29,13 @@ pub(crate) mod flate {
     fn inflate(mut data: &[u8], zero_window: bool) -> Result<Vec<u8>, Vec<u8>> {
         use zlib_rs::{Inflate, InflateFlush, Status};
 
-        static ZEROS: [u8; WINDOW_SIZE] = [0; WINDOW_SIZE];
-
         // TODO: Reuse the inflater across streams instead of allocating its state for each one.
         let mut inflate = Inflate::new(false, 15);
+
         if zero_window {
-            inflate.set_dictionary(&ZEROS).ok();
+            inflate.set_dictionary(&alloc::vec![0; WINDOW_SIZE]).ok();
         }
+
         let mut out = Vec::new();
         let mut written = 0;
         let initial = data.len().clamp(512, WINDOW_SIZE);

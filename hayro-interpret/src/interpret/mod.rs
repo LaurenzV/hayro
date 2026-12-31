@@ -32,11 +32,13 @@ pub fn interpret_page<'a>(
     context: &mut Context<'a>,
     device: &mut impl Device<'a>,
 ) {
-    let resources = page.resources();
+    let resources = &page.resources();
     let render_content = context.settings.render_content;
 
     if render_content.contains(RenderContent::PAGE) {
-        interpret(page.typed_operations(), resources, context, device);
+        let content = page.content();
+
+        interpret(TypedIter::new(&content), resources, context, device);
     }
 
     if render_content.contains(RenderContent::ANNOTATIONS)

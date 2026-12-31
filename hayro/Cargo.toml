@@ -13,12 +13,10 @@ autotests = false
 
 [dependencies]
 ab_glyph_rasterizer = { workspace = true }
-hayro-interpret = { workspace = true }
+hayro-interpret = { workspace = true, features = ["images"] }
 kurbo = { workspace = true }
 bytemuck = { workspace = true, features = ["bytemuck_derive"] }
 vello_cpu = { workspace = true }
-# We don't use `rdm` because it causes larger discrepancies between platforms.
-pic-scale = { workspace = true, features = ["neon", "sse", "avx"] }
 rustc-hash = { workspace = true }
 fearless_simd = { workspace = true }
 

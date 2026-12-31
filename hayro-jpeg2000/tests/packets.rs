@@ -204,6 +204,43 @@ fn poc_start_256() {
 }
 
 #[test]
+fn poc_repeated_changes() {
+    // A 1024x1024 image with 65,536 precincts.
+    let siz = [
+        &[0, 0][..],
+        &[0, 0, 4, 0, 0, 0, 4, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+        &[0, 0, 4, 0, 0, 0, 4, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+        &[0, 1, 7, 1, 1],
+    ]
+    .concat();
+    let cod = [1, 0, 0, 1, 0, 0, 4, 4, 0, 1, 0x22];
+
+    for order in 0..5 {
+        let poc = [0, 0, 0, 1, 1, 1, order].repeat(9000);
+        let mut data = vec![0xFF, 0x4F];
+
+        for (marker, segment) in [
+            (0x51, &siz[..]),
+            (0x52, &cod),
+            (0x5C, &[0x40, 0x40]),
+            (0x5F, &poc),
+            (0x90, &[0, 0, 0, 0, 0, 0, 0, 1]),
+        ] {
+            data.extend([0xFF, marker]);
+            data.extend((segment.len() as u16 + 2).to_be_bytes());
+            data.extend(segment);
+        }
+
+        data.extend([0xFF, 0x93]);
+        data.resize(data.len() + 65_537, 0);
+        data.extend([0xFF, 0xD9]);
+
+        let image = Image::new(&data, &DecodeSettings::default()).unwrap();
+        decode_image(&image).unwrap();
+    }
+}
+
+#[test]
 fn mixed_levels_lrcp() {
     check("packets_mixed_levels_lrcp", reference("main_rgb"));
 }

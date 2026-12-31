@@ -3,7 +3,7 @@ use super::rect::IntRect;
 use super::tag_tree::TagTree;
 use super::tile::{ResolutionTile, Tile};
 use crate::cancel::Cancel;
-use crate::error::{DecodingError, Result, ValidationError};
+use crate::error::{Result, ValidationError};
 use alloc::vec;
 use core::iter;
 use core::ops::Range;
@@ -63,7 +63,6 @@ pub(crate) struct CodeBlock {
     pub(crate) missing_bit_planes: u8,
     pub(crate) number_of_coding_passes: u8,
     pub(crate) l_block: u32,
-    pub(crate) non_empty_layer_count: u8,
 }
 
 pub(crate) struct Segment<'a> {
@@ -194,10 +193,7 @@ fn build_precincts(
 ) -> Result<Range<usize>> {
     let start = storage.precincts.len();
 
-    for precinct_data in resolution_tile
-        .precincts()
-        .ok_or(DecodingError::InvalidPrecinct)?
-    {
+    for precinct_data in resolution_tile.precincts() {
         cancel.check()?;
 
         let rect = precinct_data.rect.intersect(sub_band_rect);
@@ -273,7 +269,6 @@ fn build_code_blocks(
                 l_block: 3,
                 number_of_coding_passes: 0,
                 layers: start..end,
-                non_empty_layer_count: 0,
             });
         }
     }

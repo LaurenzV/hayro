@@ -1,11 +1,9 @@
 use crate::Renderer;
+use crate::resize::{resize_luma, resize_rgb_to_rgba};
 use fearless_simd::{Level, Select, Simd, SimdBase, SimdInto, mask8x32, u8x32, u16x16};
 use hayro_interpret::util::x_y_advances;
 use hayro_interpret::{ImageData, ImageDrawProps, LumaData, Paint};
-use kurbo::{Affine, Rect};
-use pic_scale::{
-    ImageSize, ImageStore, ImageStoreMut, PicScaleError, Resampling, ResamplingFunction, Scaler,
-};
+use kurbo::{Affine, Point, Rect};
 use std::sync::Arc;
 use vello_cpu::peniko::{Compose, Fill, ImageQuality, ImageSampler, Mix};
 use vello_cpu::{Image, ImageSource, Mask, PixelMetadata, Pixmap, peniko};
@@ -135,12 +133,13 @@ impl Renderer<'_> {
 
         let target = self.resize_target(size);
         let has_alpha = alpha.is_some();
-        let (level, scaler) = (self.global.level, &self.global.scaler);
+        let level = self.global.level;
 
+        // TODO: Pass luma and RGB images on without converting them once `vello_cpu` supports them.
         let rgba = match (image, alpha) {
             (ImageData::Luma(luma), None) => {
                 let luma = match target {
-                    Some(target) => resize_luma(scaler, &luma.data, size, target),
+                    Some(target) => resize_luma(level, &luma.data, size, target.size),
                     None => luma.data,
                 };
 
@@ -155,9 +154,9 @@ impl Renderer<'_> {
                     let luma = {
                         let mut luma = luma.data;
                         premultiply_with_alpha::<1>(level, &mut luma, &alpha.data);
-                        resize_luma(scaler, &luma, size, target)
+                        resize_luma(level, &luma, size, target.size)
                     };
-                    let resized_alpha = resize_luma(scaler, &alpha.data, size, target);
+                    let resized_alpha = resize_luma(level, &alpha.data, size, target.size);
                     drop(alpha);
 
                     luma.iter()
@@ -176,34 +175,32 @@ impl Renderer<'_> {
                     rgba
                 }
             },
-            (ImageData::Rgb(rgb), None) => {
-                let rgb = match target {
-                    Some(target) => resize_rgb(scaler, &rgb.data, size, target),
-                    None => rgb.data,
-                };
-
-                rgb.as_chunks::<3>()
+            (ImageData::Rgb(rgb), None) => match target {
+                Some(target) => resize_rgb_to_rgba(level, &rgb.data, size, target.size),
+                None => rgb
+                    .data
+                    .as_chunks::<3>()
                     .0
                     .iter()
                     .flat_map(|rgb| [rgb[0], rgb[1], rgb[2], 255])
-                    .collect()
-            }
+                    .collect(),
+            },
             (ImageData::Rgb(rgb), Some(alpha)) => match target {
                 Some(target) => {
-                    let rgb = {
+                    let mut rgba = {
                         let mut rgb = rgb.data;
                         premultiply_with_alpha::<3>(level, &mut rgb, &alpha.data);
-                        resize_rgb(scaler, &rgb, size, target)
+                        resize_rgb_to_rgba(level, &rgb, size, target.size)
                     };
-                    let resized_alpha = resize_luma(scaler, &alpha.data, size, target);
+                    let resized_alpha = resize_luma(level, &alpha.data, size, target.size);
                     drop(alpha);
 
-                    rgb.as_chunks::<3>()
-                        .0
-                        .iter()
-                        .zip(resized_alpha)
-                        .flat_map(|(rgb, a)| [rgb[0], rgb[1], rgb[2], a])
-                        .collect()
+                    for (pixel, alpha) in rgba.as_chunks_mut::<4>().0.iter_mut().zip(resized_alpha)
+                    {
+                        pixel[3] = alpha;
+                    }
+
+                    rgba
                 }
                 None => {
                     let mut rgba = rgb
@@ -229,7 +226,7 @@ impl Renderer<'_> {
         let target = self.resize_target(size);
 
         let alpha = match target {
-            Some(target) => resize_luma(&self.global.scaler, &alpha.data, size, target),
+            Some(target) => resize_luma(self.global.level, &alpha.data, size, target.size),
             None => alpha.data,
         };
 
@@ -266,19 +263,36 @@ impl Renderer<'_> {
         self.ctx.set_transform(image_transform);
     }
 
-    fn resize_target(&self, (width, height): (u32, u32)) -> Option<(u32, u32)> {
-        let (x, y) = x_y_advances(self.ctx.transform());
-        let (x_scale, y_scale) = (x.length() as f32, y.length() as f32);
+    fn resize_target(&self, (width, height): (u32, u32)) -> Option<ResizeTarget> {
+        let transform = *self.ctx.transform();
+        let (x, y) = x_y_advances(&transform);
+        let (x, y) = (x.length(), y.length());
 
-        (x_scale < 1.0 || y_scale < 1.0).then(|| {
-            let scale = |len: u32, scale: f32| {
-                (len as f32 * scale)
-                    .ceil()
-                    .max(1.0)
-                    .min((u16::MAX / 2) as f32) as u32
-            };
+        if x >= 1.0 && y >= 1.0 {
+            return None;
+        }
 
-            (scale(width, x_scale), scale(height, y_scale))
+        let (width, height) = (width as f64, height as f64);
+        let mut size = (width * x, height * y);
+        let mut origin = transform * Point::ORIGIN;
+
+        if !self.in_type3_glyph {
+            let right = (transform * Point::new(width, 0.0)).round();
+            let bottom = (transform * Point::new(0.0, height)).round();
+            origin = origin.round();
+            size = (
+                right.distance(origin).round().max(1.0),
+                bottom.distance(origin).round().max(1.0),
+            );
+        }
+
+        let pixel_count = |len: f64| len.ceil().clamp(1.0, (u16::MAX / 2) as f64);
+        let target = (pixel_count(size.0), pixel_count(size.1));
+        let scale = Affine::scale_non_uniform(size.0 / (target.0 * x), size.1 / (target.1 * y));
+
+        Some(ResizeTarget {
+            size: (target.0 as u32, target.1 as u32),
+            transform: (transform * scale).with_translation(origin.to_vec2()),
         })
     }
 
@@ -286,7 +300,7 @@ impl Renderer<'_> {
         &mut self,
         mut rgba: Vec<u8>,
         (mut width, mut height): (u32, u32),
-        target: Option<(u32, u32)>,
+        target: Option<ResizeTarget>,
         interpolate: bool,
         mut may_have_transparency: bool,
     ) {
@@ -295,14 +309,12 @@ impl Renderer<'_> {
         } else {
             ImageQuality::Low
         };
-        let mut transform = Affine::IDENTITY;
+        let mut transform = *self.ctx.transform();
+        let mut area = Rect::new(0.0, 0.0, width as f64, height as f64);
 
-        if let Some((new_width, new_height)) = target {
-            transform = Affine::scale_non_uniform(
-                width as f64 / new_width as f64,
-                height as f64 / new_height as f64,
-            );
-            (width, height) = (new_width, new_height);
+        if let Some(target) = target {
+            (width, height) = target.size;
+            transform = target.transform;
 
             if self.in_type3_glyph {
                 quality = ImageQuality::High;
@@ -321,6 +333,10 @@ impl Renderer<'_> {
             }
 
             padded_image.extend(vec![0; (4 * width as usize + 16) * 2]);
+            area = area.inflate(
+                2.0 * area.width() / width as f64,
+                2.0 * area.height() / height as f64,
+            );
             width += 4;
             height += 4;
             transform *= Affine::translate((-2.0, -2.0));
@@ -339,14 +355,8 @@ impl Renderer<'_> {
             },
         );
 
-        let transform = *self.ctx.transform() * transform;
-        self.draw_pixmap(Arc::new(pixmap), quality, transform);
-    }
-
-    fn draw_pixmap(&mut self, pixmap: Arc<Pixmap>, quality: ImageQuality, transform: Affine) {
-        let (width, height) = (pixmap.width(), pixmap.height());
         let image = Image {
-            image: ImageSource::Pixmap(pixmap),
+            image: ImageSource::Pixmap(Arc::new(pixmap)),
             sampler: ImageSampler {
                 x_extend: peniko::Extend::Pad,
                 y_extend: peniko::Extend::Pad,
@@ -355,45 +365,18 @@ impl Renderer<'_> {
             },
         };
 
-        self.ctx.set_transform(transform);
-        self.ctx.set_paint(image);
         self.ctx
-            .fill_rect(&Rect::new(0.0, 0.0, width as f64, height as f64));
+            .set_paint_transform(self.ctx.transform().inverse() * transform);
+        self.ctx.set_paint(image);
+        self.ctx.fill_rect(&area);
+        self.ctx.set_paint_transform(Affine::IDENTITY);
     }
 }
 
-// Hermite has no negative weights, so resampled premultiplied color never exceeds alpha.
-pub(super) const RESAMPLING_FUNCTION: ResamplingFunction = ResamplingFunction::Hermite;
-
-fn resize_luma(scaler: &Scaler, data: &[u8], from: (u32, u32), to: (u32, u32)) -> Vec<u8> {
-    resize::<1>(data, from, to, |source, target| {
-        scaler.plan_planar_resampling(source, target)
-    })
-}
-
-fn resize_rgb(scaler: &Scaler, data: &[u8], from: (u32, u32), to: (u32, u32)) -> Vec<u8> {
-    resize::<3>(data, from, to, |source, target| {
-        scaler.plan_rgb_resampling(source, target)
-    })
-}
-
-fn resize<const N: usize>(
-    data: &[u8],
-    (src_width, src_height): (u32, u32),
-    (new_width, new_height): (u32, u32),
-    plan: impl FnOnce(ImageSize, ImageSize) -> Result<Arc<Resampling<u8, N>>, PicScaleError>,
-) -> Vec<u8> {
-    let source_size = ImageSize::new(src_width as usize, src_height as usize);
-    let target_size = ImageSize::new(new_width as usize, new_height as usize);
-    let src =
-        ImageStore::<u8, N>::from_slice(data, src_width as usize, src_height as usize).unwrap();
-    let mut out = vec![0; new_width as usize * new_height as usize * N];
-    let mut dst =
-        ImageStoreMut::<u8, N>::from_slice(&mut out, new_width as usize, new_height as usize)
-            .unwrap();
-    let plan = plan(source_size, target_size).unwrap();
-    plan.resample(&src, &mut dst).unwrap();
-    out
+#[derive(Clone, Copy)]
+struct ResizeTarget {
+    size: (u32, u32),
+    transform: Affine,
 }
 
 fn premultiply_with_alpha<const N: usize>(level: Level, color: &mut [u8], alpha: &[u8]) {

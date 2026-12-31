@@ -16,7 +16,6 @@ pub use crate::object::string::String;
 use crate::reader::Reader;
 use alloc::vec::Vec;
 use core::fmt::{Debug, Display, Formatter};
-use smallvec::SmallVec;
 
 mod date;
 mod null;
@@ -272,16 +271,6 @@ impl<'a, T: FromObject<'a> + Copy + Default, const N: usize> FromObject<'a> for 
 }
 
 impl<'a, T: FromObject<'a>> FromObject<'a> for Vec<T> {
-    fn from_object(object: Object<'a>) -> Option<Self> {
-        Some(Array::from_object(object)?.iter().collect())
-    }
-}
-
-impl<'a, A> FromObject<'a> for SmallVec<A>
-where
-    A: smallvec::Array,
-    A::Item: FromObject<'a>,
-{
     fn from_object(object: Object<'a>) -> Option<Self> {
         Some(Array::from_object(object)?.iter().collect())
     }

@@ -1,6 +1,6 @@
 use super::form::FormXObject;
 use crate::CacheKey;
-use crate::color::{Color, ColorComponents, ColorSpace};
+use crate::color::{Color, ColorSpace};
 use crate::context::{Context, NestedContext};
 use crate::device::Device;
 use crate::function::{Function, TransferFunction};
@@ -10,7 +10,7 @@ use hayro_syntax::object::Name;
 use hayro_syntax::object::Stream;
 use hayro_syntax::object::dict::keys::*;
 use hayro_syntax::object::dict::names::*;
-use hayro_syntax::object::{Dict, Object};
+use hayro_syntax::object::{Array, Dict, Object};
 use hayro_syntax::page::Resources;
 use kurbo::Affine;
 use smallvec::smallvec;
@@ -69,8 +69,8 @@ impl<'a> SoftMask<'a> {
                     &context.interpreter_cache.object_cache,
                 )?;
                 let color = dict
-                    .get::<ColorComponents>(BC)
-                    .map(|c| Color::new(cs, c, 1.0))
+                    .get::<Array<'_>>(BC)
+                    .map(|a| Color::new(cs, a.iter::<f32>().collect(), 1.0))
                     .unwrap_or(Color::new(ColorSpace::device_gray(), smallvec![0.0], 1.0));
 
                 (MaskType::Luminosity, color)

@@ -1,11 +1,10 @@
-use alloc::boxed::Box;
 use alloc::vec::Vec;
 
 use super::bitplane::{BitPlaneDecodeBuffers, BitPlaneDecodeContext};
 use super::build::{CodeBlock, Decomposition, Layer, Precinct, Segment, SubBand, SubBandType};
 use super::codestream::{ComponentInfo, Header, QuantizationStyle, WaveletTransform};
 use super::idwt::IDWTOutput;
-use super::progression::{ProgressionData, progression_iterator};
+use super::progression::ProgressionIterator;
 use super::rect::IntRect;
 use super::tag_tree::TagNode;
 use super::tile::{ComponentTile, ResolutionTile, Tile};
@@ -71,7 +70,7 @@ pub(crate) fn decode<'a>(
     for tile in &tiles {
         cancel.check()?;
 
-        let progression_iterator = progression_iterator(tile, header)?;
+        let progression_iterator = ProgressionIterator::new(tile, header);
 
         decode_tile(
             tile,
@@ -230,10 +229,10 @@ pub(crate) fn output_rect(
     IntRect::from_ltrb(x0, y0, output_x(rect.x1), output_y(rect.y1))
 }
 
-fn decode_tile<'a, 'b>(
-    tile: &'b Tile<'a>,
+fn decode_tile<'a>(
+    tile: &Tile<'a>,
     header: &Header,
-    progression_iterator: Box<dyn Iterator<Item = ProgressionData> + '_>,
+    progression_iterator: ProgressionIterator<'_>,
     tile_ctx: &mut TileDecodeContext,
     channel_data: &mut [ComponentData],
     storage: &mut DecompositionStorage<'a>,
@@ -386,29 +385,18 @@ fn decode_sub_band_bitplanes(
 
             let x_offset = code_block.rect.x0 - sub_band.rect.x0;
             let y_offset = code_block.rect.y0 - sub_band.rect.y0;
-            let block_width = code_block.rect.width() as usize;
             let sub_band_width = sub_band.rect.width() as usize;
-            let mut base_idx = y_offset as usize * sub_band_width + x_offset as usize;
+            let base_idx = y_offset as usize * sub_band_width + x_offset as usize;
+            let output = &mut storage.coefficients[sub_band.coefficients.clone()][base_idx..];
 
-            let base_store = &mut storage.coefficients[sub_band.coefficients.clone()];
-
-            dispatch!(level, simd => {
-                for (coefficients, coefficient_states) in
-                    tile_ctx.bit_plane_decode_context.coefficient_rows()
-                {
-                    bitplane::reconstruct_row(
-                        simd,
-                        &mut base_store[base_idx..][..block_width],
-                        coefficients,
-                        coefficient_states,
-                        irreversible,
-                        component_info.roi_shift,
-                        dequantization_step,
-                    );
-
-                    base_idx += sub_band_width;
-                }
-            });
+            dispatch!(level, simd => tile_ctx.bit_plane_decode_context.reconstruct(
+                simd,
+                output,
+                sub_band_width,
+                irreversible,
+                component_info.roi_shift,
+                dequantization_step,
+            ));
         }
     }
 

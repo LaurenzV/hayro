@@ -55,10 +55,6 @@ impl<'a> TypedIter<'a> {
             }
         }
     }
-
-    pub(crate) fn from_untyped(untyped: UntypedIter<'a>) -> Self {
-        Self { untyped }
-    }
 }
 
 /// An untyped iterator over the instructions of a content stream.
@@ -75,16 +71,6 @@ impl<'a> UntypedIter<'a> {
     pub fn new(data: &'a [u8]) -> Self {
         Self {
             reader: Reader::new(data),
-            stack: Stack::new(),
-            operator: None,
-            inline_images: InlineImageState::default(),
-        }
-    }
-
-    /// Create a new empty untyped iterator.
-    pub fn empty() -> Self {
-        Self {
-            reader: Reader::new(&[]),
             stack: Stack::new(),
             operator: None,
             inline_images: InlineImageState::default(),
