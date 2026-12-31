@@ -38,7 +38,7 @@ impl<'a> Stream<'a> {
         };
 
         // TODO: MAybe an error would be better?
-        Cow::Owned(origin.decrypt(self.data, target).unwrap_or_default())
+        origin.decrypt(self.data, target).unwrap_or_default()
     }
 
     /// Return the raw, underlying dictionary of the stream.

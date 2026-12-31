@@ -8,6 +8,7 @@ use crate::object::dict::keys::{
 use crate::object::dict::names::{AESV2, AESV3, IDENTITY, NONE, STANDARD, V2};
 use crate::object::{Dict, Name, ObjectIdentifier};
 use crate::sync::HashMap;
+use alloc::borrow::Cow;
 use alloc::vec::Vec;
 use core::ops::{Deref, RangeInclusive};
 
@@ -67,12 +68,12 @@ impl Decryptor {
         }
     }
 
-    pub(crate) fn decrypt(
+    pub(crate) fn decrypt<'a>(
         &self,
         id: ObjectIdentifier,
-        data: &[u8],
+        data: &'a [u8],
         target: DecryptionTarget<'_>,
-    ) -> Option<Vec<u8>> {
+    ) -> Option<Cow<'a, [u8]>> {
         let cipher = match target {
             DecryptionTarget::String => self.strings,
             DecryptionTarget::Stream if self.metadata_id == Some(id) => Cipher::Identity,
@@ -81,8 +82,8 @@ impl Decryptor {
             DecryptionTarget::Named(name) => (*self.crypt_filters.get(name)?)?,
         };
 
-        match cipher {
-            Cipher::Identity => Some(data.to_vec()),
+        let decrypted = match cipher {
+            Cipher::Identity => return Some(Cow::Borrowed(data)),
             Cipher::Rc4 => {
                 let key = self.object_key(id, b"");
                 let key_length = (self.key.len() + 5).min(key.len());
@@ -96,7 +97,9 @@ impl Decryptor {
                 let key = self.key.as_slice().try_into().ok()?;
                 decrypt_aes(data, |iv, data| aes::decrypt_cbc_256(key, iv, data))
             }
-        }
+        };
+
+        decrypted.map(Cow::Owned)
     }
 
     fn with_password(dict: &Dict<'_>, id: &[u8], password: &[u8]) -> Result<Self, DecryptionError> {

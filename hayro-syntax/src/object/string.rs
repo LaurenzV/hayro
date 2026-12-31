@@ -37,7 +37,10 @@ impl<'a> String<'a> {
             None
         };
 
-        Some(Self(decrypted.map_or(decoded, Cow::Owned)))
+        match decrypted {
+            Some(Cow::Owned(decrypted)) => Some(Self(Cow::Owned(decrypted))),
+            _ => Some(Self(decoded)),
+        }
     }
 }
 
