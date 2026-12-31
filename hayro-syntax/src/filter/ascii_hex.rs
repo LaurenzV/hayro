@@ -1,12 +1,7 @@
 use crate::trivia::is_white_space_character;
-use crate::util::ByteBuf;
 use alloc::vec::Vec;
 
 pub(crate) fn decode(data: &[u8]) -> Option<Vec<u8>> {
-    decode_into(data)
-}
-
-pub(crate) fn decode_into<B: ByteBuf>(data: &[u8]) -> Option<B> {
     let mut has_whitespace = false;
     let mut end = data.len();
 
@@ -20,7 +15,7 @@ pub(crate) fn decode_into<B: ByteBuf>(data: &[u8]) -> Option<B> {
     }
 
     let data = &data[..end];
-    let mut decoded = B::with_capacity(data.len().div_ceil(2));
+    let mut decoded = Vec::with_capacity(data.len().div_ceil(2));
 
     if !has_whitespace {
         let (chunks, remainder) = data.as_chunks::<2>();

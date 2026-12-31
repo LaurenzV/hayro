@@ -1,38 +1,43 @@
 use crate::crypto::DecryptionTarget;
 use crate::filter::ascii_hex;
-use crate::object::Origin;
+use crate::object::{Origin, fmt_bytes};
 use crate::reader::Reader;
 use crate::trivia::is_white_space_character;
+use alloc::borrow::Cow;
 use alloc::vec::Vec;
-use core::borrow::Borrow;
-use core::hash::{Hash, Hasher};
+use core::fmt::{self, Debug, Display, Formatter};
 use core::ops::Deref;
-use smallvec::SmallVec;
 
 /// A PDF string object.
-#[derive(Clone)]
-pub struct String<'a>(StringInner<'a>);
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub struct String<'a>(Cow<'a, [u8]>);
 
 impl<'a> String<'a> {
-    /// Returns the string data as a byte slice.
+    /// Create a new string from its bytes.
+    #[inline]
+    pub fn new(bytes: impl Into<Cow<'a, [u8]>>) -> Self {
+        Self(bytes.into())
+    }
+
+    /// Return the bytes of the string.
     pub fn as_bytes(&self) -> &[u8] {
-        self.as_ref()
+        &self.0
     }
 
     pub(crate) fn read(r: &mut Reader<'a>, origin: Origin<'a>) -> Option<Self> {
         let decoded = match r.peek_byte()? {
-            b'<' => StringInner::Owned(read_hex(r)?),
+            b'<' => Cow::Owned(read_hex(r)?),
             b'(' => read_literal(r)?,
             _ => return None,
         };
 
         let decrypted = if origin.is_encrypted() {
-            origin.decrypt(decoded.as_ref(), DecryptionTarget::String)
+            origin.decrypt(&decoded, DecryptionTarget::String)
         } else {
             None
         };
 
-        Some(Self(decrypted.map_or(decoded, StringInner::from)))
+        Some(Self(decrypted.map_or(decoded, Cow::Owned)))
     }
 }
 
@@ -40,50 +45,41 @@ impl Deref for String<'_> {
     type Target = [u8];
 
     fn deref(&self) -> &Self::Target {
-        self.as_ref()
+        self.as_bytes()
     }
 }
 
 impl AsRef<[u8]> for String<'_> {
     fn as_ref(&self) -> &[u8] {
-        match &self.0 {
-            StringInner::Borrowed(data) => data,
-            StringInner::Owned(data) => data,
-        }
+        self.as_bytes()
     }
 }
 
-impl Borrow<[u8]> for String<'_> {
-    fn borrow(&self) -> &[u8] {
-        self.as_ref()
+impl Debug for String<'_> {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        fmt_bytes(self.as_bytes(), f)
     }
 }
 
-impl PartialEq for String<'_> {
-    fn eq(&self, other: &Self) -> bool {
-        self.as_ref() == other.as_ref()
-    }
-}
-
-impl Eq for String<'_> {}
-
-impl Hash for String<'_> {
-    fn hash<H: Hasher>(&self, state: &mut H) {
-        self.as_ref().hash(state);
-    }
-}
-
-impl core::fmt::Debug for String<'_> {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        <[u8] as core::fmt::Debug>::fmt(self.as_ref(), f)
-    }
-}
-
-impl core::fmt::Display for String<'_> {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+impl Display for String<'_> {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
         match core::str::from_utf8(self.as_bytes()) {
-            Ok(value) => write!(f, "{value:?}"),
-            Err(_) => write!(f, "{:?}", self.as_bytes()),
+            Ok(text)
+                if text
+                    .bytes()
+                    .all(|b| matches!(b, b' '..=b'~') && !matches!(b, b'(' | b')' | b'\\')) =>
+            {
+                write!(f, "({text})")
+            }
+            _ => {
+                f.write_str("<")?;
+
+                for byte in self.as_bytes() {
+                    write!(f, "{byte:02X}")?;
+                }
+
+                f.write_str(">")
+            }
         }
     }
 }
@@ -93,27 +89,6 @@ pub(super) fn skip(r: &mut Reader<'_>) -> Option<()> {
         b'<' => skip_hex(r),
         b'(' => skip_literal(r),
         _ => None,
-    }
-}
-
-#[derive(Clone)]
-enum StringInner<'a> {
-    Borrowed(&'a [u8]),
-    Owned(SmallVec<[u8; 23]>),
-}
-
-impl AsRef<[u8]> for StringInner<'_> {
-    fn as_ref(&self) -> &[u8] {
-        match self {
-            Self::Borrowed(data) => data,
-            Self::Owned(data) => data,
-        }
-    }
-}
-
-impl From<Vec<u8>> for StringInner<'_> {
-    fn from(value: Vec<u8>) -> Self {
-        Self::Owned(SmallVec::from_vec(value))
     }
 }
 
@@ -134,15 +109,13 @@ fn skip_hex(r: &mut Reader<'_>) -> Option<()> {
     Some(())
 }
 
-fn read_hex(r: &mut Reader<'_>) -> Option<SmallVec<[u8; 23]>> {
+fn read_hex(r: &mut Reader<'_>) -> Option<Vec<u8>> {
     let start = r.offset();
     skip_hex(r)?;
     let end = r.offset();
 
     let raw = r.range(start + 1..end - 1)?;
-    let decoded = ascii_hex::decode_into(raw)?;
-
-    Some(decoded)
+    ascii_hex::decode(raw)
 }
 
 fn skip_literal(r: &mut Reader<'_>) -> Option<()> {
@@ -165,7 +138,7 @@ fn skip_literal(r: &mut Reader<'_>) -> Option<()> {
     Some(())
 }
 
-fn read_literal<'a>(r: &mut Reader<'a>) -> Option<StringInner<'a>> {
+fn read_literal<'a>(r: &mut Reader<'a>) -> Option<Cow<'a, [u8]>> {
     let start = r.offset();
     skip_literal(r)?;
     let end = r.offset();
@@ -173,11 +146,11 @@ fn read_literal<'a>(r: &mut Reader<'a>) -> Option<StringInner<'a>> {
     let data = r.range(start + 1..end - 1)?;
 
     if !data.iter().any(|b| matches!(b, b'\\' | b'\n' | b'\r')) {
-        return Some(StringInner::Borrowed(data));
+        return Some(Cow::Borrowed(data));
     }
 
     let mut r = Reader::new(data);
-    let mut result = SmallVec::new();
+    let mut result = Vec::with_capacity(data.len());
 
     loop {
         if r.read_eol().is_some() {
@@ -227,7 +200,7 @@ fn read_literal<'a>(r: &mut Reader<'a>) -> Option<StringInner<'a>> {
         }
     }
 
-    Some(StringInner::Owned(result))
+    Some(Cow::Owned(result))
 }
 
 fn is_octal_digit(byte: u8) -> bool {
@@ -243,8 +216,8 @@ mod tests {
         let normal = String::from_bytes(b"(Hello)").unwrap();
         let binary = String::from_bytes(b"<00FF>").unwrap();
 
-        assert_eq!(format!("{normal}"), "\"Hello\"");
-        assert_eq!(format!("{binary}"), "[0, 255]");
+        assert_eq!(format!("{normal}"), "(Hello)");
+        assert_eq!(format!("{binary}"), "<00FF>");
     }
 
     #[test]

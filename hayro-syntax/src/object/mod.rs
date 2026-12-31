@@ -206,6 +206,13 @@ pub(crate) fn skip_stray_token(r: &mut Reader<'_>) -> Option<()> {
     }
 }
 
+fn fmt_bytes(bytes: &[u8], f: &mut Formatter<'_>) -> core::fmt::Result {
+    match core::str::from_utf8(bytes) {
+        Ok(text) => Debug::fmt(text, f),
+        Err(_) => write!(f, "b\"{}\"", bytes.escape_ascii()),
+    }
+}
+
 const MAX_OBJECT_NESTING_DEPTH: usize = 512;
 
 macro_rules! from_object {
@@ -369,7 +376,7 @@ mod tests {
             (b"null", "null"),
             (b"true", "true"),
             (b"34.5", "34.5"),
-            (b"(Hi)", "\"Hi\""),
+            (b"(Hi)", "(Hi)"),
             (b"/Name", "/Name"),
             (b"[45]", "[45]"),
             (b"<</Entry 45>>", "<< /Entry 45 >>"),
@@ -384,17 +391,13 @@ mod tests {
     #[test]
     #[cfg(target_pointer_width = "64")]
     fn object_sizes() {
-        // TODO: Other crates in the workspace enable `smallvec`'s `union` feature, which
-        // removes the niche that `Name` and `String` rely on and grows them from 32 to 40
-        // bytes and `Object` from 40 to 48 bytes. Replace their `SmallVec` with a type of
-        // our own so that the sizes no longer depend on that feature.
-        assert!(size_of::<Object<'_>>() <= 48);
+        assert_eq!(size_of::<Object<'_>>(), 40);
         assert_eq!(size_of::<Array<'_>>(), 40);
         assert_eq!(size_of::<Dict<'_>>(), 8);
-        assert!(size_of::<Name<'_>>() <= 40);
+        assert_eq!(size_of::<Name<'_>>(), 24);
         assert_eq!(size_of::<Null>(), 0);
         assert_eq!(size_of::<Number>(), 16);
         assert_eq!(size_of::<Stream<'_>>(), 24);
-        assert!(size_of::<String<'_>>() <= 40);
+        assert_eq!(size_of::<String<'_>>(), 24);
     }
 }
