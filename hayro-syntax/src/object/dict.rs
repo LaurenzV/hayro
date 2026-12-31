@@ -6,6 +6,7 @@ use crate::sync::Arc;
 use alloc::format;
 use alloc::vec::Vec;
 use core::fmt::{Debug, Display, Formatter};
+use core::hash::{Hash, Hasher};
 
 /// The dictionary keys defined by the PDF specifications.
 #[allow(missing_docs)]
@@ -24,11 +25,6 @@ impl<'a> Dict<'a> {
     /// Create a new empty dictionary.
     pub fn empty() -> Self {
         Self::default()
-    }
-
-    /// Get the raw bytes underlying to the dictionary.
-    pub fn data(&self) -> &'a [u8] {
-        self.0.as_ref().map_or(&[], |repr| repr.data)
     }
 
     /// Returns the number of entries in the dictionary.
@@ -180,6 +176,10 @@ impl<'a> Dict<'a> {
         MaybeRef::read(&mut Reader::new(&self.data()[offset..]), self.origin())
     }
 
+    fn data(&self) -> &'a [u8] {
+        self.0.as_ref().map_or(&[], |repr| repr.data)
+    }
+
     fn offsets(&self) -> &[(Name<'a>, usize)] {
         self.0.as_ref().map_or(&[], |repr| &repr.offsets)
     }
@@ -206,6 +206,12 @@ impl<'a> Dict<'a> {
 impl PartialEq for Dict<'_> {
     fn eq(&self, other: &Self) -> bool {
         self.data() == other.data()
+    }
+}
+
+impl Hash for Dict<'_> {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.data().hash(state);
     }
 }
 

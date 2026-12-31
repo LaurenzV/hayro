@@ -1,6 +1,7 @@
 use crate::reader::Reader;
 use crate::trivia::is_regular_character;
 use core::fmt::{Debug, Display, Formatter};
+use core::hash::{Hash, Hasher};
 
 #[rustfmt::skip]
 static POWERS_OF_10: [f64; 23] = [
@@ -114,6 +115,17 @@ impl Number {
                 let value = mantissa as f64 / POWERS_OF_10.get(shift as usize)?;
                 Some(Self::Real(if negative { -value } else { value }))
             }
+        }
+    }
+}
+
+impl Hash for Number {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        core::mem::discriminant(self).hash(state);
+
+        match self {
+            Self::Integer(i) => i.hash(state),
+            Self::Real(r) => r.to_bits().hash(state),
         }
     }
 }
