@@ -3,6 +3,7 @@
 mod concurrency;
 mod encryption;
 mod filter;
+mod limits;
 mod load;
 mod objects;
 mod page_tree;

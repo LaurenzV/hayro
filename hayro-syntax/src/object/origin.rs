@@ -1,4 +1,5 @@
 use crate::crypto::DecryptionTarget;
+use crate::filter::DecodeBudget;
 use crate::object::{MaybeRef, Object, ObjectIdentifier};
 use crate::xref::{ReadObject, XRef};
 use alloc::vec::Vec;
@@ -72,6 +73,13 @@ impl<'a> Origin<'a> {
             Self::File {
                 xref, id: Some(id), ..
             } => xref.decrypt(id, data, target),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn decode_budget(self) -> Option<&'a DecodeBudget> {
+        match self {
+            Self::File { xref, .. } => Some(xref.decode_budget()),
             _ => None,
         }
     }

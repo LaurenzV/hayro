@@ -2,11 +2,11 @@ use crate::reader::Reader;
 use alloc::vec;
 use alloc::vec::Vec;
 
-pub(crate) fn decode(data: &[u8]) -> Option<Vec<u8>> {
+pub(crate) fn decode(data: &[u8], limit: usize) -> Option<Vec<u8>> {
     let mut reader = Reader::new(data);
     let mut decoded = vec![];
 
-    loop {
+    while decoded.len() <= limit {
         let length = reader.read_byte()?;
 
         match length {
@@ -39,14 +39,14 @@ mod tests {
     fn run_length() {
         let input = vec![4, 10, 11, 12, 13, 14, 253, 3, 128];
         assert_eq!(
-            decode(&input).unwrap(),
+            decode(&input, usize::MAX).unwrap(),
             vec![10, 11, 12, 13, 14, 3, 3, 3, 3]
         );
     }
 
     #[test]
     fn consecutive_maximum_runs() {
-        let output = decode(&[129, 3, 129, 4, 128]).unwrap();
+        let output = decode(&[129, 3, 129, 4, 128], usize::MAX).unwrap();
         assert_eq!(output, [[3; 128], [4; 128]].concat());
     }
 }

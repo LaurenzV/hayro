@@ -19,6 +19,7 @@ use crate::object::Dict;
 use crate::object::Name;
 use crate::object::dict::names::*;
 use crate::object::stream::{DecodeFailure, FilterResult, ImageDecodeParams};
+use crate::sync::Counter;
 use core::ops::Deref;
 
 /// A data filter.
@@ -48,6 +49,17 @@ pub enum Filter {
     Crypt,
 }
 
+/// Limits on how many bytes the data filters of streams may decode to.
+///
+/// Image filters (DCT, JPX, JBIG2 and CCITT) are not limited.
+#[derive(Debug, Copy, Clone, Default, PartialEq, Eq)]
+pub struct DecodeLimits {
+    /// The most bytes one filter of a stream may decode to.
+    pub max_stream_len: Option<usize>,
+    /// The most bytes all filters of all streams of a document may decode to together.
+    pub max_total_len: Option<usize>,
+}
+
 impl Filter {
     pub(crate) fn from_name(name: Name<'_>) -> Option<Self> {
         match name.deref() {
@@ -71,46 +83,88 @@ impl Filter {
         data: &[u8],
         params: &Dict<'_>,
         #[cfg_attr(not(feature = "images"), allow(unused))] image_params: &ImageDecodeParams,
+        budget: Option<&DecodeBudget>,
     ) -> Result<FilterResult<'static>, DecodeFailure> {
-        match self {
-            Self::AsciiHexDecode => ascii_hex::decode(data)
-                .map(FilterResult::from_data)
-                .ok_or(DecodeFailure::StreamDecode),
-            Self::Ascii85Decode => ascii_85::decode(data)
-                .map(FilterResult::from_data)
-                .ok_or(DecodeFailure::StreamDecode),
-            Self::RunLengthDecode => run_length::decode(data)
-                .map(FilterResult::from_data)
-                .ok_or(DecodeFailure::StreamDecode),
-            Self::LzwDecode => lzw_flate::lzw::decode(data, params)
-                .map(FilterResult::from_data)
-                .ok_or(DecodeFailure::StreamDecode),
-            Self::FlateDecode => lzw_flate::flate::decode(data, params)
-                .map(FilterResult::from_data)
-                .ok_or(DecodeFailure::StreamDecode),
+        let limit = budget.map_or(usize::MAX, DecodeBudget::limit);
+        let decoded = match self {
+            Self::AsciiHexDecode => ascii_hex::decode(data),
+            Self::Ascii85Decode => ascii_85::decode(data),
+            Self::RunLengthDecode => run_length::decode(data, limit),
+            Self::LzwDecode => lzw_flate::lzw::decode(data, params, limit),
+            Self::FlateDecode => lzw_flate::flate::decode(data, params, limit),
             #[cfg(feature = "brotli")]
-            Self::BrotliDecode => brotli::decode(data, params)
-                .map(FilterResult::from_data)
-                .ok_or(DecodeFailure::StreamDecode),
+            Self::BrotliDecode => brotli::decode(data, params, limit),
             #[cfg(feature = "images")]
             Self::DctDecode => {
-                dct::decode(data, params, image_params).ok_or(DecodeFailure::ImageDecode)
+                return dct::decode(data, params, image_params).ok_or(DecodeFailure::ImageDecode);
             }
             #[cfg(feature = "images")]
             Self::CcittFaxDecode => {
-                ccitt::decode(data, params, image_params).ok_or(DecodeFailure::ImageDecode)
+                return ccitt::decode(data, params, image_params).ok_or(DecodeFailure::ImageDecode);
             }
             #[cfg(feature = "images")]
             Self::Jbig2Decode => {
-                jbig2::decode(data, params, image_params).ok_or(DecodeFailure::ImageDecode)
+                return jbig2::decode(data, params, image_params).ok_or(DecodeFailure::ImageDecode);
             }
             #[cfg(feature = "images")]
-            Self::JpxDecode => jpx::decode(data, image_params).ok_or(DecodeFailure::ImageDecode),
+            Self::JpxDecode => {
+                return jpx::decode(data, image_params).ok_or(DecodeFailure::ImageDecode);
+            }
             #[cfg(not(feature = "images"))]
             Self::DctDecode | Self::CcittFaxDecode | Self::Jbig2Decode | Self::JpxDecode => {
-                Err(DecodeFailure::ImageDecode)
+                return Err(DecodeFailure::ImageDecode);
             }
-            _ => Err(DecodeFailure::StreamDecode),
+            _ => None,
         }
+        .ok_or(DecodeFailure::StreamDecode)?;
+
+        if let Some(budget) = budget {
+            budget.spend(&decoded)?;
+        }
+
+        Ok(FilterResult::from_data(decoded))
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct DecodeBudget {
+    limits: DecodeLimits,
+    used: Counter,
+    exceeded: Counter,
+}
+
+impl DecodeBudget {
+    pub(crate) fn new(limits: DecodeLimits) -> Self {
+        Self {
+            limits,
+            ..Self::default()
+        }
+    }
+
+    pub(crate) fn exceeded(&self) -> bool {
+        self.exceeded.get() != 0
+    }
+
+    fn limit(&self) -> usize {
+        let total = self
+            .limits
+            .max_total_len
+            .map_or(usize::MAX, |max| max.saturating_sub(self.used.get()));
+
+        self.limits.max_stream_len.unwrap_or(usize::MAX).min(total)
+    }
+
+    fn spend(&self, decoded: &[u8]) -> Result<(), DecodeFailure> {
+        if decoded.len() > self.limit() {
+            self.exceeded.add(1);
+
+            return Err(DecodeFailure::LimitExceeded);
+        }
+
+        if self.limits.max_total_len.is_some() {
+            self.used.add(decoded.len());
+        }
+
+        Ok(())
     }
 }

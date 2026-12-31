@@ -1,4 +1,5 @@
 use crate::PdfData;
+use crate::filter::{DecodeBudget, DecodeLimits};
 use crate::object::Object;
 use crate::page::Pages;
 use crate::page::cached::CachedPages;
@@ -29,11 +30,30 @@ impl Pdf {
         data: impl Into<PdfData>,
         password: &str,
     ) -> Result<Self, LoadPdfError> {
+        Self::new_with_options(
+            data,
+            LoadOptions {
+                password,
+                ..LoadOptions::default()
+            },
+        )
+    }
+
+    /// Try to read the given PDF file with the given options.
+    pub fn new_with_options(
+        data: impl Into<PdfData>,
+        options: LoadOptions<'_>,
+    ) -> Result<Self, LoadPdfError> {
         let data = data.into();
-        let password = password.as_bytes();
+        let password = options.password.as_bytes();
         let version = find_version(data.as_ref()).unwrap_or(PdfVersion::Pdf10);
-        let xref = Arc::new(XRef::new(&data, password)?);
-        let pages = CachedPages::new(xref.clone()).ok_or(LoadPdfError::Invalid)?;
+        let decode_budget = Arc::new(DecodeBudget::new(options.decode_limits));
+        let xref = Arc::new(XRef::new(&data, password, decode_budget.clone())?);
+        let pages = CachedPages::new(xref.clone()).ok_or(if decode_budget.exceeded() {
+            LoadPdfError::LimitExceeded
+        } else {
+            LoadPdfError::Invalid
+        })?;
 
         Ok(Self {
             xref,
@@ -79,6 +99,15 @@ impl Pdf {
     }
 }
 
+/// Options for loading a PDF file.
+#[derive(Debug, Copy, Clone, Default, PartialEq, Eq)]
+pub struct LoadOptions<'a> {
+    /// The password of an encrypted file.
+    pub password: &'a str,
+    /// Limits on how many bytes the streams of the file may decode to.
+    pub decode_limits: DecodeLimits,
+}
+
 /// An error that occurred while loading a PDF file.
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
 pub enum LoadPdfError {
@@ -86,6 +115,8 @@ pub enum LoadPdfError {
     Decryption(DecryptionError),
     /// The PDF was invalid or could not be parsed due to some other unknown reason.
     Invalid,
+    /// A stream that is needed to load the PDF exceeded the decode limits.
+    LimitExceeded,
 }
 
 impl core::fmt::Display for LoadPdfError {
@@ -93,6 +124,7 @@ impl core::fmt::Display for LoadPdfError {
         match self {
             Self::Decryption(_) => write!(f, "failed to decrypt PDF"),
             Self::Invalid => write!(f, "invalid PDF"),
+            Self::LimitExceeded => write!(f, "PDF exceeds the decode limits"),
         }
     }
 }
@@ -101,7 +133,7 @@ impl core::error::Error for LoadPdfError {
     fn source(&self) -> Option<&(dyn core::error::Error + 'static)> {
         match self {
             Self::Decryption(e) => Some(e),
-            Self::Invalid => None,
+            Self::Invalid | Self::LimitExceeded => None,
         }
     }
 }

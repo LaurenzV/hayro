@@ -3,11 +3,17 @@ use crate::object::Dict;
 use alloc::vec::Vec;
 use brotli_decompressor::{BrotliDecompressStream, BrotliResult, BrotliState};
 
-pub(crate) fn decode(data: &[u8], params: &Dict<'_>) -> Option<Vec<u8>> {
-    predictor::apply(decompress(data)?, params)
+pub(crate) fn decode(data: &[u8], params: &Dict<'_>, limit: usize) -> Option<Vec<u8>> {
+    let decoded = decompress(data, limit.saturating_add(1))?;
+
+    if decoded.len() > limit {
+        return Some(decoded);
+    }
+
+    predictor::apply(decoded, params)
 }
 
-fn decompress(data: &[u8]) -> Option<Vec<u8>> {
+fn decompress(data: &[u8], max_len: usize) -> Option<Vec<u8>> {
     #[cfg(feature = "std")]
     let alloc = brotli_decompressor::StandardAlloc::default();
     #[cfg(not(feature = "std"))]
@@ -20,9 +26,12 @@ fn decompress(data: &[u8]) -> Option<Vec<u8>> {
     let mut written = 0;
     let initial = data.len().clamp(512, 32 * 1024);
 
-    // TODO: Limit the size of the output, as tiny streams can decompress to gigabytes.
     loop {
-        out.resize((out.len() * 2).max(initial), 0);
+        if written == max_len {
+            return Some(out);
+        }
+
+        out.resize((out.len() * 2).max(initial).min(max_len), 0);
 
         let result = BrotliDecompressStream(
             &mut available_in,

@@ -1,7 +1,7 @@
 //! Streams.
 
 use crate::crypto::DecryptionTarget;
-use crate::filter::Filter;
+use crate::filter::{DecodeBudget, Filter};
 use crate::object::Dict;
 use crate::object::Name;
 use crate::object::dict::keys::{DECODE_PARMS, F, FILTER, LENGTH, NAME, TYPE};
@@ -85,6 +85,18 @@ impl<'a> Stream<'a> {
         &self,
         image_params: &ImageDecodeParams,
     ) -> Result<FilterResult<'a>, DecodeFailure> {
+        self.decoded_with_budget(image_params, self.dict.origin().decode_budget())
+    }
+
+    pub(crate) fn new(data: &'a [u8], dict: Dict<'a>) -> Self {
+        Self { dict, data }
+    }
+
+    pub(crate) fn decoded_with_budget(
+        &self,
+        image_params: &ImageDecodeParams,
+        budget: Option<&DecodeBudget>,
+    ) -> Result<FilterResult<'a>, DecodeFailure> {
         if matches!(
             self.dict.get::<Object<'_>>(F),
             Some(Object::String(_) | Object::Dict(_))
@@ -111,6 +123,7 @@ impl<'a> Stream<'a> {
                 current.as_ref().map(|c| c.data.as_ref()).unwrap_or(&data),
                 params,
                 image_params,
+                budget,
             )?;
             current = Some(new);
         }
@@ -119,10 +132,6 @@ impl<'a> Stream<'a> {
             data,
             image_data: None,
         }))
-    }
-
-    pub(crate) fn new(data: &'a [u8], dict: Dict<'a>) -> Self {
-        Self { dict, data }
     }
 
     pub(super) fn read(r: &mut Reader<'a>, dict: Dict<'a>) -> Option<Self> {
@@ -229,6 +238,8 @@ pub enum DecodeFailure {
     ImageDecode,
     /// A data stream failed to decode.
     StreamDecode,
+    /// A data stream decoded to more bytes than the decode limits allow.
+    LimitExceeded,
 }
 
 /// The result of applying a filter.
