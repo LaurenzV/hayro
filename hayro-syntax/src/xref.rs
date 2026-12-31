@@ -61,6 +61,12 @@ impl XRef {
             .is_some_and(|root| root.get::<Dict<'_>>(OCPROPERTIES).is_some())
     }
 
+    /// Whether the PDF is encrypted.
+    #[inline]
+    pub fn is_encrypted(&self) -> bool {
+        self.decryptor.is_some()
+    }
+
     pub(crate) fn new(data: &PdfData, password: &[u8]) -> Result<Self, LoadPdfError> {
         match Self::read(data, password) {
             Err(LoadPdfError::Invalid) => {
@@ -118,11 +124,6 @@ impl XRef {
         elements.sort_by_key(|e1| e1.1);
 
         elements.into_iter().filter_map(|(id, _)| self.get(id))
-    }
-
-    #[inline]
-    pub(crate) fn is_encrypted(&self) -> bool {
-        self.decryptor.is_some()
     }
 
     #[inline]

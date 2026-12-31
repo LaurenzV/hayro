@@ -66,6 +66,13 @@ fn with_wrong_offset_and_trailers(first: &str, last: &str) -> Vec<u8> {
 }
 
 #[test]
+fn is_encrypted() {
+    assert!(!load(PdfBuilder::new().build()).xref().is_encrypted());
+    assert!(load(read_pdf("encrypted_aes_128")).xref().is_encrypted());
+    assert!(open("password_aes_128", "user").xref().is_encrypted());
+}
+
+#[test]
 fn empty_password() {
     for name in [
         "encrypted_rc4_rev2",
