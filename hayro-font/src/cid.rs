@@ -424,8 +424,11 @@ fn has_microsoft_glyph_order(postscript_name: &str) -> bool {
         .any(|family| {
             postscript_name
                 .strip_prefix(family)
-                // Excludes other families, such as Arial Narrow and Arial Unicode.
-                .is_some_and(|style| style.is_empty() || style.starts_with(['-', ',', 'M', 'P']))
+                // Excludes fonts with another order, such as Arial Unicode and Arial Black.
+                .is_some_and(|style| {
+                    (style.is_empty() || style.starts_with(['-', ',', 'M', 'P']))
+                        && !style.contains("Black")
+                })
         })
 }
 
@@ -674,6 +677,8 @@ mod tests {
         assert_eq!(map("ABCDEF+TimesNewRomanPS-BoldMT"), expected);
         assert_eq!(map("CourierNew,Bold"), expected);
         assert_eq!(map("ArialNarrow"), [None, None, None, None]);
+        assert_eq!(map("Arial-Black"), [None, None, None, None]);
+        assert_eq!(map("Arial,BlackItalic"), [None, None, None, None]);
     }
 
     #[test]
