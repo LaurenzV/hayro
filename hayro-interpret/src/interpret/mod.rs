@@ -262,7 +262,7 @@ pub fn interpret<'a>(
                 context.text_state_mut().rise = t.0.as_f32();
             }
             TypedInstruction::TextRenderingMode(r) => {
-                context.text_state_mut().render_mode = TextRenderingMode::from_i64(r.0.as_i64());
+                context.text_state_mut().render_mode = TextRenderingMode::from_number(r.0);
             }
             TypedInstruction::NextLine(n) => {
                 text::next_line(context, n.0.as_f64(), n.1.as_f64());

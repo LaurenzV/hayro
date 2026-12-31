@@ -37,11 +37,11 @@ impl Number {
         }
     }
 
-    /// Returns the number as an i64.
-    pub fn as_i64(self) -> i64 {
+    /// Returns the number as an i64, if its value is an integer.
+    pub fn as_i64(self) -> Option<i64> {
         match self {
-            Self::Real(r) => r as i64,
-            Self::Integer(i) => i,
+            Self::Real(r) => Some(r as i64).filter(|i| *i as f64 == r),
+            Self::Integer(i) => Some(i),
         }
     }
 
@@ -308,7 +308,7 @@ mod tests {
     fn int_min_stays_integer() {
         let number = Number::from_bytes(b"-9223372036854775808").unwrap();
         assert_eq!(number, Number::Integer(i64::MIN));
-        assert_eq!(number.as_i64(), i64::MIN);
+        assert_eq!(number.as_i64(), Some(i64::MIN));
     }
 
     #[test]
@@ -395,7 +395,10 @@ mod tests {
 
     #[test]
     fn large_number() {
-        assert_eq!(Number::from_bytes(b"38359922").unwrap().as_i64(), 38359922);
+        assert_eq!(
+            Number::from_bytes(b"38359922").unwrap().as_i64(),
+            Some(38359922)
+        );
     }
 
     #[test]
@@ -423,14 +426,14 @@ mod tests {
     fn oversized_integer_uses_float_fallback() {
         let n = Number::from_bytes(b"9999999999999999999").unwrap();
         assert_eq!(n.as_f64(), 9_999_999_999_999_999_999_u64 as f64);
-        assert_eq!(n.as_i64(), i64::MAX);
+        assert_eq!(n.as_i64(), None);
     }
 
     #[test]
     fn oversized_negative_integer_uses_float_fallback() {
         let n = Number::from_bytes(b"-1234567890123456789012345").unwrap();
         assert_eq!(n.as_f64(), -1.234_567_890_123_456_8e24);
-        assert_eq!(n.as_i64(), i64::MIN);
+        assert_eq!(n.as_i64(), None);
     }
 
     #[test]
