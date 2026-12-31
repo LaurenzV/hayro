@@ -64,12 +64,12 @@ impl OcgState {
 
         if let Some(arr) = ocmd.get::<Array<'_>>(OCGS) {
             for item in arr.raw_iter() {
-                if let Some(ref_) = item.as_obj_ref() {
-                    ocg_ids.push(ref_.into());
+                if let Some(ref_) = item.ref_id() {
+                    ocg_ids.push(ref_);
                 }
             }
         } else if let Some(ref_) = ocmd.get_ref(OCGS) {
-            ocg_ids.push(ref_.into());
+            ocg_ids.push(ref_);
         }
 
         let inactive = &self.config.inactive_ocgs;
@@ -140,8 +140,5 @@ fn ocg_refs(dict: &Dict<'_>, key: &[u8]) -> Vec<ObjectIdentifier> {
         return Vec::new();
     };
 
-    array
-        .raw_iter()
-        .filter_map(|item| item.as_obj_ref().map(ObjectIdentifier::from))
-        .collect()
+    array.raw_iter().filter_map(|item| item.ref_id()).collect()
 }

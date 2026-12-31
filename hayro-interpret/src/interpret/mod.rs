@@ -458,7 +458,7 @@ fn begin_marked_content_with_properties<'a>(
     };
 
     if let Some((dict, oc_ref)) = oc {
-        context.ocg_state.begin_ocg(&dict, oc_ref.into());
+        context.ocg_state.begin_ocg(&dict, oc_ref);
     } else {
         context.ocg_state.begin_marked_content();
     }

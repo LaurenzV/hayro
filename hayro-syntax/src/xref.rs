@@ -163,8 +163,7 @@ impl XRef {
         xref.root_id = xref
             .trailer()
             .and_then(|trailer| trailer.get_ref(ROOT))
-            .ok_or(LoadPdfError::Invalid)?
-            .into();
+            .ok_or(LoadPdfError::Invalid)?;
 
         xref.check_root()?;
 
@@ -229,7 +228,7 @@ impl XRef {
     fn find_root(&mut self, scan: &Scan) -> bool {
         let mut visited = FxHashSet::default();
         let trailer = scan.trailer_offsets.iter().rev().find_map(|offset| {
-            let root_id = self.trailer_at(*offset)?.get_ref(ROOT)?.into();
+            let root_id = self.trailer_at(*offset)?.get_ref(ROOT)?;
 
             if !visited.insert(root_id) {
                 return None;
@@ -286,7 +285,7 @@ impl XRef {
         if let Some(decryptor) = &mut self.decryptor
             && let Some(metadata_ref) = metadata_ref
         {
-            decryptor.set_metadata_id(metadata_ref.into());
+            decryptor.set_metadata_id(metadata_ref);
         }
 
         Ok(())

@@ -1,6 +1,6 @@
 use crate::crypto::DecryptionTarget;
-use crate::object::{MaybeRef, Object, ObjectIdentifier};
-use crate::xref::{ReadObject, XRef};
+use crate::object::{ObjectIdentifier, Ref};
+use crate::xref::XRef;
 use alloc::vec::Vec;
 
 /// Where an object is read from.
@@ -45,15 +45,6 @@ impl<'a> Origin<'a> {
     }
 
     #[inline]
-    pub(crate) fn resolve(self, object: MaybeRef<'a>) -> Option<Object<'a>> {
-        self.resolve_with(object, Object::read_indirect)
-    }
-
-    pub(crate) fn resolve_direct(self, object: MaybeRef<'a>) -> Option<Object<'a>> {
-        self.resolve_with(object, Object::read)
-    }
-
-    #[inline]
     pub(crate) fn is_encrypted(self) -> bool {
         match self {
             // Strings in object streams aren't encrypted individually.
@@ -76,19 +67,14 @@ impl<'a> Origin<'a> {
         }
     }
 
-    #[inline]
-    fn resolve_with(self, object: MaybeRef<'a>, read: ReadObject<'a>) -> Option<Object<'a>> {
-        match (object, self) {
-            (MaybeRef::NotRef(object), _) => Some(object),
-            (
-                MaybeRef::Ref(obj_ref),
-                Self::File {
-                    xref,
-                    object_stream_depth,
-                    ..
-                },
-            ) => xref.load(obj_ref.into(), object_stream_depth, read),
-            _ => None,
+    pub(crate) fn reference(self, id: ObjectIdentifier) -> Ref<'a> {
+        match self {
+            Self::File {
+                xref,
+                object_stream_depth,
+                ..
+            } => Ref::new(id, Some(xref), object_stream_depth),
+            _ => Ref::new(id, None, 0),
         }
     }
 }

@@ -9,7 +9,7 @@ pub use crate::object::null::Null;
 pub use crate::object::number::Number;
 pub(crate) use crate::object::origin::Origin;
 pub use crate::object::rect::Rect;
-pub use crate::object::r#ref::{MaybeRef, ObjRef};
+pub use crate::object::r#ref::{MaybeRef, Ref};
 pub use crate::object::stream::Stream;
 use crate::object::stream::skip_stream_start;
 pub use crate::object::string::String;
@@ -106,7 +106,7 @@ impl<'a> Object<'a> {
             b'/' => skip_name_like(r, true),
             b'<' if r.peek_tag(b"<<").is_some() => Dict::skip(r, refs, depth),
             b'<' | b'(' => string::skip(r),
-            b'0'..=b'9' if refs && ObjRef::read(r).is_some() => Some(()),
+            b'0'..=b'9' if refs && Ref::read_id(r).is_some() => Some(()),
             b'.' | b'+' | b'-' | b'0'..=b'9' => number::skip(r),
             b'[' => Array::skip(r, refs, depth),
             // Lenient: skip stray keywords and closing delimiters, e.g. content operators

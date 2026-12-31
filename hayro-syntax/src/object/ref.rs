@@ -1,27 +1,47 @@
-use crate::object::{Object, ObjectIdentifier, Origin};
+use crate::object::{FromObject, Object, ObjectIdentifier, Origin};
 use crate::reader::Reader;
+use crate::xref::{ReadObject, XRef};
 use core::fmt::{Debug, Display, Formatter};
 
-/// A reference to an object.
-#[derive(PartialEq, Eq, Debug, Clone, Copy, Hash)]
-pub struct ObjRef {
-    /// The object number.
-    pub obj_number: u32,
-    /// The generation number.
-    pub gen_number: i32,
+/// A reference to an indirect object.
+#[derive(Clone, Copy)]
+pub struct Ref<'a> {
+    id: ObjectIdentifier,
+    xref: Option<&'a XRef>,
+    /// How many object streams were being loaded when the reference was read.
+    object_stream_depth: u8,
 }
 
-impl ObjRef {
-    /// Create a new object reference.
-    pub fn new(obj_number: u32, gen_number: i32) -> Self {
+impl<'a> Ref<'a> {
+    /// Return the identifier of the object.
+    pub fn id(&self) -> ObjectIdentifier {
+        self.id
+    }
+
+    /// Return the object, if it exists.
+    #[inline]
+    pub fn resolve<T: FromObject<'a>>(&self) -> Option<T> {
+        self.resolve_with(Object::read_indirect)?.cast()
+    }
+
+    pub(crate) fn resolve_with(&self, read: ReadObject<'a>) -> Option<Object<'a>> {
+        self.xref?.load(self.id, self.object_stream_depth, read)
+    }
+
+    pub(super) fn new(
+        id: ObjectIdentifier,
+        xref: Option<&'a XRef>,
+        object_stream_depth: u8,
+    ) -> Self {
         Self {
-            obj_number,
-            gen_number,
+            id,
+            xref,
+            object_stream_depth,
         }
     }
 
     #[inline]
-    pub(crate) fn read(r: &mut Reader<'_>) -> Option<Self> {
+    pub(super) fn read_id(r: &mut Reader<'_>) -> Option<ObjectIdentifier> {
         r.attempt(|r| {
             let obj_number = r.read_integer()?;
             r.skip_white_spaces();
@@ -29,26 +49,26 @@ impl ObjRef {
             r.skip_white_spaces();
             r.forward_tag(b"R")?;
 
-            Some(Self::new(obj_number, gen_number))
+            Some(ObjectIdentifier::new(obj_number, gen_number))
         })
     }
 }
 
-impl Display for ObjRef {
+impl PartialEq for Ref<'_> {
+    fn eq(&self, other: &Self) -> bool {
+        self.id == other.id
+    }
+}
+
+impl Debug for Ref<'_> {
     fn fmt(&self, f: &mut Formatter<'_>) -> core::fmt::Result {
-        write!(f, "{} {} R", self.obj_number, self.gen_number)
+        Display::fmt(self, f)
     }
 }
 
-impl From<ObjRef> for ObjectIdentifier {
-    fn from(value: ObjRef) -> Self {
-        Self::new(value.obj_number, value.gen_number)
-    }
-}
-
-impl From<ObjectIdentifier> for ObjRef {
-    fn from(value: ObjectIdentifier) -> Self {
-        Self::new(value.obj_number, value.gen_number)
+impl Display for Ref<'_> {
+    fn fmt(&self, f: &mut Formatter<'_>) -> core::fmt::Result {
+        write!(f, "{} {} R", self.id.obj_number, self.id.gen_number)
     }
 }
 
@@ -56,26 +76,35 @@ impl From<ObjectIdentifier> for ObjRef {
 #[derive(PartialEq)]
 pub enum MaybeRef<'a> {
     /// A reference to an object.
-    Ref(ObjRef),
+    Ref(Ref<'a>),
     /// An object.
     NotRef(Object<'a>),
 }
 
 impl<'a> MaybeRef<'a> {
-    /// If the object is an object reference, return it.
-    pub fn as_obj_ref(&self) -> Option<ObjRef> {
+    /// Return the identifier of the object if this is a reference.
+    pub fn ref_id(&self) -> Option<ObjectIdentifier> {
         match self {
-            Self::Ref(r) => Some(*r),
+            Self::Ref(r) => Some(r.id),
             Self::NotRef(_) => None,
+        }
+    }
+
+    /// Return the object, following a reference.
+    #[inline]
+    pub fn resolve<T: FromObject<'a>>(self) -> Option<T> {
+        match self {
+            Self::Ref(r) => r.resolve(),
+            Self::NotRef(object) => object.cast(),
         }
     }
 
     #[inline]
     pub(crate) fn read(r: &mut Reader<'a>, origin: Origin<'a>) -> Option<Self> {
         if origin.has_refs()
-            && let Some(obj_ref) = ObjRef::read(r)
+            && let Some(id) = Ref::read_id(r)
         {
-            return Some(Self::Ref(obj_ref));
+            return Some(Self::Ref(origin.reference(id)));
         }
 
         Object::read(r, origin).map(Self::NotRef)
@@ -102,28 +131,31 @@ impl Display for MaybeRef<'_> {
 
 #[cfg(test)]
 mod tests {
-    use crate::object::{MaybeRef, Number, ObjRef, Object};
+    use crate::object::{MaybeRef, Number, Object, ObjectIdentifier, Ref};
     use crate::reader::Reader;
 
-    fn read(data: &str) -> Option<ObjRef> {
-        ObjRef::read(&mut Reader::new(data.as_bytes()))
+    fn read(data: &str) -> Option<ObjectIdentifier> {
+        Ref::read_id(&mut Reader::new(data.as_bytes()))
     }
 
     #[test]
     fn display() {
-        assert_eq!(format!("{}", ObjRef::new(34, 1)), "34 1 R");
+        assert_eq!(
+            format!("{}", Ref::new(ObjectIdentifier::new(34, 1), None, 0)),
+            "34 1 R"
+        );
         let number = Object::Number(Number::Integer(12));
         assert_eq!(format!("{}", MaybeRef::NotRef(number)), "12");
     }
 
     #[test]
     fn ref_1() {
-        assert_eq!(read("34 1 R").unwrap(), ObjRef::new(34, 1));
+        assert_eq!(read("34 1 R").unwrap(), ObjectIdentifier::new(34, 1));
     }
 
     #[test]
     fn ref_trailing() {
-        assert_eq!(read("256 0 R (hi)").unwrap(), ObjRef::new(256, 0));
+        assert_eq!(read("256 0 R (hi)").unwrap(), ObjectIdentifier::new(256, 0));
     }
 
     #[test]
@@ -140,9 +172,12 @@ mod tests {
     fn ref_above_i32_max() {
         assert_eq!(
             read("2147483648 0 R").unwrap(),
-            ObjRef::new(2_147_483_648, 0)
+            ObjectIdentifier::new(2_147_483_648, 0)
         );
-        assert_eq!(read("4294967295 0 R").unwrap(), ObjRef::new(u32::MAX, 0));
+        assert_eq!(
+            read("4294967295 0 R").unwrap(),
+            ObjectIdentifier::new(u32::MAX, 0)
+        );
     }
 
     #[test]

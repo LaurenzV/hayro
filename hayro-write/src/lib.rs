@@ -13,8 +13,8 @@ mod primitive;
 use crate::primitive::{WriteDirect, write_indirect};
 use flate2::Compression;
 use flate2::write::ZlibEncoder;
-use hayro_syntax::object::ObjRef;
 use hayro_syntax::object::Object;
+use hayro_syntax::object::ObjectIdentifier;
 use hayro_syntax::object::dict::keys::{
     COLORSPACE, EXT_G_STATE, FONT, GROUP, PATTERN, PROPERTIES, SHADING, XOBJECT,
 };
@@ -102,22 +102,22 @@ pub enum ExtractionError {
 }
 
 struct ExtractionContext<'a> {
-    to_visit_refs: Vec<ObjRef>,
+    to_visit_refs: Vec<ObjectIdentifier>,
     root_refs: Vec<Ref>,
     pdf: &'a Pdf,
     new_ref: &'a mut dyn FnMut() -> Ref,
-    ref_map: FxHashMap<ObjRef, Option<Ref>>,
+    ref_map: FxHashMap<ObjectIdentifier, Option<Ref>>,
     cached_content_streams: FxHashMap<usize, Ref>,
     page_tree_parent_ref: Ref,
 }
 
 impl<'a> ExtractionContext<'a> {
-    fn map_ref(&mut self, ref_: ObjRef) -> Option<Ref> {
+    fn map_ref(&mut self, ref_: ObjectIdentifier) -> Option<Ref> {
         if let Some(mapped) = self.ref_map.get(&ref_) {
             return *mapped;
         }
 
-        let exists = self.pdf.xref().get::<Object<'_>>(ref_.into()).is_some();
+        let exists = self.pdf.xref().get::<Object<'_>>(ref_).is_some();
         let mapped = exists.then(|| self.new_ref());
         self.ref_map.insert(ref_, mapped);
 
@@ -221,7 +221,7 @@ fn write_page(
 
 fn write_dependencies(chunk: &mut Chunk, ctx: &mut ExtractionContext<'_>) {
     while let Some(ref_) = ctx.to_visit_refs.pop() {
-        if let Some(object) = ctx.pdf.xref().get::<Object<'_>>(ref_.into())
+        if let Some(object) = ctx.pdf.xref().get::<Object<'_>>(ref_)
             && let Some(new_ref) = ctx.map_ref(ref_)
         {
             write_indirect(&object, chunk, new_ref, ctx);
