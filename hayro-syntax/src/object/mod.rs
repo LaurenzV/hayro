@@ -71,7 +71,8 @@ impl<'a> Object<'a> {
             b'<' | b'(' => String::read(r, origin).map(Self::String),
             b'.' | b'+' | b'-' | b'0'..=b'9' => Number::read(r).map(Self::Number),
             b'[' => Array::read(r, origin).map(Self::Array),
-            // See the comment in `skip_nested`.
+            // Lenient: skip stray keywords and closing delimiters, e.g. content operators
+            // inside arrays.
             _ => skip_stray_token(r).map(|()| Self::Null(Null)),
         })
     }
@@ -94,25 +95,42 @@ impl<'a> Object<'a> {
         Stream::read(r, dict).map(Self::Stream)
     }
 
-    pub(crate) fn skip(r: &mut Reader<'_>, refs: bool) -> Option<()> {
-        Self::skip_nested(r, refs, 0)
-    }
-
-    fn skip_nested(r: &mut Reader<'_>, refs: bool, depth: usize) -> Option<()> {
+    pub(crate) fn skip(r: &mut Reader<'a>, refs: bool, depth: usize) -> Option<()> {
         r.attempt(|r| match r.peek_byte()? {
-            b'n' => r.read_keyword(b"null"),
-            b't' => r.read_keyword(b"true"),
-            b'f' => r.read_keyword(b"false"),
             b'/' => skip_name_like(r, true),
-            b'<' if r.peek_tag(b"<<").is_some() => Dict::skip(r, refs, depth),
+            b'<' if r.peek_tag(b"<<").is_some() => {
+                Self::skip_container(r, refs, depth, b"<<", b">>")
+            }
             b'<' | b'(' => string::skip(r),
             b'0'..=b'9' if refs && Ref::read_id(r).is_some() => Some(()),
             b'.' | b'+' | b'-' | b'0'..=b'9' => number::skip(r),
-            b'[' => Array::skip(r, refs, depth),
-            // Lenient: skip stray keywords and closing delimiters, e.g. content operators
-            // inside arrays.
-            _ => skip_stray_token(r),
+            b'[' => Self::skip_container(r, refs, depth, b"[", b"]"),
+            _ => Self::read(r, Origin::Detached).map(|_| ()),
         })
+    }
+
+    fn skip_container(
+        r: &mut Reader<'a>,
+        refs: bool,
+        depth: usize,
+        start: &[u8],
+        end: &[u8],
+    ) -> Option<()> {
+        if depth >= MAX_OBJECT_NESTING_DEPTH {
+            return None;
+        }
+
+        r.forward_tag(start)?;
+
+        loop {
+            r.skip_white_spaces_and_comments();
+
+            if r.forward_tag(end).is_some() {
+                return Some(());
+            }
+
+            Self::skip(r, refs, depth + 1)?;
+        }
     }
 }
 

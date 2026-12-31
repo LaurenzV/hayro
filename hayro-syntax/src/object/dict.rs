@@ -106,25 +106,6 @@ impl<'a> Dict<'a> {
         ))
     }
 
-    pub(super) fn skip(r: &mut Reader<'_>, refs: bool, depth: usize) -> Option<()> {
-        if depth >= super::MAX_OBJECT_NESTING_DEPTH {
-            return None;
-        }
-
-        r.forward_tag(b"<<")?;
-
-        loop {
-            r.skip_white_spaces_and_comments();
-
-            if r.forward_tag(b">>").is_some() {
-                return Some(());
-            }
-
-            // In case there is garbage in-between, be lenient and just try to skip it.
-            Object::skip_nested(r, refs, depth + 1)?;
-        }
-    }
-
     fn new(data: &'a [u8], mut offsets: Vec<(Name<'a>, usize)>, origin: Origin<'a>) -> Self {
         if offsets.len() > MAX_UNSORTED_LEN {
             offsets.sort_by(|(a, _), (b, _)| a.as_ref().cmp(b.as_ref()));
@@ -160,13 +141,13 @@ impl<'a> Dict<'a> {
                 }
 
                 // Lenient: skip garbage between entries (not in inline dicts).
-                Object::skip_nested(r, refs, 1)?;
+                Object::skip(r, refs, 1)?;
                 continue;
             };
 
             r.skip_white_spaces_and_comments();
             offsets.push((name, r.offset() - start));
-            Object::skip_nested(r, refs, 1)?;
+            Object::skip(r, refs, 1)?;
         }
 
         Some(offsets)
