@@ -39,30 +39,12 @@ impl<'a> Array<'a> {
     }
 
     pub(crate) fn read(r: &mut Reader<'a>, origin: Origin<'a>) -> Option<Self> {
-        let bytes = r.span(|r| Self::skip(r, origin.has_refs(), 0))?;
+        let bytes = r.span(|r| Object::skip(r, origin.has_refs(), 0))?;
 
         Some(Self {
             data: &bytes[1..bytes.len() - 1],
             origin,
         })
-    }
-
-    pub(super) fn skip(r: &mut Reader<'_>, refs: bool, depth: usize) -> Option<()> {
-        if depth >= super::MAX_OBJECT_NESTING_DEPTH {
-            return None;
-        }
-
-        r.forward_tag(b"[")?;
-
-        loop {
-            r.skip_white_spaces_and_comments();
-
-            if r.forward_tag(b"]").is_some() {
-                return Some(());
-            }
-
-            Object::skip_nested(r, refs, depth + 1)?;
-        }
     }
 }
 

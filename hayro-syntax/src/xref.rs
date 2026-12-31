@@ -519,7 +519,7 @@ impl Scan {
                 let mut body = r.clone();
                 body.skip_white_spaces_and_comments();
 
-                if Object::skip(&mut body, true).is_some() {
+                if Object::skip(&mut body, true, 0).is_some() {
                     scan.entries.insert(id, EntryType::Normal(offset));
                     last_id = Some(id);
                 }
