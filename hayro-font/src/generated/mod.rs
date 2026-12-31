@@ -2,6 +2,7 @@ pub(crate) mod additional_glyph_names;
 pub(crate) mod mac_expert;
 pub(crate) mod mac_roman;
 pub(crate) mod metrics;
+pub(crate) mod microsoft_glyph_order;
 pub(crate) mod standard;
 pub(crate) mod symbol;
 pub(crate) mod tex_glyph_names;

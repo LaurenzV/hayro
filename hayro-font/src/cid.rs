@@ -2,6 +2,7 @@ use crate::CMapResolverFn;
 use crate::CharCode;
 use crate::FontLoader;
 use crate::GlyphId;
+use crate::generated::microsoft_glyph_order;
 use crate::program::{FontProgram, ProgramKind};
 use crate::query::FontFlags;
 use crate::standard_font::{StandardMatch, select_standard_font};
@@ -105,11 +106,20 @@ impl Type0Font {
             .unwrap_or_default();
         let needs_inverse = program.kind() == ProgramKind::Cff && program.is_cid_keyed();
         let cid_to_gid_map = CidToGidMap::new(&descendant_font, needs_inverse).unwrap_or_default();
-        let to_unicode = UnicodeMap::new(dict, character_collection.as_ref(), cmap_resolver);
-
         let postscript_name = dict
             .get::<Name<'_>>(BASE_FONT)
             .map(|n| strip_subset_prefix(n.as_str()).to_string());
+
+        let mut to_unicode = UnicodeMap::new(dict, character_collection.as_ref(), cmap_resolver);
+        if fallback
+            && matches!(to_unicode, UnicodeMap::None)
+            && descendant_font.get::<Name<'_>>(SUBTYPE).as_deref() == Some(CID_FONT_TYPE2)
+            && postscript_name
+                .as_deref()
+                .is_some_and(has_microsoft_glyph_order)
+        {
+            to_unicode = UnicodeMap::MicrosoftGlyphOrder;
+        }
 
         let font_flags = FontFlags::from_descriptor(&font_descriptor);
 
@@ -254,7 +264,14 @@ impl Type0Font {
             UnicodeMap::None => None,
             UnicodeMap::ByCode(cmap) => lookup_unicode(cmap, code.value),
             UnicodeMap::ByCid(cmap) => cmap.lookup_bf_string(self.code_to_cid(code).unwrap_or(0)),
+            UnicodeMap::MicrosoftGlyphOrder => self.microsoft_char(self.code_to_cid(code)?),
         }
+    }
+
+    fn microsoft_char(&self, cid: Cid) -> Option<BfString> {
+        let glyph = self.cid_to_gid_map.map(cid as u16);
+
+        microsoft_glyph_order::get(glyph.to_u32()).map(BfString::Char)
     }
 
     fn wants_vertical_form(&self, code: CharCode, cid: u32) -> bool {
@@ -276,6 +293,11 @@ impl Type0Font {
             UnicodeMap::None => return None,
             UnicodeMap::ByCode(cmap) => lookup_unicode(cmap, code.value)?,
             UnicodeMap::ByCid(cmap) => lookup_unicode(cmap, cid)?,
+            // The glyphs of the substitute are ordered differently, so don't use them as they are.
+            UnicodeMap::MicrosoftGlyphOrder => match self.microsoft_char(cid) {
+                Some(unicode) => unicode,
+                None => return Some(GlyphId::NOTDEF),
+            },
         };
 
         let string = match unicode {
@@ -313,6 +335,8 @@ enum UnicodeMap {
     None,
     ByCode(CMap),
     ByCid(CMap),
+    // Some producers store the glyphs of these fonts as CIDs without embedding the font.
+    MicrosoftGlyphOrder,
 }
 
 impl UnicodeMap {
@@ -392,6 +416,20 @@ impl CidToGidMap {
             }
         }
     }
+}
+
+fn has_microsoft_glyph_order(postscript_name: &str) -> bool {
+    ["Arial", "TimesNewRoman", "CourierNew"]
+        .iter()
+        .any(|family| {
+            postscript_name
+                .strip_prefix(family)
+                // Excludes fonts with another order, such as Arial Unicode and Arial Black.
+                .is_some_and(|style| {
+                    (style.is_empty() || style.starts_with(['-', ',', 'M', 'P']))
+                        && !style.contains("Black")
+                })
+        })
 }
 
 fn load_program(descriptor: &Dict<'_>, loader: &FontLoader<'_>) -> Option<FontProgram> {
@@ -571,7 +609,10 @@ fn is_variation_selector(c: char) -> bool {
 mod tests {
     use super::read_widths;
     use crate::standard_font::StandardFont;
-    use crate::{CMapResolverFn, CharCode, FontCache, FontQuery, FontResolverFn, GlyphId};
+    use crate::{
+        CMapResolverFn, CharCode, FontCache, FontGlyph, FontQuery, FontResolverFn, GlyphId,
+    };
+    use hayro_cmap::BfString;
     use hayro_syntax::object::{Array, Dict, FromBytes};
     use std::sync::{Arc, Mutex};
 
@@ -604,6 +645,40 @@ mod tests {
         assert_eq!(query_for("TimesNewRomanPSMT", "GB1"), "TimesRoman");
         assert_eq!(query_for("ArialMT", "Japan1"), "Helvetica");
         assert_eq!(query_for("NotoSans-Regular", "Identity"), "Helvetica");
+    }
+
+    #[test]
+    fn microsoft_glyph_order() {
+        let map = |base_font: &str| {
+            let data = format!(
+                "<< /Type /Font /Subtype /Type0 /BaseFont /{base_font} /Encoding /Identity-H \
+                 /DescendantFonts [ << /Type /Font /Subtype /CIDFontType2 \
+                 /CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) >> >> ] >>"
+            );
+            let dict = Dict::from_bytes(data.as_bytes()).unwrap();
+            let font_resolver: FontResolverFn =
+                Arc::new(|_| Some(StandardFont::Helvetica.font_data()));
+            let cmap_resolver: CMapResolverFn = Arc::new(|_| None);
+            let font = FontCache::new()
+                .font(&dict, &font_resolver, &cmap_resolver)
+                .unwrap();
+
+            [36, 179, 208, 602].map(|value| {
+                let code = CharCode { value, len: 2 };
+                match font.glyph(font.map_code(code), code) {
+                    FontGlyph::Outline(glyph) => glyph.as_unicode(),
+                    FontGlyph::Type3(_) => None,
+                }
+            })
+        };
+        let expected = ['A', '“', 'Ô', 'а'].map(|c| Some(BfString::Char(c)));
+
+        assert_eq!(map("ArialMT"), expected);
+        assert_eq!(map("ABCDEF+TimesNewRomanPS-BoldMT"), expected);
+        assert_eq!(map("CourierNew,Bold"), expected);
+        assert_eq!(map("ArialNarrow"), [None, None, None, None]);
+        assert_eq!(map("Arial-Black"), [None, None, None, None]);
+        assert_eq!(map("Arial,BlackItalic"), [None, None, None, None]);
     }
 
     #[test]
