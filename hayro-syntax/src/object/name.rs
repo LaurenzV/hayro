@@ -4,6 +4,7 @@ use crate::reader::Reader;
 use crate::trivia::is_regular_character;
 use alloc::borrow::Cow;
 use alloc::vec::Vec;
+use core::borrow::Borrow;
 use core::fmt::{self, Debug, Display, Formatter, Write};
 use core::ops::Deref;
 
@@ -41,6 +42,12 @@ impl Deref for Name<'_> {
 impl AsRef<[u8]> for Name<'_> {
     fn as_ref(&self) -> &[u8] {
         self.as_bytes()
+    }
+}
+
+impl Borrow<[u8]> for Name<'_> {
+    fn borrow(&self) -> &[u8] {
+        &self.0
     }
 }
 

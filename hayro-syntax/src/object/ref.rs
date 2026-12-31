@@ -80,7 +80,7 @@ impl Display for Ref<'_> {
 }
 
 /// Either an object or a reference to one.
-#[derive(PartialEq, Hash)]
+#[derive(Clone, PartialEq, Hash)]
 pub enum MaybeRef<'a> {
     /// A reference to an object.
     Ref(Ref<'a>),
@@ -115,6 +115,18 @@ impl<'a> MaybeRef<'a> {
         }
 
         Object::read(r, origin).map(Self::NotRef)
+    }
+}
+
+impl<'a> From<Ref<'a>> for MaybeRef<'a> {
+    fn from(value: Ref<'a>) -> Self {
+        Self::Ref(value)
+    }
+}
+
+impl<'a, T: Into<Object<'a>>> From<T> for MaybeRef<'a> {
+    fn from(value: T) -> Self {
+        Self::NotRef(value.into())
     }
 }
 

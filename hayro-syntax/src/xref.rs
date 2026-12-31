@@ -11,7 +11,7 @@ use crate::object::dict::keys::{
 use crate::object::dict::names::{CATALOG, OBJ_STM};
 use crate::object::stream::skip_stream_start;
 use crate::object::{
-    self, Array, DateTime, Dict, FromObject, Name, Object, ObjectIdentifier, Origin, Stream,
+    self, Array, DateTime, Dict, FromObject, Name, Object, ObjectIdentifier, Origin, Ref, Stream,
 };
 use crate::pdf::{LoadPdfError, PdfVersion};
 use crate::reader::Reader;
@@ -49,6 +49,11 @@ impl XRef {
     /// Return the object with the given identifier.
     pub fn get<'a, T: FromObject<'a>>(&'a self, id: ObjectIdentifier) -> Option<T> {
         self.load(id, 0, Object::read_indirect)?.cast()
+    }
+
+    /// Return a reference to the object with the given identifier.
+    pub fn reference(&self, id: ObjectIdentifier) -> Ref<'_> {
+        Origin::file(self).reference(id)
     }
 
     /// Return the object ID of the root dictionary.

@@ -6,8 +6,9 @@ use crate::object::Dict;
 use crate::object::Name;
 use crate::object::dict::keys::{DECODE_PARMS, F, FILTER, LENGTH, NAME, TYPE};
 use crate::object::dict::names::{IDENTITY, XREF};
-use crate::object::{Array, MaybeRef, Object, ObjectIdentifier};
+use crate::object::{Array, MaybeRef, Object, ObjectIdentifier, Origin};
 use crate::reader::Reader;
+use crate::sync::Arc;
 use crate::trivia::is_white_space_character;
 use crate::util::find_needle;
 use alloc::borrow::Cow;
@@ -17,18 +18,28 @@ use core::hash::{Hash, Hasher};
 
 /// A stream of arbitrary data.
 #[derive(Clone)]
-pub struct Stream<'a> {
-    dict: Dict<'a>,
-    data: &'a [u8],
-}
+pub struct Stream<'a>(Arc<Repr<'a>>);
 
 impl<'a> Stream<'a> {
+    /// Create a stream from its dictionary and encoded data.
+    pub fn new(dict: Dict<'a>, data: impl Into<Cow<'a, [u8]>>) -> Self {
+        Self(Arc::new(Repr {
+            dict,
+            data: data.into(),
+            origin: Origin::Detached,
+        }))
+    }
+
     /// Return the decrypted but undecoded data of the stream.
     pub fn raw_data(&self) -> Cow<'a, [u8]> {
-        let origin = self.dict.origin();
+        let Repr { dict, data, origin } = &*self.0;
 
-        if !origin.is_encrypted() || self.dict.get::<Name<'_>>(TYPE).as_deref() == Some(XREF) {
-            return Cow::Borrowed(self.data);
+        let Cow::Borrowed(encrypted) = data else {
+            return data.clone();
+        };
+
+        if !origin.is_encrypted() || dict.get::<Name<'_>>(TYPE).as_deref() == Some(XREF) {
+            return data.clone();
         }
 
         let crypt_filter = self.crypt_filter();
@@ -38,19 +49,19 @@ impl<'a> Stream<'a> {
         };
 
         // TODO: MAybe an error would be better?
-        origin.decrypt(self.data, target).unwrap_or_default()
+        origin.decrypt(encrypted, target).unwrap_or_default()
     }
 
     /// Return the raw, underlying dictionary of the stream.
     pub fn dict(&self) -> &Dict<'a> {
-        &self.dict
+        &self.0.dict
     }
 
-    /// Return the object identifier of the stream, if it's an indirect object.
+    /// Return the object identifier of the stream, if it has one.
     // TODO: Reconsider this design. Streams in a file are always indirect objects, so this is only
     // optional because other data, like inline images, uses the same type.
     pub fn obj_id(&self) -> Option<ObjectIdentifier> {
-        self.dict.origin().id()
+        self.0.origin.id()
     }
 
     /// Return the filters that are applied to the stream.
@@ -87,7 +98,7 @@ impl<'a> Stream<'a> {
         image_params: &ImageDecodeParams,
     ) -> Result<FilterResult<'a>, DecodeFailure> {
         if matches!(
-            self.dict.get::<Object<'_>>(F),
+            self.dict().get::<Object<'_>>(F),
             Some(Object::String(_) | Object::Dict(_))
         ) {
             return Err(DecodeFailure::StreamDecode);
@@ -122,11 +133,7 @@ impl<'a> Stream<'a> {
         }))
     }
 
-    pub(crate) fn new(data: &'a [u8], dict: Dict<'a>) -> Self {
-        Self { dict, data }
-    }
-
-    pub(super) fn read(r: &mut Reader<'a>, dict: Dict<'a>) -> Option<Self> {
+    pub(super) fn read(r: &mut Reader<'a>, dict: Dict<'a>, origin: Origin<'a>) -> Option<Self> {
         // The length can't be a stream, and trying to read one could recurse endlessly.
         let length = match dict.get_raw(LENGTH) {
             Some(MaybeRef::Ref(length)) => length.resolve_with(Object::read),
@@ -138,7 +145,11 @@ impl<'a> Stream<'a> {
             .and_then(|length| r.attempt(|r| read_data(r, length as usize)))
             .or_else(|| find_data(r))?;
 
-        Some(Self { dict, data })
+        Some(Self(Arc::new(Repr {
+            dict,
+            data: Cow::Borrowed(data),
+            origin,
+        })))
     }
 
     fn crypt_filter(&self) -> Option<Name<'a>> {
@@ -157,18 +168,21 @@ impl<'a> Stream<'a> {
         let mut collected_params = Vec::new();
 
         if let Some(filter) = self
-            .dict
+            .dict()
             .get::<Name<'_>>(FILTER)
             .and_then(Filter::from_name)
         {
-            let params = self.dict.get::<Dict<'_>>(DECODE_PARMS).unwrap_or_default();
+            let params = self
+                .dict()
+                .get::<Dict<'_>>(DECODE_PARMS)
+                .unwrap_or_default();
 
             collected_filters.push(filter);
             collected_params.push(params);
-        } else if let Some(filters) = self.dict.get::<Array<'_>>(FILTER) {
+        } else if let Some(filters) = self.dict().get::<Array<'_>>(FILTER) {
             let filters = filters.iter::<Name<'_>>().map(Filter::from_name);
             let mut params = self
-                .dict
+                .dict()
                 .get::<Array<'_>>(DECODE_PARMS)
                 .map(|a| a.iter::<Object<'_>>());
 
@@ -195,7 +209,7 @@ impl<'a> Stream<'a> {
 
 impl PartialEq for Stream<'_> {
     fn eq(&self, other: &Self) -> bool {
-        self.dict == other.dict && self.data == other.data
+        self.dict() == other.dict() && self.0.data == other.0.data
     }
 }
 
@@ -206,21 +220,21 @@ impl Hash for Stream<'_> {
 
         // An indirect object is already identified by its number.
         if id.is_none() {
-            self.dict.hash(state);
-            self.data.hash(state);
+            self.dict().hash(state);
+            self.0.data.hash(state);
         }
     }
 }
 
 impl Debug for Stream<'_> {
     fn fmt(&self, f: &mut Formatter<'_>) -> core::fmt::Result {
-        write!(f, "Stream (len: {:?})", self.data.len())
+        write!(f, "Stream (len: {:?})", self.0.data.len())
     }
 }
 
 impl Display for Stream<'_> {
     fn fmt(&self, f: &mut Formatter<'_>) -> core::fmt::Result {
-        write!(f, "Stream (len: {})", self.data.len())
+        write!(f, "Stream (len: {})", self.0.data.len())
     }
 }
 
@@ -300,6 +314,12 @@ pub(crate) fn skip_stream_start(r: &mut Reader<'_>) -> Option<()> {
     r.read_eol()
 }
 
+struct Repr<'a> {
+    dict: Dict<'a>,
+    data: Cow<'a, [u8]>,
+    origin: Origin<'a>,
+}
+
 struct FiltersAndParams<'a> {
     filters: Vec<Filter>,
     params: Vec<Dict<'a>>,
@@ -354,7 +374,7 @@ mod tests {
         let data = b"<< /Length 10 >> stream\nabcdefghij\nendstream";
         let stream = Stream::from_bytes(data).unwrap();
 
-        assert_eq!(stream.data, b"abcdefghij");
+        assert_eq!(stream.raw_data().as_ref(), b"abcdefghij");
     }
 
     #[test]
@@ -362,7 +382,7 @@ mod tests {
         let data = b"<< /Length 999 >> stream\nabcdefghij\nendstream";
         let stream = Stream::from_bytes(data).unwrap();
 
-        assert_eq!(stream.data, b"abcdefghij");
+        assert_eq!(stream.raw_data().as_ref(), b"abcdefghij");
     }
 
     #[test]
@@ -370,7 +390,7 @@ mod tests {
         let data = b"<< /Length 3 /F (data.bin) >> stream\nabc\nendstream";
         let stream = Stream::from_bytes(data).unwrap();
 
-        assert_eq!(stream.data, b"abc");
+        assert_eq!(stream.raw_data().as_ref(), b"abc");
         assert!(stream.dict().contains_key(crate::object::dict::keys::F));
         assert!(stream.decoded().is_err());
     }
@@ -378,7 +398,7 @@ mod tests {
     #[test]
     fn inline_filter_abbreviation() {
         let dict = Dict::read_inline(&mut Reader::new(b"/F /AHx ID")).unwrap();
-        let stream = Stream::new(b"41>", dict);
+        let stream = Stream::new(dict, b"41>");
 
         assert_eq!(stream.decoded().unwrap().as_ref(), b"A");
     }

@@ -12,6 +12,11 @@ use core::hash::{Hash, Hasher};
 pub struct Array<'a>(Arc<Repr<'a>>);
 
 impl<'a> Array<'a> {
+    /// Create an array from its items.
+    pub fn new(items: Vec<MaybeRef<'a>>) -> Self {
+        Self(Arc::new(Repr::Owned(items)))
+    }
+
     /// Return the item at an index, resolving references.
     pub fn get<T: FromObject<'a>>(&self, index: usize) -> Option<T> {
         self.get_raw(index)?.resolve()
@@ -20,9 +25,29 @@ impl<'a> Array<'a> {
     /// Return the unresolved item at an index.
     #[inline]
     pub fn get_raw(&self, index: usize) -> Option<MaybeRef<'a>> {
-        let offset = *self.0.offsets.get(index)?;
+        match &*self.0 {
+            Repr::Borrowed {
+                data,
+                offsets,
+                origin,
+            } => MaybeRef::read(&mut Reader::new(&data[*offsets.get(index)?..]), *origin),
+            Repr::Owned(items) => items.get(index).cloned(),
+        }
+    }
 
-        MaybeRef::read(&mut Reader::new(&self.0.data[offset..]), self.0.origin)
+    /// Return a mutable reference to the item at an index.
+    pub fn get_mut(&mut self, index: usize) -> Option<&mut MaybeRef<'a>> {
+        self.edit().get_mut(index)
+    }
+
+    /// Append an item to the array.
+    pub fn push(&mut self, item: impl Into<MaybeRef<'a>>) {
+        self.edit().push(item.into());
+    }
+
+    /// Remove the last item of the array and return it.
+    pub fn pop(&mut self) -> Option<MaybeRef<'a>> {
+        self.edit().pop()
     }
 
     /// Returns an iterator over the unresolved items of the array.
@@ -67,24 +92,39 @@ impl<'a> Array<'a> {
             Object::skip(r, refs, 1)?;
         }
 
-        Some(Self(Arc::new(Repr {
+        Some(Self(Arc::new(Repr::Borrowed {
             data: r.range(start..r.offset())?,
             offsets,
             origin,
         })))
     }
-}
 
-// Compares raw bytes, so white space matters.
-impl PartialEq for Array<'_> {
-    fn eq(&self, other: &Self) -> bool {
-        self.0.data == other.0.data
+    fn edit(&mut self) -> &mut Vec<MaybeRef<'a>> {
+        if let Repr::Borrowed { .. } = &*self.0 {
+            *self = Self::new(self.items().collect());
+        }
+
+        match Arc::make_mut(&mut self.0) {
+            Repr::Owned(items) => items,
+            Repr::Borrowed { .. } => unreachable!(),
+        }
     }
 }
 
+impl PartialEq for Array<'_> {
+    fn eq(&self, other: &Self) -> bool {
+        self.items().eq(other.items())
+    }
+}
+
+// Equal arrays can have different hashes, since only the hash depends on the exact bytes. This rules
+// out implementing `Eq`.
 impl Hash for Array<'_> {
     fn hash<H: Hasher>(&self, state: &mut H) {
-        self.0.data.hash(state);
+        match &*self.0 {
+            Repr::Borrowed { data, .. } => data.hash(state),
+            Repr::Owned(items) => items.hash(state),
+        }
     }
 }
 
@@ -112,11 +152,7 @@ impl Display for Array<'_> {
 
 impl Default for Array<'_> {
     fn default() -> Self {
-        Self(Arc::new(Repr {
-            data: &[],
-            offsets: Vec::new(),
-            origin: Origin::Detached,
-        }))
+        Self::new(Vec::new())
     }
 }
 
@@ -146,10 +182,14 @@ impl<'a> Iterator for ArrayIter<'a> {
     }
 }
 
-struct Repr<'a> {
-    data: &'a [u8],
-    offsets: Vec<usize>,
-    origin: Origin<'a>,
+#[derive(Clone)]
+enum Repr<'a> {
+    Borrowed {
+        data: &'a [u8],
+        offsets: Vec<usize>,
+        origin: Origin<'a>,
+    },
+    Owned(Vec<MaybeRef<'a>>),
 }
 
 #[cfg(test)]
