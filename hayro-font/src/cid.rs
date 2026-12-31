@@ -450,7 +450,7 @@ impl<T: Copy> Widths<T> {
 
 fn read_widths(arr: &Array<'_>) -> Option<Widths<f32>> {
     let mut ranges = vec![];
-    let mut iter = arr.raw_iter();
+    let mut iter = arr.items();
 
     while let Some(mut first) = iter.next_as::<u32>() {
         match iter.next_as::<Object<'_>>() {
@@ -478,7 +478,7 @@ fn read_widths(arr: &Array<'_>) -> Option<Widths<f32>> {
 
 fn read_widths2(arr: &Array<'_>) -> Option<Widths<[f32; 3]>> {
     let mut ranges = vec![];
-    let mut iter = arr.raw_iter();
+    let mut iter = arr.items();
 
     while let Some(mut first) = iter.next_as::<u32>() {
         match iter.next_as::<Object<'_>>() {

@@ -442,7 +442,7 @@ impl<'a> PageTreeFrame<'a> {
         }
 
         Some(Self {
-            kids: dict.get::<Array<'a>>(KIDS)?.raw_iter(),
+            kids: dict.get::<Array<'a>>(KIDS)?.items(),
             inherited,
         })
     }

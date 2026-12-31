@@ -1,7 +1,6 @@
 use super::{ColorSpace, ToLuma, ToRgb, U8Lookup, convert_with_lookup};
 use crate::cache::Cache;
-use hayro_syntax::object::Object;
-use hayro_syntax::object::array::ArrayIter;
+use hayro_syntax::object::{Array, Object};
 use std::borrow::Cow;
 
 #[derive(Debug, Clone)]
@@ -14,12 +13,12 @@ pub(crate) struct Indexed {
 }
 
 impl Indexed {
-    pub(super) fn new(mut iter: ArrayIter<'_>, cache: &Cache, depth: u8) -> Option<Self> {
-        let base_color_space = ColorSpace::new_nested(iter.next_as::<Object<'_>>()?, cache, depth)?;
-        let hival = iter.next_as::<u32>()?.min(u8::MAX as u32) as u8;
+    pub(super) fn new(array: &Array<'_>, cache: &Cache, depth: u8) -> Option<Self> {
+        let base_color_space = ColorSpace::new_nested(array.get::<Object<'_>>(1)?, cache, depth)?;
+        let hival = array.get::<u32>(2)?.min(u8::MAX as u32) as u8;
 
         let values = {
-            let data = match iter.next_as::<Object<'_>>()? {
+            let data = match array.get::<Object<'_>>(3)? {
                 Object::Stream(s) => s.decoded_data().ok()?,
                 Object::String(s) => Cow::Owned(s.to_vec()),
                 _ => return None,

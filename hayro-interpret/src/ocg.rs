@@ -63,7 +63,7 @@ impl OcgState {
         let mut ocg_ids: Vec<ObjectIdentifier> = Vec::new();
 
         if let Some(arr) = ocmd.get::<Array<'_>>(OCGS) {
-            for item in arr.raw_iter() {
+            for item in arr.items() {
                 if let Some(ref_) = item.ref_id() {
                     ocg_ids.push(ref_);
                 }
@@ -140,5 +140,5 @@ fn ocg_refs(dict: &Dict<'_>, key: &[u8]) -> Vec<ObjectIdentifier> {
         return Vec::new();
     };
 
-    array.raw_iter().filter_map(|item| item.ref_id()).collect()
+    array.items().filter_map(|item| item.ref_id()).collect()
 }

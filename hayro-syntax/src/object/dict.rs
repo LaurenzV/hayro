@@ -60,18 +60,18 @@ impl<'a> Dict<'a> {
     }
 
     /// Returns an iterator over all keys in the dictionary, in no particular order.
-    pub fn keys(&self) -> impl Iterator<Item = Name<'a>> + '_ {
-        self.offsets().iter().map(|(key, _)| key.clone())
+    pub fn keys(&self) -> impl Iterator<Item = &Name<'a>> {
+        self.offsets().iter().map(|(key, _)| key)
     }
 
     /// An iterator over all entries in the dictionary, sorted by key.
-    pub fn entries(&self) -> impl Iterator<Item = (Name<'a>, MaybeRef<'a>)> + '_ {
+    pub fn entries(&self) -> impl Iterator<Item = (&Name<'a>, MaybeRef<'a>)> {
         let mut entries = self.offsets().iter().collect::<Vec<_>>();
         entries.sort_by_key(|(name, _)| name.as_ref());
         entries.dedup_by_key(|(name, _)| name.as_ref());
         entries
             .into_iter()
-            .filter_map(|(name, offset)| Some((name.clone(), self.read_at(*offset)?)))
+            .filter_map(|(name, offset)| Some((name, self.read_at(*offset)?)))
     }
 
     pub(crate) fn origin(&self) -> Origin<'a> {

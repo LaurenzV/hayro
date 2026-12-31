@@ -13,8 +13,13 @@ pub struct Array<'a> {
 }
 
 impl<'a> Array<'a> {
+    /// Return the item at an index in linear time, resolving references.
+    pub fn get<T: FromObject<'a>>(&self, index: usize) -> Option<T> {
+        self.items().nth(index)?.resolve()
+    }
+
     /// Returns an iterator over the unresolved items of the array.
-    pub fn raw_iter(&self) -> ArrayIter<'a> {
+    pub fn items(&self) -> ArrayIter<'a> {
         ArrayIter {
             reader: Reader::new(self.data),
             origin: self.origin,
@@ -23,19 +28,19 @@ impl<'a> Array<'a> {
 
     /// Returns an iterator over the resolved items, ending at the first that isn't a `T`.
     pub fn iter<T: FromObject<'a>>(&self) -> impl Iterator<Item = T> + use<'a, T> {
-        let mut iter = self.raw_iter();
+        let mut iter = self.items();
         core::iter::from_fn(move || iter.next_as()).fuse()
     }
 
     /// Returns an iterator over the items in pairs, ending at the first that isn't a `T`.
     pub fn pairs<T: FromObject<'a>>(&self) -> impl Iterator<Item = (T, T)> + use<'a, T> {
-        let mut iter = self.raw_iter();
+        let mut iter = self.items();
         core::iter::from_fn(move || Some((iter.next_as()?, iter.next_as()?))).fuse()
     }
 
     /// Returns an iterator over the entries that resolve to `T`, skipping all others.
     pub fn filter_iter<T: FromObject<'a>>(&self) -> impl Iterator<Item = T> + use<'a, T> {
-        self.raw_iter().filter_map(MaybeRef::resolve)
+        self.items().filter_map(MaybeRef::resolve)
     }
 
     pub(crate) fn read(r: &mut Reader<'a>, origin: Origin<'a>) -> Option<Self> {
@@ -63,7 +68,7 @@ impl Hash for Array<'_> {
 
 impl Debug for Array<'_> {
     fn fmt(&self, f: &mut Formatter<'_>) -> core::fmt::Result {
-        f.debug_list().entries(self.raw_iter()).finish()
+        f.debug_list().entries(self.items()).finish()
     }
 }
 
@@ -71,7 +76,7 @@ impl Display for Array<'_> {
     fn fmt(&self, f: &mut Formatter<'_>) -> core::fmt::Result {
         f.write_str("[")?;
 
-        for (index, item) in self.raw_iter().enumerate() {
+        for (index, item) in self.items().enumerate() {
             if index > 0 {
                 f.write_str(" ")?;
             }
@@ -130,7 +135,7 @@ mod tests {
     }
 
     fn array_ref_impl(data: &[u8]) -> Option<Vec<MaybeRef<'_>>> {
-        Array::from_bytes(data).map(|a| a.raw_iter().collect::<Vec<_>>())
+        Array::from_bytes(data).map(|a| a.items().collect::<Vec<_>>())
     }
 
     #[test]

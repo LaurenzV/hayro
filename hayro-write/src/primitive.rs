@@ -64,7 +64,7 @@ impl WriteDirect for object::Name<'_> {
 impl WriteDirect for object::Array<'_> {
     fn write_direct(&self, obj: Obj<'_>, ctx: &mut ExtractionContext<'_>) {
         let mut arr = obj.array();
-        for item in self.raw_iter() {
+        for item in self.items() {
             let obj = arr.push();
             item.write_direct(obj, ctx);
         }
@@ -136,7 +136,7 @@ fn write_stream(stream: &Stream<'_>, chunk: &mut Chunk, id: Ref, ctx: &mut Extra
         let rest: Vec<_> = sources
             .iter()
             .find_map(|source| dict.get::<array::Array<'_>>(source))
-            .map(|array| array.raw_iter().skip(1).collect())
+            .map(|array| array.items().skip(1).collect())
             .unwrap_or_default();
 
         if !rest.is_empty() {
