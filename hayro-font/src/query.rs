@@ -5,7 +5,7 @@ use bitflags::bitflags;
 use hayro_cmap::CharacterCollection;
 use hayro_syntax::object::dict::keys::*;
 use hayro_syntax::object::dict::names::*;
-use hayro_syntax::object::{Dict, Name};
+use hayro_syntax::object::{self, Dict, Name};
 
 /// A query for a font.
 #[derive(Hash)]
@@ -71,8 +71,8 @@ impl FallbackFontQuery {
         Self {
             font_name: descriptor.get::<Name<'_>>(FONT_NAME).map(|n| font_name(&n)),
             font_family: descriptor
-                .get::<Name<'_>>(FONT_FAMILY)
-                .map(|n| String::from_utf8_lossy(&n).into_owned()),
+                .get::<object::String<'_>>(FONT_FAMILY)
+                .map(|s| String::from_utf8_lossy(&s).into_owned()),
             font_stretch: descriptor
                 .get::<Name<'_>>(FONT_STRETCH)
                 .map(|n| FontStretch::from_name(&n))
@@ -175,4 +175,18 @@ fn has_uniform_widths(widths: impl IntoIterator<Item = f32>) -> bool {
     let mut widths = widths.into_iter().filter(|w| *w != 0.0);
     let first = widths.next();
     widths.all(|w| Some(w) == first)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use hayro_syntax::object::FromBytes;
+
+    #[test]
+    fn font_family() {
+        let descriptor = Dict::from_bytes(b"<< /FontFamily (Times) >>").unwrap();
+        let query = FallbackFontQuery::new(&descriptor, &descriptor, [], None);
+
+        assert_eq!(query.font_family.as_deref(), Some("Times"));
+    }
 }
