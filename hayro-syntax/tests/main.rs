@@ -6,6 +6,7 @@ mod filter;
 mod load;
 mod objects;
 mod page_tree;
+mod stream;
 
 use hayro_syntax::object::{Dict, ObjectIdentifier};
 use hayro_syntax::{LoadPdfError, Pdf};

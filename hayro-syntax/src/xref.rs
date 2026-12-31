@@ -40,7 +40,8 @@ pub struct XRef {
     // Built from the objects in the file once an entry of `table` turns out to be wrong.
     repaired: OnceLock<Table>,
     decryptor: Option<Decryptor>,
-    trailer_offset: Option<usize>,
+    // The start of an xref section, and the offset of the trailer in it.
+    trailer_offset: Option<(usize, usize)>,
     root_id: ObjectIdentifier,
 }
 
@@ -76,6 +77,10 @@ impl XRef {
 
     pub(crate) fn len(&self) -> usize {
         self.current_table().entries.len()
+    }
+
+    pub(crate) fn is_repaired(&self) -> bool {
+        self.repaired.get().is_some()
     }
 
     pub(crate) fn root(&self) -> Option<Dict<'_>> {
@@ -141,7 +146,7 @@ impl XRef {
         object_stream_depth: u8,
         read: ReadObject<'a>,
     ) -> Option<Object<'a>> {
-        if self.repaired.get().is_none()
+        if !self.is_repaired()
             && let Ok(object) = self.load_from(&self.table, id, object_stream_depth, read)
         {
             return object;
@@ -153,13 +158,28 @@ impl XRef {
 
     fn read(data: &PdfData, password: &[u8]) -> Result<Self, LoadPdfError> {
         let mut table = Table::default();
-        let trailer_offset = find_last_xref_pos(data.as_ref())
-            .and_then(|pos| populate_xref_impl(data.as_ref(), pos, &mut table))
+        let trailer_offset = last_xref_pos(data)
+            .and_then(|pos| populate_xref_impl(data, pos, &mut table))
             .ok_or(LoadPdfError::Invalid)?;
+
+        if data.is_partial() {
+            table.offsets = sorted_offsets(&table.entries);
+        }
 
         let mut xref = Self::with_table(data, table);
         xref.trailer_offset = Some(trailer_offset);
         xref.set_up_decryption(password)?;
+
+        // An encrypted file must not look unencrypted because a read failed.
+        if data.is_partial()
+            && xref.decryptor.is_none()
+            && xref
+                .trailer()
+                .is_none_or(|trailer| trailer.contains_key(ENCRYPT))
+        {
+            return Err(LoadPdfError::Invalid);
+        }
+
         xref.root_id = xref
             .trailer()
             .and_then(|trailer| trailer.get_ref(ROOT))
@@ -177,10 +197,14 @@ impl XRef {
         let mut found_root = self.find_root(&scan);
 
         if self.trailer_offset.is_none() {
-            self.trailer_offset = scan.trailer_offsets.iter().copied().rfind(|offset| {
-                self.trailer_at(*offset)
-                    .is_some_and(|trailer| trailer.contains_key(ENCRYPT))
-            });
+            self.trailer_offset = scan
+                .trailer_offsets
+                .iter()
+                .map(|offset| (*offset, 0))
+                .rfind(|offset| {
+                    self.trailer_at(*offset)
+                        .is_some_and(|trailer| trailer.contains_key(ENCRYPT))
+                });
         }
 
         if self
@@ -199,7 +223,7 @@ impl XRef {
     fn index(&mut self, scan: &Scan) {
         self.repaired = OnceLock::from(Table {
             entries: scan.entries.clone(),
-            object_streams: FxHashMap::default(),
+            ..Table::default()
         });
 
         let mut visited = FxHashSet::default();
@@ -229,7 +253,8 @@ impl XRef {
     fn find_root(&mut self, scan: &Scan) -> bool {
         let mut visited = FxHashSet::default();
         let trailer = scan.trailer_offsets.iter().rev().find_map(|offset| {
-            let root_id = self.trailer_at(*offset)?.get_ref(ROOT)?.into();
+            let offset = (*offset, 0);
+            let root_id = self.trailer_at(offset)?.get_ref(ROOT)?.into();
 
             if !visited.insert(root_id) {
                 return None;
@@ -237,7 +262,7 @@ impl XRef {
 
             let root = self.get::<Dict<'_>>(root_id)?;
 
-            root.contains_key(PAGES).then_some((*offset, root_id))
+            root.contains_key(PAGES).then_some((offset, root_id))
         });
 
         if let Some((trailer_offset, root_id)) = trailer {
@@ -296,10 +321,10 @@ impl XRef {
         self.trailer_at(self.trailer_offset?)
     }
 
-    fn trailer_at(&self, offset: usize) -> Option<Dict<'_>> {
-        let mut r = Reader::new_with(self.data.as_ref(), offset);
+    fn trailer_at(&self, (section, offset): (usize, usize)) -> Option<Dict<'_>> {
+        let bytes = xref_section(&self.data, section)?.get(offset..)?;
 
-        Dict::read(&mut r, Origin::file(self))
+        Dict::read(&mut Reader::new(bytes), Origin::file(self))
     }
 
     fn current_table(&self) -> &Table {
@@ -336,7 +361,23 @@ impl XRef {
 
         match *entry {
             EntryType::Normal(offset) => {
-                let mut r = Reader::new_with(self.data.as_ref(), offset);
+                let next_offset = table
+                    .next_offset(offset)
+                    .filter(|&next| next < self.data.len() && self.data.is_partial());
+                let end = next_offset.unwrap_or(self.data.len());
+                let Some(mut bytes) = self.data.range(offset, end) else {
+                    return Ok(None);
+                };
+
+                // The next offset might be wrong and cut the object short.
+                if next_offset.is_some() && !is_complete(bytes, origin, read) {
+                    let Some(all) = self.data.as_ref().get(offset..) else {
+                        return Ok(None);
+                    };
+                    bytes = all;
+                }
+
+                let mut r = Reader::new(bytes);
                 // Some producers point the offset at the EOL before the object.
                 r.skip_white_spaces_and_comments();
 
@@ -471,6 +512,8 @@ struct Table {
     entries: FxHashMap<ObjectIdentifier, EntryType>,
     // One slot for each object stream that `entries` refers to.
     object_streams: FxHashMap<u32, OnceLock<Option<ObjectStream>>>,
+    // Only filled for streams.
+    offsets: Vec<usize>,
 }
 
 impl Table {
@@ -480,6 +523,12 @@ impl Table {
         }
 
         self.entries.insert(id, entry);
+    }
+
+    fn next_offset(&self, offset: usize) -> Option<usize> {
+        let next = self.offsets.partition_point(|&o| o <= offset);
+
+        self.offsets.get(next).copied()
     }
 
     fn clear_object_streams(&mut self) {
@@ -569,6 +618,90 @@ impl Scan {
     }
 }
 
+/// Whether the bytes contain the end of the object they start with.
+fn is_complete<'a>(bytes: &'a [u8], origin: Origin<'a>, read: ReadObject<'a>) -> bool {
+    let mut r = Reader::new(bytes);
+    r.skip_white_spaces_and_comments();
+
+    if ObjectIdentifier::read_header(&mut r).is_none() {
+        return false;
+    }
+
+    r.skip_white_spaces_and_comments();
+
+    match read(&mut r, origin) {
+        // The data itself can contain `endstream`.
+        Some(Object::Stream(stream)) if stream.is_short() => return false,
+        // Only the dictionary of the stream was asked for.
+        Some(Object::Dict(_)) if skip_stream_start(&mut r.clone()).is_some() => return true,
+        Some(_) => {}
+        None => return false,
+    }
+
+    r.skip_white_spaces_and_comments();
+    r.peek_tag(b"endobj").is_some()
+}
+
+fn last_xref_pos(data: &PdfData) -> Option<usize> {
+    let len = data.len();
+    let mut size = if data.is_partial() { 1024 } else { len };
+
+    loop {
+        size = size.min(len);
+
+        if let Some(pos) = find_last_xref_pos(data.range(len - size, len)?) {
+            return Some(pos);
+        }
+
+        if size == len {
+            return None;
+        }
+
+        size = size.saturating_mul(64);
+    }
+}
+
+/// The bytes from `pos` on, at least up to the end of the xref section there.
+fn xref_section(data: &PdfData, pos: usize) -> Option<&[u8]> {
+    let mut end = if data.is_partial() {
+        pos.saturating_add(16 * 1024)
+    } else {
+        data.len()
+    };
+
+    loop {
+        let section = data.range(pos, end)?;
+
+        if end >= data.len() {
+            return Some(section);
+        }
+
+        let mut reader = Reader::new(section);
+        reader.skip_white_spaces_and_comments();
+
+        if read_xref_table_trailer(&mut reader.clone()).is_some()
+            || read_xref_stream(&mut reader).is_some_and(|(_, stream)| !stream.is_short())
+        {
+            return Some(section);
+        }
+
+        end = pos.saturating_add((end - pos).saturating_mul(8));
+    }
+}
+
+fn sorted_offsets(entries: &FxHashMap<ObjectIdentifier, EntryType>) -> Vec<usize> {
+    let mut offsets: Vec<_> = entries
+        .values()
+        .filter_map(|e| match e {
+            EntryType::Normal(offset) => Some(*offset),
+            EntryType::ObjStream(..) => None,
+        })
+        .collect();
+    offsets.sort_unstable();
+
+    offsets
+}
+
 fn find_last_xref_pos(data: &[u8]) -> Option<usize> {
     let needle = b"startxref";
     let pos = findr_needle(data, needle)?;
@@ -650,17 +783,17 @@ fn find_stream_end(data: &Reader<'_>) -> Option<usize> {
     }
 }
 
-fn populate_xref_impl(data: &[u8], pos: usize, table: &mut Table) -> Option<usize> {
+fn populate_xref_impl(data: &PdfData, pos: usize, table: &mut Table) -> Option<(usize, usize)> {
     let mut visited = BTreeSet::new();
     populate_xref_impl_inner(data, pos, table, &mut visited)
 }
 
 fn populate_xref_impl_inner(
-    data: &[u8],
+    data: &PdfData,
     pos: usize,
     table: &mut Table,
     visited: &mut BTreeSet<usize>,
-) -> Option<usize> {
+) -> Option<(usize, usize)> {
     if !visited.insert(pos) {
         return None;
     }
@@ -669,28 +802,26 @@ fn populate_xref_impl_inner(
         return None;
     }
 
-    let mut reader = Reader::new(data);
-    reader.jump(pos);
+    let mut reader = Reader::new(xref_section(data, pos)?);
     // In case the position points to before the object number of a xref stream.
     reader.skip_white_spaces_and_comments();
 
-    if ObjectIdentifier::read_header(&mut reader.clone()).is_some() {
+    let trailer_offset = if ObjectIdentifier::read_header(&mut reader.clone()).is_some() {
         populate_from_xref_stream(data, &mut reader, table, Some(visited))
     } else {
         populate_from_xref_table(data, &mut reader, table, visited)
-    }
+    }?;
+
+    Some((pos, trailer_offset))
 }
 
 fn populate_from_xref_stream<'a>(
-    data: &'a [u8],
+    data: &'a PdfData,
     reader: &mut Reader<'a>,
     table: &mut Table,
     visited: Option<&mut BTreeSet<usize>>,
 ) -> Option<usize> {
-    ObjectIdentifier::read_header(reader)?;
-    reader.skip_white_spaces_and_comments();
-    let trailer_offset = reader.offset();
-    let stream = Object::read_indirect(reader, Origin::Detached)?.cast::<Stream<'_>>()?;
+    let (trailer_offset, stream) = read_xref_stream(reader)?;
 
     if let Some(visited) = visited
         && let Some(prev) = stream.dict().get::<i32>(PREV)
@@ -805,7 +936,7 @@ fn xref_stream_num(data: &[u8]) -> Option<u32> {
 }
 
 fn populate_from_xref_table<'a>(
-    data: &'a [u8],
+    data: &'a PdfData,
     reader: &mut Reader<'a>,
     table: &mut Table,
     visited: &mut BTreeSet<usize>,
@@ -824,7 +955,7 @@ fn populate_from_xref_table<'a>(
 
     // In hybrid files, `XRefStm` entries override `Prev` ones.
     if let Some(xref_stm) = trailer.get::<i32>(XREF_STM) {
-        let mut stm_reader = Reader::new_with(data, xref_stm as usize);
+        let mut stm_reader = Reader::new(xref_section(data, xref_stm as usize)?);
         stm_reader.skip_white_spaces_and_comments();
         populate_from_xref_stream(data, &mut stm_reader, table, None)?;
     }
@@ -908,6 +1039,17 @@ impl XRefEntry {
             used,
         })
     }
+}
+
+fn read_xref_stream<'a>(reader: &mut Reader<'a>) -> Option<(usize, Stream<'a>)> {
+    ObjectIdentifier::read_header(reader)?;
+    reader.skip_white_spaces_and_comments();
+    let trailer_offset = reader.offset();
+
+    Some((
+        trailer_offset,
+        Object::read_indirect(reader, Origin::Detached)?.cast()?,
+    ))
 }
 
 fn read_xref_table_trailer<'a>(reader: &mut Reader<'a>) -> Option<(usize, Dict<'a>)> {
@@ -1069,7 +1211,7 @@ mod tests {
 
         let mut table = Table::default();
         let xref_pos = find_last_xref_pos(pdf.as_ref()).unwrap();
-        assert!(populate_xref_impl(pdf.as_ref(), xref_pos, &mut table).is_none());
+        assert!(populate_xref_impl(&pdf.into(), xref_pos, &mut table).is_none());
     }
 
     #[test]
@@ -1096,7 +1238,7 @@ mod tests {
         );
 
         let mut table = Table::default();
-        assert!(populate_xref_impl(&data, pos, &mut table).is_some());
+        assert!(populate_xref_impl(&data.into(), pos, &mut table).is_some());
         assert_eq!(
             table.entries[&ObjectIdentifier::new(1, 0)],
             EntryType::Normal(11)
@@ -1130,7 +1272,7 @@ mod tests {
         );
 
         let mut table = Table::default();
-        assert!(populate_xref_impl(&data, pos, &mut table).is_some());
+        assert!(populate_xref_impl(&data.into(), pos, &mut table).is_some());
         assert_eq!(
             table.entries[&ObjectIdentifier::new(1, 0)],
             EntryType::Normal(21)
@@ -1193,7 +1335,7 @@ mod tests {
         let data = b"1 0 obj\n<< /Type /XRef /Size 2147483647 /W [0 0 0] /Length 0 >>\n\
             stream\n\nendstream\nendobj\n";
 
-        populate_xref_impl(data, 0, &mut Table::default());
+        populate_xref_impl(&data.to_vec().into(), 0, &mut Table::default());
     }
 
     #[test]

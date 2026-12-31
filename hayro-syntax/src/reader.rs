@@ -14,11 +14,6 @@ impl<'a> Reader<'a> {
     }
 
     #[inline]
-    pub(crate) fn new_with(data: &'a [u8], offset: usize) -> Self {
-        Self { data, offset }
-    }
-
-    #[inline]
     pub(crate) fn at_end(&self) -> bool {
         self.offset >= self.data.len()
     }
