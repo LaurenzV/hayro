@@ -358,8 +358,8 @@ f
             format!("{}", iter.next().unwrap()),
             "StrokeColorNamed(1.0 /Spot)"
         );
-        assert_eq!(format!("{}", iter.next().unwrap()), "ShowText(\"Hello\")");
-        assert_eq!(format!("{}", iter.next().unwrap()), "ShowText([0, 255])");
+        assert_eq!(format!("{}", iter.next().unwrap()), "ShowText((Hello))");
+        assert_eq!(format!("{}", iter.next().unwrap()), "ShowText(<00FF>)");
         assert_eq!(format!("{}", iter.next().unwrap()), "Fallback(foo)");
         assert!(iter.next().is_none());
     }
@@ -471,7 +471,7 @@ f
                 BeginMarkedContentWithProperties(name, object),
             )) => {
                 assert_eq!(name.as_ref(), b"Span");
-                assert_eq!(object, &Object::Name(Name::new_unescaped(b"Name")));
+                assert_eq!(object, &Object::Name(Name::new(b"Name")));
             }
             other => panic!("unexpected instruction: {other:?}"),
         }

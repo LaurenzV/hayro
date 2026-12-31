@@ -55,8 +55,6 @@ for page in pages.iter() {
 
 ## Safety
 When the `unsafe` feature is disabled, there is only one use of `unsafe` in `hayro-syntax`.
-We also unconditionally use the `smallvec` crate which uses unsafe internally, but that's
-it.
 
 For better performance, it is strongly recommended to enable the `unsafe` feature,
 which results in slightly more unsafe code but gives better performance:

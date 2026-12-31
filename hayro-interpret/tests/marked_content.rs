@@ -13,7 +13,7 @@ fn property_lists() {
         [
             "begin P /MCID 0",
             "end",
-            r#"begin Span /ActualText "fi" /MCID 1"#,
+            "begin Span /ActualText (fi) /MCID 1",
             "begin Artifact",
             "end",
             "end",

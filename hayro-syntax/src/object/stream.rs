@@ -144,7 +144,7 @@ impl<'a> Stream<'a> {
             params
                 .first()
                 .and_then(|params| params.get::<Name<'a>>(NAME))
-                .unwrap_or(Name::new_unescaped(IDENTITY))
+                .unwrap_or(Name::new(IDENTITY))
         })
     }
 

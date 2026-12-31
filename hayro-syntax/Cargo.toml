@@ -28,7 +28,6 @@ unsafe = [
 
 [dependencies]
 rustc-hash = { workspace = true, optional = true }
-smallvec = { workspace = true }
 miniz_oxide = { workspace = true }
 zlib-rs = { workspace = true, optional = true }
 memchr = { workspace = true, optional = true }

@@ -1,118 +1,52 @@
 use crate::filter::ascii_hex::decode_hex_digit;
+use crate::object::fmt_bytes;
 use crate::reader::Reader;
 use crate::trivia::is_regular_character;
-use core::borrow::Borrow;
+use alloc::borrow::Cow;
+use alloc::vec::Vec;
 use core::fmt::{self, Debug, Display, Formatter, Write};
-use core::hash::{Hash, Hasher};
 use core::ops::Deref;
-use smallvec::SmallVec;
 
 /// A PDF name object.
-#[derive(Clone)]
-pub struct Name<'a>(NameInner<'a>);
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Name<'a>(Cow<'a, [u8]>);
 
 impl<'a> Name<'a> {
-    /// Create a new name from a sequence of bytes.
+    /// Create a new name from its bytes.
     #[inline]
-    pub fn new(data: &'a [u8]) -> Option<Self> {
-        if !data.contains(&b'#') {
-            Some(Self::new_unescaped(data))
-        } else {
-            Self::new_escaped(data)
-        }
+    pub fn new(bytes: impl Into<Cow<'a, [u8]>>) -> Self {
+        Self(bytes.into())
     }
 
-    /// Create a new name from an unescaped byte sequence.
-    #[inline]
-    pub fn new_unescaped(data: &'a [u8]) -> Self {
-        Self(NameInner::Borrowed(data))
-    }
-
-    /// Create a new name from bytes that may contain escape sequences.
-    #[inline]
-    pub fn new_escaped(data: &'a [u8]) -> Option<Self> {
-        let mut result = SmallVec::new();
-        let mut r = Reader::new(data);
-
-        while let Some(b) = r.read_byte() {
-            // Before PDF 1.2, `#` was a regular character in names.
-            if b == b'#'
-                && let Some(hex) = r.peek_bytes(2)
-                && let (Some(high), Some(low)) =
-                    (decode_hex_digit(hex[0]), decode_hex_digit(hex[1]))
-            {
-                r.skip_bytes(2)?;
-                result.push(high << 4 | low);
-            } else {
-                result.push(b);
-            }
-        }
-
-        Some(Self(NameInner::Owned(result)))
+    /// Return the bytes of the name.
+    pub fn as_bytes(&self) -> &[u8] {
+        &self.0
     }
 
     pub(crate) fn read(r: &mut Reader<'a>) -> Option<Self> {
         let data = r.span(|r| skip_name_like(r, true))?;
 
-        Self::new(&data[1..])
+        Some(Self(decode(&data[1..])))
     }
 }
 
-impl<'a> Deref for Name<'a> {
+impl Deref for Name<'_> {
     type Target = [u8];
 
     fn deref(&self) -> &Self::Target {
-        self.as_ref()
+        self.as_bytes()
     }
 }
 
 impl AsRef<[u8]> for Name<'_> {
     fn as_ref(&self) -> &[u8] {
-        match &self.0 {
-            NameInner::Borrowed(data) => data,
-            NameInner::Owned(data) => data,
-        }
-    }
-}
-
-impl Borrow<[u8]> for Name<'_> {
-    fn borrow(&self) -> &[u8] {
-        self.as_ref()
-    }
-}
-
-impl PartialEq for Name<'_> {
-    fn eq(&self, other: &Self) -> bool {
-        self.as_ref() == other.as_ref()
-    }
-}
-
-impl Eq for Name<'_> {}
-
-impl Hash for Name<'_> {
-    fn hash<H: Hasher>(&self, state: &mut H) {
-        self.as_ref().hash(state);
-    }
-}
-
-impl PartialOrd for Name<'_> {
-    fn partial_cmp(&self, other: &Self) -> Option<core::cmp::Ordering> {
-        Some(self.cmp(other))
-    }
-}
-
-impl Ord for Name<'_> {
-    fn cmp(&self, other: &Self) -> core::cmp::Ordering {
-        self.as_ref().cmp(other.as_ref())
+        self.as_bytes()
     }
 }
 
 impl Debug for Name<'_> {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
-        match core::str::from_utf8(self.as_ref()) {
-            Ok(s) => <str as Debug>::fmt(s, f),
-            Err(_) => <[u8] as Debug>::fmt(self.as_ref(), f),
-        }
+        fmt_bytes(self.as_bytes(), f)
     }
 }
 
@@ -120,7 +54,7 @@ impl Display for Name<'_> {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
         f.write_char('/')?;
 
-        for &byte in self.as_ref() {
+        for &byte in self.as_bytes() {
             if byte.is_ascii_graphic() && is_regular_character(byte) && byte != b'#' {
                 f.write_char(char::from(byte))?;
             } else {
@@ -144,10 +78,29 @@ pub(crate) fn skip_name_like(r: &mut Reader<'_>, solidus: bool) -> Option<()> {
     Some(())
 }
 
-#[derive(Clone)]
-enum NameInner<'a> {
-    Borrowed(&'a [u8]),
-    Owned(SmallVec<[u8; 23]>),
+#[inline]
+fn decode(data: &[u8]) -> Cow<'_, [u8]> {
+    if !data.contains(&b'#') {
+        return Cow::Borrowed(data);
+    }
+
+    let mut result = Vec::with_capacity(data.len());
+    let mut r = Reader::new(data);
+
+    while let Some(b) = r.read_byte() {
+        // Before PDF 1.2, `#` was a regular character in names.
+        if b == b'#'
+            && let Some(hex) = r.peek_bytes(2)
+            && let (Some(high), Some(low)) = (decode_hex_digit(hex[0]), decode_hex_digit(hex[1]))
+        {
+            r.skip_bytes(2);
+            result.push(high << 4 | low);
+        } else {
+            result.push(b);
+        }
+    }
+
+    Cow::Owned(result)
 }
 
 #[cfg(test)]
