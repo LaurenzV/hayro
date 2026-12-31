@@ -1,3 +1,4 @@
+use crate::cache::CacheKey;
 use crate::device::Device;
 use crate::font::{GlyphRun, Type3Glyph, UNITS_PER_EM};
 use crate::interpret::state::TextState;
@@ -30,7 +31,7 @@ pub(crate) fn render_glyph<'a>(
     let program = glyph.glyph.program()?;
     let mut context = glyph.nested.context(state, glyph.bbox);
 
-    if !context.begin_nested_interpretation(program.obj_id()) {
+    if !context.begin_nested_interpretation(program.cache_key()) {
         return None;
     }
 

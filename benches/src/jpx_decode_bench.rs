@@ -112,7 +112,7 @@ fn load_jpx_images(pdf_path: &Path) -> Result<Vec<ExtractedJpx>, String> {
             continue;
         }
 
-        let object_id = stream.obj_id();
+        let object_id = stream.obj_id().unwrap();
         let raw_data = stream.raw_data();
         let owned_data = match raw_data {
             Cow::Borrowed(data) => data.to_vec(),

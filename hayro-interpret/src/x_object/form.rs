@@ -1,18 +1,19 @@
 use super::with_optional_content;
+use crate::cache::CacheKey;
 use crate::context::Context;
 use crate::device::Device;
 use crate::interpret::state::PaintTarget;
 use crate::{ClipPath, FillRule, TransparencyGroup, interpret};
 use hayro_syntax::content::TypedIter;
+use hayro_syntax::object::Dict;
 use hayro_syntax::object::Stream;
 use hayro_syntax::object::dict::keys::*;
-use hayro_syntax::object::{Dict, ObjectIdentifier};
 use hayro_syntax::page::Resources;
 use kurbo::{Affine, Rect, Shape};
 use std::borrow::Cow;
 
 pub(crate) struct FormXObject<'a> {
-    id: ObjectIdentifier,
+    cache_key: u128,
     pub(crate) decoded: Cow<'a, [u8]>,
     pub(crate) matrix: Affine,
     pub(crate) bbox: Rect,
@@ -45,7 +46,7 @@ impl<'a> FormXObject<'a> {
         };
 
         Some(Self {
-            id: stream.obj_id(),
+            cache_key: stream.cache_key(),
             decoded,
             matrix,
             is_transparency_group: group.is_some(),
@@ -63,7 +64,7 @@ impl<'a> FormXObject<'a> {
         context: &mut Context<'a>,
         device: &mut impl Device<'a>,
     ) {
-        if !context.begin_nested_interpretation(self.id) {
+        if !context.begin_nested_interpretation(self.cache_key) {
             return;
         }
 

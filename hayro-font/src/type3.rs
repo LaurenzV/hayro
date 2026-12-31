@@ -182,7 +182,7 @@ mod tests {
         let font = Type3Font::new(&dict, &no_cmap).unwrap();
         let program = |code| font.glyph_program(font.map_code(code)).unwrap().obj_id();
 
-        assert_eq!(program(1), ObjectIdentifier::new(4, 0));
-        assert_eq!(program(2), ObjectIdentifier::new(5, 0));
+        assert_eq!(program(1), Some(ObjectIdentifier::new(4, 0)));
+        assert_eq!(program(2), Some(ObjectIdentifier::new(5, 0)));
     }
 }

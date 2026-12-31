@@ -164,7 +164,7 @@ impl<'a> TilingPattern<'a> {
         let bbox = initial_transform.transform_rect_bbox(self.bbox);
         let mut context = self.nested.context(state, bbox);
 
-        if !context.begin_nested_interpretation(self.stream.obj_id()) {
+        if !context.begin_nested_interpretation(self.stream.cache_key()) {
             return None;
         }
 

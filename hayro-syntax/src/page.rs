@@ -29,9 +29,9 @@ impl<'a> Pages<'a> {
         self.xref
     }
 
-    fn new(pages_dict: &Dict<'a>, xref: &'a XRef) -> Option<Self> {
+    fn new(root: &Dict<'a>, xref: &'a XRef) -> Option<Self> {
         let mut pages = vec![];
-        resolve_pages(pages_dict, &mut pages, Inherited::default(), xref)?;
+        resolve_pages(root, &mut pages, xref)?;
 
         Some(Self { pages, xref })
     }
@@ -322,7 +322,6 @@ impl<'a> Resources<'a> {
 }
 
 pub(crate) mod cached {
-    use crate::object::dict::keys::PAGES;
     use crate::page::Pages;
     use crate::xref::XRef;
     use core::ops::Deref;
@@ -353,7 +352,7 @@ pub(crate) mod cached {
 
             let pages = xref_reference
                 .root()
-                .and_then(|root| Pages::new(&root.get(PAGES)?, xref_reference))
+                .and_then(|root| Pages::new(&root, xref_reference))
                 .or_else(|| Pages::new_brute_force(xref_reference))?;
 
             Some(Self { pages, _xref: xref })
@@ -373,23 +372,16 @@ struct Inherited<'a> {
     resources: Dict<'a>,
 }
 
-fn resolve_pages<'a>(
-    pages_dict: &Dict<'a>,
-    entries: &mut Vec<Page<'a>>,
-    inherited: Inherited<'a>,
-    xref: &'a XRef,
-) -> Option<()> {
+fn resolve_pages<'a>(root: &Dict<'a>, entries: &mut Vec<Page<'a>>, xref: &'a XRef) -> Option<()> {
+    let pages_dict = root.get::<Dict<'_>>(PAGES)?;
     let mut visited = FxHashSet::default();
     // Inline nodes have no identifier, so a cycle through them only shows in their `Kids`.
     let mut visited_kids = FxHashSet::default();
 
-    if let Some(id) = pages_dict.obj_id() {
-        visited.insert(id);
-    }
-
+    visited.extend(root.get_ref(PAGES));
     visited_kids.extend(pages_dict.get_ref(KIDS));
 
-    let mut stack = vec![PageTreeFrame::new(pages_dict, inherited)?];
+    let mut stack = vec![PageTreeFrame::new(&pages_dict, Inherited::default())?];
 
     while let Some(frame) = stack.last_mut() {
         let Some(kid) = frame.kids.next() else {
