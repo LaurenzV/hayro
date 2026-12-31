@@ -9,7 +9,7 @@ use std::cell::OnceCell;
 #[derive(Debug)]
 pub(crate) struct SimpleEncoding {
     base: Encoding,
-    differences: FxHashMap<u8, String>,
+    differences: FxHashMap<u8, Vec<u8>>,
 }
 
 impl SimpleEncoding {
@@ -31,7 +31,7 @@ impl SimpleEncoding {
                     Object::Number(num) => code = num.as_i64().unwrap_or(code),
                     Object::Name(name) => {
                         if let Ok(code) = code.try_into() {
-                            differences.insert(code, name.as_str().to_string());
+                            differences.insert(code, name.to_vec());
                         }
                         code = code.saturating_add(1);
                     }
@@ -62,10 +62,29 @@ impl SimpleEncoding {
         code: u8,
         builtin: impl FnOnce() -> Option<&'a str>,
     ) -> Option<&'a str> {
-        if let Some(name) = self.differences.get(&code) {
-            return Some(name);
+        match self.differences.get(&code) {
+            // Font programs and glyph lists don't have such names.
+            Some(name) => Some(str::from_utf8(name).unwrap_or(".notdef")),
+            None => self.base_glyph_name(code, builtin),
         }
+    }
 
+    pub(crate) fn glyph_name_bytes<'a>(
+        &'a self,
+        code: u8,
+        builtin: impl FnOnce() -> Option<&'a str>,
+    ) -> Option<&'a [u8]> {
+        match self.differences.get(&code) {
+            Some(name) => Some(name),
+            None => self.base_glyph_name(code, builtin).map(str::as_bytes),
+        }
+    }
+
+    fn base_glyph_name<'a>(
+        &self,
+        code: u8,
+        builtin: impl FnOnce() -> Option<&'a str>,
+    ) -> Option<&'a str> {
         match self.base {
             Encoding::BuiltIn => builtin(),
             base => base.map_code(code),

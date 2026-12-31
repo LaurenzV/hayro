@@ -7,7 +7,7 @@ use crate::glyph_name::{
 use crate::outline::OutlineSource;
 use crate::program::FontProgram;
 use crate::simple::{CodeCache, SimpleEncoding, Widths};
-use crate::{FallbackFontQuery, FontQuery, stretch_factor, strip_subset_prefix};
+use crate::{FallbackFontQuery, FontQuery, font_name, stretch_factor};
 use hayro_cmap::BfString;
 use hayro_syntax::object::dict::keys::{BASE_FONT, FONT_DESC, FONT_WEIGHT, ITALIC_ANGLE, WIDTHS};
 use hayro_syntax::object::{Array, Dict, Name};
@@ -310,7 +310,7 @@ pub(crate) fn select_standard_font(
     descriptor: &Dict<'_>,
 ) -> Option<(StandardFont, StandardMatch)> {
     let base_font = dict.get::<Name<'_>>(BASE_FONT)?;
-    let name = strip_subset_prefix(base_font.as_str());
+    let name = font_name(&base_font);
 
     if let Some(font) = StandardFont::ALL
         .into_iter()
@@ -320,7 +320,7 @@ pub(crate) fn select_standard_font(
     }
 
     let lower = name.to_ascii_lowercase();
-    let (is_bold, is_italic) = style_from_name_and_descriptor(name, descriptor);
+    let (is_bold, is_italic) = style_from_name_and_descriptor(&name, descriptor);
 
     let (family, kind) = if lower.contains("helvetica") {
         (Some(StandardFontFamily::Helvetica), StandardMatch::Exact)

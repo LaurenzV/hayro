@@ -413,10 +413,12 @@ fn stretch_factor(expected_width: f32, actual_width: f32) -> f64 {
     }
 }
 
-fn strip_subset_prefix(name: &str) -> &str {
+fn font_name(name: &Name<'_>) -> String {
+    let name = String::from_utf8_lossy(name);
+
     match name.split_once('+') {
-        Some((prefix, rest)) if prefix.len() == 6 => rest,
-        _ => name,
+        Some((prefix, rest)) if prefix.len() == 6 => rest.to_string(),
+        _ => name.into_owned(),
     }
 }
 

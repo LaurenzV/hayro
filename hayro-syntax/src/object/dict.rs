@@ -229,7 +229,7 @@ impl Debug for Dict<'_> {
         let mut debug_struct = f.debug_struct("Dict");
 
         for (key, value) in self.entries() {
-            debug_struct.field(&format!("{:?}", key.as_str()), &value);
+            debug_struct.field(&format!("{key:?}"), &value);
         }
 
         debug_struct.finish()

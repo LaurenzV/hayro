@@ -1,6 +1,6 @@
 use crate::StandardFont;
+use crate::font_name;
 use crate::standard_font::{StandardFontFamily, style_from_name_and_descriptor};
-use crate::strip_subset_prefix;
 use bitflags::bitflags;
 use hayro_cmap::CharacterCollection;
 use hayro_syntax::object::dict::keys::*;
@@ -63,20 +63,16 @@ impl FallbackFontQuery {
         widths: impl IntoIterator<Item = f32>,
         character_collection: Option<CharacterCollection>,
     ) -> Self {
-        let post_script_name = dict
-            .get::<Name<'_>>(BASE_FONT)
-            .map(|n| strip_subset_prefix(n.as_str()).to_string());
+        let post_script_name = dict.get::<Name<'_>>(BASE_FONT).map(|n| font_name(&n));
         let flags = FontFlags::from_descriptor(descriptor);
         let (is_bold, is_italic) =
             style_from_name_and_descriptor(post_script_name.as_deref().unwrap_or(""), descriptor);
 
         Self {
-            font_name: descriptor
-                .get::<Name<'_>>(FONT_NAME)
-                .map(|n| strip_subset_prefix(n.as_str()).to_string()),
+            font_name: descriptor.get::<Name<'_>>(FONT_NAME).map(|n| font_name(&n)),
             font_family: descriptor
                 .get::<Name<'_>>(FONT_FAMILY)
-                .map(|n| n.as_str().to_string()),
+                .map(|n| String::from_utf8_lossy(&n).into_owned()),
             font_stretch: descriptor
                 .get::<Name<'_>>(FONT_STRETCH)
                 .map(|n| FontStretch::from_name(&n))

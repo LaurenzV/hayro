@@ -11,6 +11,7 @@ use crate::object::{Array, Dict, Number, Object, Origin, Stream};
 use crate::reader::Reader;
 use crate::trivia::{is_regular_character, is_white_space_character};
 use crate::util::find_needle;
+use alloc::string::String;
 use alloc::vec::Vec;
 use core::fmt::{Debug, Display, Formatter};
 use core::ops::Deref;
@@ -140,13 +141,13 @@ impl<'a> Operator<'a> {
 
 impl Debug for Operator<'_> {
     fn fmt(&self, f: &mut Formatter<'_>) -> core::fmt::Result {
-        write!(f, "{}", self.0.as_str())
+        f.write_str(&String::from_utf8_lossy(&self.0))
     }
 }
 
 impl Display for Operator<'_> {
     fn fmt(&self, f: &mut Formatter<'_>) -> core::fmt::Result {
-        write!(f, "{}", self.0.as_str())
+        f.write_str(&String::from_utf8_lossy(&self.0))
     }
 }
 

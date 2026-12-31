@@ -5,7 +5,7 @@ use crate::GlyphId;
 use crate::program::{FontProgram, ProgramKind};
 use crate::query::FontFlags;
 use crate::standard_font::{StandardMatch, select_standard_font};
-use crate::{FallbackFontQuery, FontQuery, read_to_unicode, stretch_factor, strip_subset_prefix};
+use crate::{FallbackFontQuery, FontQuery, font_name, read_to_unicode, stretch_factor};
 use hayro_cmap::{BfString, CMap, CharacterCollection, Cid, CidFamily, WritingMode};
 use hayro_syntax::object;
 use hayro_syntax::object::Dict;
@@ -107,9 +107,7 @@ impl Type0Font {
         let cid_to_gid_map = CidToGidMap::new(&descendant_font, needs_inverse).unwrap_or_default();
         let to_unicode = UnicodeMap::new(dict, character_collection.as_ref(), cmap_resolver);
 
-        let postscript_name = dict
-            .get::<Name<'_>>(BASE_FONT)
-            .map(|n| strip_subset_prefix(n.as_str()).to_string());
+        let postscript_name = dict.get::<Name<'_>>(BASE_FONT).map(|n| font_name(&n));
 
         let font_flags = FontFlags::from_descriptor(&font_descriptor);
 

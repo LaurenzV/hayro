@@ -2,7 +2,7 @@ use crate::filter::ascii_hex::decode_hex_digit;
 use crate::reader::Reader;
 use crate::trivia::is_regular_character;
 use core::borrow::Borrow;
-use core::fmt::{self, Debug, Display, Formatter};
+use core::fmt::{self, Debug, Display, Formatter, Write};
 use core::hash::{Hash, Hasher};
 use core::ops::Deref;
 use smallvec::SmallVec;
@@ -49,11 +49,6 @@ impl<'a> Name<'a> {
         }
 
         Some(Self(NameInner::Owned(result)))
-    }
-
-    /// Return the name as a string, or a placeholder if it isn't UTF-8.
-    pub fn as_str(&self) -> &str {
-        core::str::from_utf8(self.as_ref()).unwrap_or("{non-ascii key}")
     }
 
     pub(crate) fn read(r: &mut Reader<'a>) -> Option<Self> {
@@ -123,7 +118,17 @@ impl Debug for Name<'_> {
 
 impl Display for Name<'_> {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
-        write!(f, "/{}", self.as_str())
+        f.write_char('/')?;
+
+        for &byte in self.as_ref() {
+            if byte.is_ascii_graphic() && is_regular_character(byte) && byte != b'#' {
+                f.write_char(char::from(byte))?;
+            } else {
+                write!(f, "#{byte:02X}")?;
+            }
+        }
+
+        Ok(())
     }
 }
 
@@ -155,6 +160,10 @@ mod tests {
         let name = Name::from_bytes(b"/Test").unwrap();
 
         assert_eq!(format!("{name}"), "/Test");
+
+        let name = Name::from_bytes(b"/lime#20Green#23").unwrap();
+
+        assert_eq!(format!("{name}"), "/lime#20Green#23");
     }
 
     #[test]
