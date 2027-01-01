@@ -23,7 +23,7 @@ jobs:
         include:
           - name: macOS
             os: macos-latest
-            packages: --workspace --exclude hayro-demo --exclude hayro-bench --exclude hayro-fuzz
+            packages: --workspace --exclude hayro-demo --exclude hayro-bench
           - name: Linux
             os: ubuntu-latest
             packages: -p hayro -p hayro-jpeg2000 -p hayro-jbig2 -p hayro-ccitt -p hayro-syntax -p hayro-font -p hayro-postscript -p hayro-cmap
