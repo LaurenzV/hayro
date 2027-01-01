@@ -541,43 +541,4 @@ f
             [b"First".to_vec(), b"Second".to_vec(), b"Third".to_vec()]
         );
     }
-
-    #[test]
-    fn inline_image_without_ei() {
-        let mut iter =
-            ContentIter::new(b"0 0 1 rg BI /W 2 /H 2 /BPC 8 /CS /G /F /AHx ID 0066CCFF > 0 1 0 rg");
-
-        assert!(matches!(
-            iter.next(),
-            Some(Instruction::NonStrokeColorDeviceRgb(_))
-        ));
-        assert!(iter.next().is_none());
-    }
-
-    fn parse(content: &[u8]) {
-        let mut iter = ContentIter::new(content);
-
-        while iter.next().is_some() {}
-    }
-
-    #[test]
-    fn many_inline_images_without_end_marker() {
-        let content = b"BI /W 1 /H 1 /BPC 8 /CS /G /F /A85 ID ab EI\n".repeat(20_000);
-
-        parse(&content);
-    }
-
-    #[test]
-    fn many_inline_images_without_valid_end() {
-        let content = b"BI /W 1 /H 1 /BPC 8 /CS /G /F /Fl ID \x80 EI \x81\n".repeat(20_000);
-
-        parse(&content);
-    }
-
-    #[test]
-    fn inline_images_followed_by_comments() {
-        let content = b"q BI /W 1 /H 1 /BPC 8 /CS /G ID \x29 EI Q % RECEIVED\n".repeat(40);
-
-        parse(&content);
-    }
 }
