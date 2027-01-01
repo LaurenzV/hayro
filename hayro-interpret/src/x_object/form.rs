@@ -4,7 +4,7 @@ use crate::context::Context;
 use crate::device::Device;
 use crate::interpret::state::PaintTarget;
 use crate::{ClipPath, FillRule, TransparencyGroup, interpret};
-use hayro_syntax::content::TypedIter;
+use hayro_syntax::content::ContentIter;
 use hayro_syntax::object::Dict;
 use hayro_syntax::object::Stream;
 use hayro_syntax::object::dict::keys::*;
@@ -82,7 +82,7 @@ impl<'a> FormXObject<'a> {
         context: &mut Context<'a>,
         device: &mut impl Device<'a>,
     ) {
-        let iter = TypedIter::new(self.decoded.as_ref());
+        let iter = ContentIter::new(self.decoded.as_ref());
 
         context.path.clear();
         context.save_state();
