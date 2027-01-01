@@ -205,7 +205,7 @@ mod tests {
     use hayro_syntax::Pdf;
     use hayro_syntax::object::Dict;
     use hayro_syntax::object::dict::keys::FONT;
-    use hayro_test_support::PdfBuilder;
+    use hayro_test_support::{PdfBuilder, check_peak_memory};
 
     fn pdf_with_font(font: &str) -> Pdf {
         let builder = PdfBuilder::new().page(&format!("/Font << {font} >>"));
@@ -231,7 +231,8 @@ mod tests {
 
     #[test]
     fn widths_with_huge_first_char() {
-        let widths = widths("/FirstChar 4000000000 /LastChar 4000000000 /Widths [100]");
+        let font = "/FirstChar 1000000 /LastChar 1000000 /Widths [100]";
+        let widths = check_peak_memory(100_000, || widths(font));
 
         assert!((0..=255).all(|code| widths.explicit(code).is_none()));
     }

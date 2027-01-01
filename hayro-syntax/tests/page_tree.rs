@@ -2,7 +2,7 @@ use crate::load;
 use hayro_syntax::Pdf;
 use hayro_syntax::object::Rect;
 use hayro_syntax::page::Rotation;
-use hayro_test_support::PdfBuilder;
+use hayro_test_support::{PdfBuilder, check_peak_memory};
 
 #[test]
 fn inherited_attributes() {
@@ -137,21 +137,38 @@ fn cycle_through_direct_nodes() {
 
 #[test]
 fn direct_nodes_with_shared_kids() {
-    let last = 44;
+    let last = 20;
     let builder = (4..last).fold(PdfBuilder::new(), |builder, number| {
         let node = format!("<< /Type /Pages /Kids {} 0 R >>", number + 1);
 
         builder.object(number, format!("[{node} {node}]"))
     });
 
-    let pdf = load(
-        builder
-            .object(2, "<< /Type /Pages /Kids 4 0 R >>")
-            .object(last, "[<< /Type /Page >>]")
-            .build(),
-    );
+    let data = builder
+        .object(2, "<< /Type /Pages /Kids 4 0 R >>")
+        .object(last, "[<< /Type /Page >>]")
+        .build();
 
-    pdf.page(0);
+    check_peak_memory(100_000, || load(data).pages().len());
+}
+
+#[test]
+fn nodes_with_shared_resources() {
+    let nodes = 4..104;
+    let kids = nodes.clone().map(|number| format!("{number} 0 R "));
+    let root = format!("<< /Type /Pages /Kids [{}] >>", kids.collect::<String>());
+    let entries = (0..1000).map(|name| format!("/F{name} 3 0 R "));
+    let resources = format!("<< /Font << {} >> >>", entries.collect::<String>());
+
+    let builder = nodes.fold(PdfBuilder::new(), |builder, number| {
+        builder.object(
+            number,
+            "<< /Type /Pages /Kids [<< >>] /Resources 104 0 R >>",
+        )
+    });
+    let data = builder.object(2, root).object(104, resources).build();
+
+    check_peak_memory(200_000, || load(data).pages().len());
 }
 
 #[test]

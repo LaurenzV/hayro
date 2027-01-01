@@ -2,6 +2,7 @@
 
 mod image;
 mod page_size;
+mod pattern;
 mod shading;
 
 use hayro::hayro_interpret::InterpreterSettings;

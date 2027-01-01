@@ -3,6 +3,10 @@
 //! This crate must not depend on any other hayro crate, so that all of them can use it in their
 //! unit tests.
 
+mod memory;
+
+pub use memory::check_peak_memory;
+
 use std::collections::BTreeMap;
 
 /// A builder for small PDF files whose objects are written out by hand.

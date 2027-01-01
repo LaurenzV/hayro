@@ -40,6 +40,8 @@
   (same layout in every crate) for the public API, `tests/` for real-world PDFs and rendering.
 - Only add a test if it covers a panic, a hang or excessive memory use, or if it pins down how valid
   input is handled. For the former, running the code is enough, don't assert the exact output.
+- For excessive memory use, wrap the code in `check_peak_memory` from `hayro-test-support`. Choose an input that
+  fails clearly without the fix, but doesn't need gigabytes to do so.
 - Check that a new test fails without the fix.
 - Build PDFs with `PdfBuilder` from `hayro-test-support` instead of adding files where possible.
 - Always run in release mode: `cargo test --release -p <crate>`. For `hayro-tests`, add

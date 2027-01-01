@@ -428,39 +428,3 @@ fn resolve_dict<'a>(object: &'a MaybeRef<OwnedObject>, xref: &'a XRef) -> Option
         MaybeRef::NotRef(object) => object.view(xref).cast(),
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::PageList;
-    use crate::Pdf;
-    use crate::object::ObjectIdentifier;
-    use hayro_test_support::PdfBuilder;
-
-    #[test]
-    fn shared_resources_are_not_copied() {
-        let data = PdfBuilder::new()
-            .object(2, "<< /Type /Pages /Kids [4 0 R 5 0 R] /Count 2 >>")
-            .object(
-                4,
-                "<< /Type /Pages /Kids [6 0 R] /Count 1 /Resources 8 0 R >>",
-            )
-            .object(
-                5,
-                "<< /Type /Pages /Kids [7 0 R] /Count 1 /Resources 8 0 R >>",
-            )
-            .object(6, "<< /Type /Page >>")
-            .object(7, "<< /Type /Page >>")
-            .object(8, "<< /Font << /F1 9 0 R >> >>")
-            .build();
-        let pdf = Pdf::new(data).unwrap();
-        let list = PageList::new(pdf.xref()).unwrap();
-        let resources = list.entries.iter().map(|entry| {
-            let inherited = &list.inherited[entry.inherited_index];
-
-            inherited.resources.as_ref().unwrap().ref_id()
-        });
-
-        let shared = Some(ObjectIdentifier::new(8, 0));
-        assert_eq!(resources.collect::<Vec<_>>(), [shared, shared]);
-    }
-}
