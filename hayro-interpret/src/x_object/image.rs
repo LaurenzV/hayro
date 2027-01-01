@@ -1,5 +1,5 @@
+use super::begin_optional_content;
 use super::decode::{DecodedImage, decode_image, decode_mask};
-use super::with_optional_content;
 use crate::WarningSinkFn;
 use crate::cache::Cache;
 use crate::color::ColorSpace;
@@ -16,7 +16,6 @@ use hayro_syntax::object::{Name, Object, Stream};
 use hayro_syntax::page::Resources;
 use kurbo::Affine;
 
-#[derive(Clone)]
 pub(crate) struct ImageXObject<'a> {
     width: u32,
     height: u32,
@@ -31,25 +30,22 @@ pub(crate) struct ImageXObject<'a> {
 
 impl<'a> ImageXObject<'a> {
     pub(crate) fn new(
-        stream: &Stream<'a>,
+        stream: Stream<'a>,
         context: &Context<'_>,
         resources: &Resources<'_>,
     ) -> Option<Self> {
-        let dict = stream.dict();
         let cache = &context.interpreter_cache.object_cache;
 
-        let (kind, color_space) = if is_stencil_mask(stream) {
+        let (kind, color_space) = if is_stencil_mask(&stream) {
             (ImageKind::StencilMask, Some(ColorSpace::device_gray()))
         } else {
-            let cs_obj = dict.get::<Object<'_>>(COLORSPACE);
-
-            let color_space = cs_obj
-                .clone()
+            let dict = stream.dict();
+            let color_space = dict
+                .get::<Object<'_>>(COLORSPACE)
                 .and_then(|c| ColorSpace::new(c, cache))
                 // Against the spec, some producers name color spaces in image XObjects (#1311).
                 .or_else(|| {
-                    cs_obj
-                        .and_then(|c| c.cast::<Name<'_>>())
+                    dict.get::<Name<'_>>(COLORSPACE)
                         .and_then(|n| context.get_color_space(resources, &n))
                 });
 
@@ -67,11 +63,11 @@ impl<'a> ImageXObject<'a> {
     }
 
     pub(crate) fn new_mask(
-        stream: &Stream<'a>,
+        stream: Stream<'a>,
         warning_sink: &WarningSinkFn,
         cache: &Cache,
     ) -> Option<Self> {
-        let kind = if is_stencil_mask(stream) {
+        let kind = if is_stencil_mask(&stream) {
             ImageKind::StencilMask
         } else {
             ImageKind::Mask
@@ -87,10 +83,14 @@ impl<'a> ImageXObject<'a> {
         )
     }
 
-    pub(crate) fn draw<'b>(&self, context: &mut Context<'b>, device: &mut impl Device<'b>) {
-        with_optional_content(self.stream.dict(), context, |context| {
+    pub(crate) fn draw<'b>(self, context: &mut Context<'b>, device: &mut impl Device<'b>) {
+        begin_optional_content(self.stream.dict(), context);
+
+        if context.ocg_state.is_visible() {
             self.draw_inner(context, device);
-        });
+        }
+
+        context.ocg_state.end_marked_content();
     }
 
     pub(crate) fn decoded_mask(&self, target_dimension: Option<(u32, u32)>) -> Option<LumaData> {
@@ -124,7 +124,7 @@ impl<'a> ImageXObject<'a> {
         &self.stream
     }
 
-    fn draw_inner<'b>(&self, context: &mut Context<'b>, device: &mut impl Device<'b>) {
+    fn draw_inner<'b>(self, context: &mut Context<'b>, device: &mut impl Device<'b>) {
         if context.is_uncolored && !self.kind.is_mask() {
             return;
         }
@@ -161,10 +161,10 @@ impl<'a> ImageXObject<'a> {
         let image = if self.kind.is_mask() {
             Image::Stencil(StencilImage {
                 paint: context.get_paint(PaintTarget::Fill),
-                image_xobject: self.clone(),
+                image_xobject: self,
             })
         } else {
-            Image::Raster(RasterImage(self.clone()))
+            Image::Raster(RasterImage(self))
         };
 
         device.draw_image(
@@ -181,7 +181,7 @@ impl<'a> ImageXObject<'a> {
     }
 
     fn new_inner(
-        stream: &Stream<'a>,
+        stream: Stream<'a>,
         kind: ImageKind,
         color_space: Option<ColorSpace>,
         cache: &Cache,
@@ -206,7 +206,7 @@ impl<'a> ImageXObject<'a> {
             warning_sink: warning_sink.clone(),
             transfer_function,
             interpolate,
-            stream: stream.clone(),
+            stream,
             kind,
         })
     }

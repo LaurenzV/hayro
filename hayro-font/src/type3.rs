@@ -6,6 +6,7 @@ use crate::{CMapResolverFn, UNITS_PER_EM, read_to_unicode};
 use hayro_cmap::{BfString, CMap};
 use hayro_syntax::object::dict::keys::{CHAR_PROCS, FONT_MATRIX, RESOURCES};
 use hayro_syntax::object::{Dict, Name, Stream};
+use hayro_syntax::page::Resources;
 use kurbo::Affine;
 use std::rc::Rc;
 
@@ -68,6 +69,7 @@ pub struct Type3Font<'a> {
     widths: Widths,
     encoding: SimpleEncoding,
     dict: Dict<'a>,
+    resources: Option<Resources<'a>>,
     char_procs: Vec<(Name<'a>, Stream<'a>)>,
     matrix: Affine,
     to_unicode: Option<CMap>,
@@ -80,8 +82,8 @@ impl<'a> Type3Font<'a> {
     }
 
     /// Return the resources of the font.
-    pub fn resources(&self) -> Option<Dict<'a>> {
-        self.dict.get(RESOURCES)
+    pub fn resources(&self) -> Option<&Resources<'a>> {
+        self.resources.as_ref()
     }
 
     pub(crate) fn new(dict: &Dict<'a>, cmap_resolver: &CMapResolverFn) -> Option<Self> {
@@ -109,6 +111,7 @@ impl<'a> Type3Font<'a> {
             widths,
             matrix,
             dict: dict.clone(),
+            resources: dict.get(RESOURCES).map(Resources::new),
             to_unicode,
         })
     }

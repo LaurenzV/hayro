@@ -56,8 +56,7 @@ impl<'a> SoftMask<'a> {
         context: &Context<'a>,
         parent_resources: Resources<'a>,
     ) -> Option<Self> {
-        let group_stream = dict.get::<Stream<'_>>(G)?;
-        let group = FormXObject::new(&group_stream)?;
+        let group = FormXObject::new(dict.get::<Stream<'_>>(G)?)?;
         let transfer_function = dict
             .get::<Object<'_>>(TR)
             .and_then(|o| Function::new(&o))
@@ -65,7 +64,11 @@ impl<'a> SoftMask<'a> {
         let (mask_type, background) = match dict.get::<Name<'_>>(S)?.deref() {
             LUMINOSITY => {
                 let cs = ColorSpace::new(
-                    group.dict.get::<Dict<'_>>(GROUP)?.get::<Object<'_>>(CS)?,
+                    group
+                        .stream
+                        .dict()
+                        .get::<Dict<'_>>(GROUP)?
+                        .get::<Object<'_>>(CS)?,
                     &context.interpreter_cache.object_cache,
                 )?;
                 let color = dict

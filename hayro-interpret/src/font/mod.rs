@@ -92,7 +92,7 @@ pub struct Type3Glyph<'a> {
     pub(crate) in_uncolored: bool,
     pub(crate) in_shape_glyph: bool,
     pub(crate) bbox: Rect,
-    pub(crate) parent_resources: Resources<'a>,
+    pub(crate) parent_resources: Option<Resources<'a>>,
     pub(crate) nested: NestedContext<'a>,
 }
 
@@ -155,11 +155,15 @@ pub(crate) fn get_glyph<'a>(
             stroke_paint: ctx.get_paint(PaintTarget::Stroke),
             in_uncolored: ctx.is_uncolored,
             in_shape_glyph: ctx.shape_paints.is_some(),
-            glyph,
             state: ctx.snapshot(),
             bbox: ctx.bbox(),
-            parent_resources: resources.clone(),
+            parent_resources: glyph
+                .font()
+                .resources()
+                .is_none()
+                .then(|| resources.clone()),
             nested: ctx.nested(),
+            glyph,
         })),
     }
 }
