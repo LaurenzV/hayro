@@ -63,10 +63,6 @@ impl XRef {
         }
     }
 
-    pub(crate) fn len(&self) -> usize {
-        self.current_table().entries.len()
-    }
-
     pub(crate) fn root(&self) -> Option<Dict<'_>> {
         self.get(self.root_id)
     }
@@ -82,7 +78,7 @@ impl XRef {
             .unwrap_or_default()
     }
 
-    pub(crate) fn objects(&self) -> impl IntoIterator<Item = Object<'_>> + '_ {
+    pub(crate) fn objects(&self) -> impl Iterator<Item = (ObjectIdentifier, Object<'_>)> + '_ {
         let entries = &self.current_table().entries;
         let mut elements = entries
             .iter()
@@ -106,7 +102,9 @@ impl XRef {
 
         elements.sort_by_key(|e1| e1.1);
 
-        elements.into_iter().filter_map(|(id, _)| self.get(id))
+        elements
+            .into_iter()
+            .filter_map(|(id, _)| Some((id, self.get(id)?)))
     }
 
     #[inline]

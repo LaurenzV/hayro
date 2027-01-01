@@ -114,7 +114,12 @@ fn stream() {
 #[test]
 fn encrypted_stream() {
     let pdf = load(read_pdf("encrypted_aes_128"));
-    let stream = pdf.pages()[0].raw().get::<Stream<'_>>(b"Contents").unwrap();
+    let stream = pdf
+        .page(0)
+        .unwrap()
+        .raw()
+        .get::<Stream<'_>>(b"Contents")
+        .unwrap();
     let copy = stream.to_owned();
 
     assert_eq!(

@@ -22,10 +22,9 @@ impl BenchResult {
 
         let start = Instant::now();
         let pdf = Pdf::new(data).map_err(|err| format!("load failed: {err:?}"))?;
-        let pages = pdf.pages();
 
         let mut op_count = 0;
-        for page in pages.iter() {
+        for page in pdf.pages() {
             let content = page.content();
             let mut iter = ContentIter::new(&content);
 
@@ -37,7 +36,7 @@ impl BenchResult {
         Ok(Self {
             path: path.to_path_buf(),
             duration: start.elapsed(),
-            page_count: pages.len(),
+            page_count: pdf.pages().len(),
             op_count: Some(op_count),
         })
     }

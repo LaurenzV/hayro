@@ -31,7 +31,7 @@ fn text(data: Vec<u8>) -> String {
 fn record(data: Vec<u8>, settings: InterpreterSettings) -> Recorder {
     let pdf = Pdf::new(data).unwrap();
     let cache = InterpreterCache::new();
-    let page = &pdf.pages()[0];
+    let page = &pdf.page(0).unwrap();
     let (width, height) = page.render_dimensions();
     let mut context = Context::new(
         page.initial_transform(false).to_kurbo(),

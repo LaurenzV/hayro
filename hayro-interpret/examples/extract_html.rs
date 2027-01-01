@@ -40,7 +40,7 @@ fn main() {
     );
 
     // Run everything!
-    let page = &pdf.pages()[0];
+    let page = &pdf.page(0).unwrap();
 
     let mut extractor = TextExtractor {
         dimensions: page.render_dimensions(),

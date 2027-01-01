@@ -35,22 +35,21 @@ pub fn extract(
     chunk_settings: ChunkSettings,
     queries: &[ExtractionQuery],
 ) -> Result<ExtractionResult, ExtractionError> {
-    let pages = pdf.pages();
     let mut ctx = ExtractionContext::new(new_ref, pdf);
     let mut chunk = Chunk::with_settings(chunk_settings);
 
     for query in queries {
         let page_index = query.page_index();
-        let page = pages
-            .get(page_index)
+        let page = pdf
+            .page(page_index)
             .ok_or(ExtractionError::InvalidPageIndex(page_index))?;
 
         let root_ref = ctx.new_ref();
 
         match query {
-            ExtractionQuery::XObject(_) => write_xobject(page, root_ref, &mut chunk, &mut ctx),
+            ExtractionQuery::XObject(_) => write_xobject(&page, root_ref, &mut chunk, &mut ctx),
             ExtractionQuery::Page(_) => {
-                write_page(page, root_ref, page_index, &mut chunk, &mut ctx);
+                write_page(&page, root_ref, page_index, &mut chunk, &mut ctx);
             }
         }
 

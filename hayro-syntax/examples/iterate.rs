@@ -16,8 +16,7 @@ fn main() {
 
     // First access all pages, and then iterate over the operators of each page's
     // content stream and print them.
-    let pages = pdf.pages();
-    for page in pages.iter() {
+    for page in pdf.pages() {
         let content = page.content();
         let mut ops = ContentIter::new(&content);
 

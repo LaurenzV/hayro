@@ -122,9 +122,6 @@ fn extract_pages_to_pdf(hayro_pdf: &Pdf, page_indices: &[usize]) -> Vec<u8> {
 }
 
 fn extract_pages_as_xobject_to_pdf(hayro_pdf: &Pdf, page_indices: &[usize]) -> Vec<u8> {
-    let hayro_pages = hayro_pdf.pages();
-    let page_list = hayro_pages.as_ref();
-
     let mut pdf = pdf_writer::Pdf::new();
     let mut next_ref = Ref::new(1);
 
@@ -147,7 +144,7 @@ fn extract_pages_as_xobject_to_pdf(hayro_pdf: &Pdf, page_indices: &[usize]) -> V
     let mut page_refs = vec![];
 
     for (x_object_ref, page_idx) in extracted.root_refs.iter().zip(page_indices) {
-        let page = &page_list[*page_idx];
+        let page = hayro_pdf.page(*page_idx).unwrap();
         let render_dimensions = page.render_dimensions();
 
         let mut content = Content::new();

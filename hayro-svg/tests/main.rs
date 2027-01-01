@@ -10,7 +10,7 @@ fn convert(data: Vec<u8>, settings: &SvgRenderSettings) -> String {
     let pdf = Pdf::new(data).unwrap();
 
     hayro_svg::convert(
-        &pdf.pages()[0],
+        &pdf.page(0).unwrap(),
         &RenderCache::new(),
         &InterpreterSettings::default(),
         settings,

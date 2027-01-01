@@ -7,7 +7,7 @@ use crate::object::Rect;
 use crate::object::Stream;
 use crate::object::array::ArrayIter;
 use crate::object::dict::keys::*;
-use crate::object::{MaybeRef, Object};
+use crate::object::{MaybeRef, Object, OwnedObject};
 use crate::sync::FxHashSet;
 use crate::transform::Transform;
 use crate::util::FloatExt;
@@ -15,52 +15,147 @@ use crate::xref::XRef;
 use alloc::borrow::Cow;
 use alloc::vec;
 use alloc::vec::Vec;
-use core::ops::Deref;
 
-/// A structure holding the pages of a PDF document.
-pub struct Pages<'a> {
-    pages: Vec<Page<'a>>,
-    xref: &'a XRef,
+#[derive(Default)]
+pub(crate) struct PageList {
+    entries: Vec<PageEntry>,
+    inherited: Vec<Inherited>,
 }
 
-impl<'a> Pages<'a> {
-    /// Return the xref table (of the document the pages belong to).
-    pub fn xref(&self) -> &'a XRef {
-        self.xref
-    }
+impl PageList {
+    pub(crate) fn new(xref: &XRef) -> Option<Self> {
+        let root = root_node(xref)?;
+        let mut list = Self::from_entries(vec![]);
+        let mut visited = FxHashSet::default();
+        // Inline nodes have no identifier, so a cycle through them only shows in their `Kids`.
+        let mut visited_kids = FxHashSet::default();
+        let mut stack = vec![];
 
-    fn new(root: &Dict<'a>, xref: &'a XRef) -> Option<Self> {
-        let mut pages = vec![];
-        resolve_pages(root, &mut pages, xref)?;
+        visited.extend(xref.root()?.get_ref(PAGES));
+        visited_kids.extend(root.get_ref(KIDS));
+        stack.extend(list.add_node(&root, 0));
 
-        Some(Self { pages, xref })
-    }
+        while let Some((kids, inherited_index)) = stack.last_mut() {
+            let Some(kid) = kids.next() else {
+                stack.pop();
 
-    fn new_brute_force(xref: &'a XRef) -> Option<Self> {
-        let mut pages = vec![];
+                continue;
+            };
 
-        for object in xref.objects() {
-            if let Some(dict) = object.cast::<Dict<'_>>()
-                && dict.contains_key(CONTENTS)
-            {
-                pages.push(Page::new(dict, Inherited::default(), xref));
+            let dict = match &kid {
+                MaybeRef::Ref(id) => {
+                    if !visited.insert(*id) {
+                        continue;
+                    }
+
+                    xref.get::<Dict<'_>>(*id)
+                }
+                MaybeRef::NotRef(object) => object.clone().cast::<Dict<'_>>(),
+            };
+
+            let Some(dict) = dict else {
+                continue;
+            };
+
+            match dict.get::<Name<'_>>(TYPE).as_deref() {
+                Some(PAGES) => {
+                    let kids = dict.get_ref(KIDS);
+
+                    if kids.is_none_or(|kids| visited_kids.insert(kids)) {
+                        let node = list.add_node(&dict, *inherited_index);
+                        stack.extend(node);
+                    }
+                }
+                // Lenient: treat a missing or unknown `Type` as a page (corpus 0083781).
+                _ => list.entries.push(PageEntry {
+                    page: kid.to_owned(),
+                    inherited_index: *inherited_index,
+                }),
             }
         }
 
-        if pages.is_empty() {
-            return None;
+        Some(list)
+    }
+
+    pub(crate) fn new_brute_force(xref: &XRef) -> Option<Self> {
+        let entries = xref
+            .objects()
+            .filter_map(|(id, object)| {
+                let dict = object.cast::<Dict<'_>>()?;
+
+                dict.contains_key(CONTENTS).then(|| PageEntry {
+                    page: id.into(),
+                    inherited_index: 0,
+                })
+            })
+            .collect::<Vec<_>>();
+
+        (!entries.is_empty()).then(|| Self::from_entries(entries))
+    }
+
+    pub(crate) fn get<'a>(&'a self, index: usize, xref: &'a XRef) -> Option<Page<'a>> {
+        Some(self.page(self.entries.get(index)?, xref))
+    }
+
+    pub(crate) fn iter<'a>(
+        &'a self,
+        xref: &'a XRef,
+    ) -> impl DoubleEndedIterator<Item = Page<'a>> + ExactSizeIterator {
+        self.entries.iter().map(|entry| self.page(entry, xref))
+    }
+
+    fn page<'a>(&'a self, entry: &'a PageEntry, xref: &'a XRef) -> Page<'a> {
+        Page {
+            inner: resolve_dict(&entry.page, xref).unwrap_or_default(),
+            inherited: &self.inherited[entry.inherited_index],
+            xref,
+        }
+    }
+
+    fn from_entries(entries: Vec<PageEntry>) -> Self {
+        Self {
+            entries,
+            inherited: vec![Inherited::default()],
+        }
+    }
+
+    fn add_node<'a>(
+        &mut self,
+        dict: &Dict<'a>,
+        parent_index: usize,
+    ) -> Option<(ArrayIter<'a>, usize)> {
+        let kids = dict.get::<Array<'a>>(KIDS)?.items();
+
+        if [MEDIA_BOX, CROP_BOX, ROTATE, RESOURCES]
+            .iter()
+            .all(|key| !dict.contains_key(key))
+        {
+            return Some((kids, parent_index));
         }
 
-        Some(Self { pages, xref })
+        // Many nodes can share the same resources, so only inline ones are copied.
+        let resources = dict
+            .get::<Dict<'_>>(RESOURCES)
+            .and_then(|_| dict.get_raw(RESOURCES))
+            .map(|resources| resources.to_owned());
+        let parent = &self.inherited[parent_index];
+        let inherited = Inherited {
+            media_box: dict.get::<Rect>(MEDIA_BOX).or(parent.media_box),
+            crop_box: dict.get::<Rect>(CROP_BOX).or(parent.crop_box),
+            rotate: dict.get::<i32>(ROTATE).or(parent.rotate),
+            resources: resources.or_else(|| parent.resources.clone()),
+        };
+        self.inherited.push(inherited);
+
+        Some((kids, self.inherited.len() - 1))
     }
 }
 
-impl<'a> Deref for Pages<'a> {
-    type Target = [Page<'a>];
+pub(crate) fn root_node(xref: &XRef) -> Option<Dict<'_>> {
+    let root = xref.root()?.get::<Dict<'_>>(PAGES)?;
+    root.get::<Array<'_>>(KIDS)?;
 
-    fn deref(&self) -> &Self::Target {
-        &self.pages
-    }
+    Some(root)
 }
 
 const POINTS_PER_INCH: f64 = 72.0;
@@ -77,7 +172,7 @@ pub const A4: Rect = Rect {
 /// A PDF page.
 pub struct Page<'a> {
     inner: Dict<'a>,
-    inherited: Inherited<'a>,
+    inherited: &'a Inherited,
     xref: &'a XRef,
 }
 
@@ -104,9 +199,10 @@ impl<'a> Page<'a> {
 
     /// Get the resources of the page.
     pub fn resources(&self) -> Resources<'a> {
-        let resources = self.inner.get::<Dict<'a>>(RESOURCES);
+        let inherited = || resolve_dict(self.inherited.resources.as_ref()?, self.xref);
+        let resources = self.inner.get::<Dict<'a>>(RESOURCES).or_else(inherited);
 
-        Resources::new(resources.unwrap_or_else(|| self.inherited.resources.clone()))
+        Resources::new(resources.unwrap_or_default())
     }
 
     /// Get the media box of the page.
@@ -226,14 +322,6 @@ impl<'a> Page<'a> {
             * inversion_transform
             * Transform::translate((-crop_box.x0, -crop_box.y0))
     }
-
-    fn new(dict: Dict<'a>, inherited: Inherited<'a>, xref: &'a XRef) -> Self {
-        Self {
-            inner: dict,
-            inherited,
-            xref,
-        }
-    }
 }
 
 /// The rotation of the page.
@@ -321,129 +409,58 @@ impl<'a> Resources<'a> {
     }
 }
 
-pub(crate) mod cached {
-    use crate::page::Pages;
-    use crate::xref::XRef;
-    use core::ops::Deref;
-
-    // Keep in sync with the `sync` module.
-    #[cfg(feature = "std")]
-    use std::sync::Arc;
-
-    #[cfg(not(feature = "std"))]
-    use alloc::rc::Rc as Arc;
-
-    pub(crate) struct CachedPages {
-        pages: Pages<'static>,
-        // Must come after `pages`, which borrows from it.
-        _xref: Arc<XRef>,
-    }
-
-    impl CachedPages {
-        pub(crate) fn new(xref: Arc<XRef>) -> Option<Self> {
-            // SAFETY:
-            // - The XRef's location is stable in memory:
-            //   - We wrapped it in a `Arc` (or `Rc` in `no_std`), which implements `StableDeref`.
-            //   - The struct owns the `Arc`, ensuring that the inner value is not dropped during the whole
-            //     duration.
-            // - The internal 'static lifetime is not leaked because its rewritten
-            //   to the self-lifetime in `pages()`.
-            let xref_reference: &'static XRef = unsafe { core::mem::transmute(xref.deref()) };
-
-            let pages = xref_reference
-                .root()
-                .and_then(|root| Pages::new(&root, xref_reference))
-                .or_else(|| Pages::new_brute_force(xref_reference))?;
-
-            Some(Self { pages, _xref: xref })
-        }
-
-        pub(crate) fn get(&self) -> &Pages<'_> {
-            &self.pages
-        }
-    }
+struct PageEntry {
+    page: MaybeRef<OwnedObject>,
+    inherited_index: usize,
 }
 
-#[derive(Clone, Default)]
-struct Inherited<'a> {
+#[derive(Default)]
+struct Inherited {
     media_box: Option<Rect>,
     crop_box: Option<Rect>,
     rotate: Option<i32>,
-    resources: Dict<'a>,
+    resources: Option<MaybeRef<OwnedObject>>,
 }
 
-fn resolve_pages<'a>(root: &Dict<'a>, entries: &mut Vec<Page<'a>>, xref: &'a XRef) -> Option<()> {
-    let pages_dict = root.get::<Dict<'_>>(PAGES)?;
-    let mut visited = FxHashSet::default();
-    // Inline nodes have no identifier, so a cycle through them only shows in their `Kids`.
-    let mut visited_kids = FxHashSet::default();
-
-    visited.extend(root.get_ref(PAGES));
-    visited_kids.extend(pages_dict.get_ref(KIDS));
-
-    let mut stack = vec![PageTreeFrame::new(&pages_dict, Inherited::default())?];
-
-    while let Some(frame) = stack.last_mut() {
-        let Some(kid) = frame.kids.next() else {
-            stack.pop();
-
-            continue;
-        };
-
-        let dict = match kid {
-            MaybeRef::Ref(id) => {
-                if !visited.insert(id) {
-                    continue;
-                }
-
-                xref.get::<Dict<'_>>(id)
-            }
-            MaybeRef::NotRef(object) => object.cast::<Dict<'_>>(),
-        };
-
-        let Some(dict) = dict else {
-            continue;
-        };
-
-        match dict.get::<Name<'_>>(TYPE).as_deref() {
-            Some(PAGES) => {
-                let kids = dict.get_ref(KIDS);
-
-                if kids.is_some_and(|kids| visited_kids.contains(&kids)) {
-                    continue;
-                }
-
-                if let Some(child) = PageTreeFrame::new(&dict, frame.inherited.clone()) {
-                    visited_kids.extend(kids);
-                    stack.push(child);
-                }
-            }
-            // Lenient: treat a missing or unknown `Type` as a page (corpus 0083781).
-            _ => entries.push(Page::new(dict, frame.inherited.clone(), xref)),
-        }
+fn resolve_dict<'a>(object: &'a MaybeRef<OwnedObject>, xref: &'a XRef) -> Option<Dict<'a>> {
+    match object {
+        MaybeRef::Ref(id) => xref.get(*id),
+        MaybeRef::NotRef(object) => object.view(xref).cast(),
     }
-
-    Some(())
 }
 
-struct PageTreeFrame<'a> {
-    kids: ArrayIter<'a>,
-    inherited: Inherited<'a>,
-}
+#[cfg(test)]
+mod tests {
+    use super::PageList;
+    use crate::Pdf;
+    use crate::object::ObjectIdentifier;
+    use hayro_test_support::PdfBuilder;
 
-impl<'a> PageTreeFrame<'a> {
-    fn new(dict: &Dict<'a>, mut inherited: Inherited<'a>) -> Option<Self> {
-        inherited.media_box = dict.get::<Rect>(MEDIA_BOX).or(inherited.media_box);
-        inherited.crop_box = dict.get::<Rect>(CROP_BOX).or(inherited.crop_box);
-        inherited.rotate = dict.get::<i32>(ROTATE).or(inherited.rotate);
+    #[test]
+    fn shared_resources_are_not_copied() {
+        let data = PdfBuilder::new()
+            .object(2, "<< /Type /Pages /Kids [4 0 R 5 0 R] /Count 2 >>")
+            .object(
+                4,
+                "<< /Type /Pages /Kids [6 0 R] /Count 1 /Resources 8 0 R >>",
+            )
+            .object(
+                5,
+                "<< /Type /Pages /Kids [7 0 R] /Count 1 /Resources 8 0 R >>",
+            )
+            .object(6, "<< /Type /Page >>")
+            .object(7, "<< /Type /Page >>")
+            .object(8, "<< /Font << /F1 9 0 R >> >>")
+            .build();
+        let pdf = Pdf::new(data).unwrap();
+        let list = PageList::new(pdf.xref()).unwrap();
+        let resources = list.entries.iter().map(|entry| {
+            let inherited = &list.inherited[entry.inherited_index];
 
-        if let Some(resources) = dict.get::<Dict<'a>>(RESOURCES) {
-            inherited.resources = resources;
-        }
+            inherited.resources.as_ref().unwrap().ref_id()
+        });
 
-        Some(Self {
-            kids: dict.get::<Array<'a>>(KIDS)?.items(),
-            inherited,
-        })
+        let shared = Some(ObjectIdentifier::new(8, 0));
+        assert_eq!(resources.collect::<Vec<_>>(), [shared, shared]);
     }
 }
