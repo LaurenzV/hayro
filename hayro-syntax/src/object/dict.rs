@@ -38,7 +38,7 @@ impl<'a> Dict<'a> {
     /// Return the value of a key, resolving references.
     #[inline]
     pub fn get<T: FromObject<'a>>(&self, key: impl AsRef<[u8]>) -> Option<T> {
-        self.get_raw(key)?.resolve()
+        self.get_raw(key)?.resolve(self.0.origin)
     }
 
     /// Return the identifier of the object that the value of a key refers to.

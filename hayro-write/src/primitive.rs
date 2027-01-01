@@ -15,16 +15,6 @@ pub(crate) trait WriteDirect {
     fn write_direct(&self, obj: Obj<'_>, _: &mut ExtractionContext<'_>);
 }
 
-impl WriteDirect for object::Ref<'_> {
-    fn write_direct(&self, obj: Obj<'_>, ctx: &mut ExtractionContext<'_>) {
-        // A ref to a missing object would dangle in the output chunk, so write null instead.
-        match ctx.map_ref(self.id()) {
-            Some(mapped_ref) => obj.primitive(mapped_ref),
-            None => obj.primitive(pdf_writer::Null),
-        }
-    }
-}
-
 impl WriteDirect for Number {
     fn write_direct(&self, obj: Obj<'_>, _: &mut ExtractionContext<'_>) {
         let float_num = self.as_f64();
@@ -74,7 +64,11 @@ impl WriteDirect for object::Array<'_> {
 impl WriteDirect for MaybeRef<'_> {
     fn write_direct(&self, obj: Obj<'_>, ctx: &mut ExtractionContext<'_>) {
         match self {
-            Self::Ref(r) => r.write_direct(obj, ctx),
+            Self::Ref(id) => match ctx.map_ref(*id) {
+                Some(mapped_ref) => obj.primitive(mapped_ref),
+                // A ref to a missing object would dangle in the output chunk.
+                None => obj.primitive(pdf_writer::Null),
+            },
             Self::NotRef(o) => o.write_direct(obj, ctx),
         }
     }

@@ -9,7 +9,8 @@ pub use crate::object::null::Null;
 pub use crate::object::number::Number;
 pub(crate) use crate::object::origin::Origin;
 pub use crate::object::rect::Rect;
-pub use crate::object::r#ref::{MaybeRef, Ref};
+pub use crate::object::r#ref::MaybeRef;
+use crate::object::r#ref::read_ref;
 pub use crate::object::stream::Stream;
 use crate::object::stream::skip_stream_start;
 pub use crate::object::string::String;
@@ -102,7 +103,7 @@ impl<'a> Object<'a> {
                 Self::skip_container(r, refs, depth, b"<<", b">>")
             }
             b'<' | b'(' => string::skip(r),
-            b'0'..=b'9' if refs && Ref::read_id(r).is_some() => Some(()),
+            b'0'..=b'9' if refs && read_ref(r).is_some() => Some(()),
             b'.' | b'+' | b'-' | b'0'..=b'9' => number::skip(r),
             b'[' => Self::skip_container(r, refs, depth, b"[", b"]"),
             _ => Self::read(r, Origin::Detached).map(|_| ()),
