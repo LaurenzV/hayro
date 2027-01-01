@@ -4,10 +4,8 @@
 pub mod ops;
 
 use crate::content::ops::Instruction;
-use crate::object;
-use crate::object::name::Name;
 use crate::object::skip_stray_token;
-use crate::object::{Array, Dict, Number, Object, Origin, Stream};
+use crate::object::{Dict, Number, Object, Origin, Stream};
 use crate::reader::Reader;
 use crate::trivia::{is_regular_character, is_white_space_character};
 use crate::util::find_needle;
@@ -338,59 +336,4 @@ fn follows_content(data: &[u8]) -> bool {
     }
 
     true
-}
-
-trait Operand<'b, 'a>: Sized {
-    fn from_object(object: &'b Object<'a>) -> Option<Self>;
-}
-
-impl<'b, 'a> Operand<'b, 'a> for Number {
-    fn from_object(object: &'b Object<'a>) -> Option<Self> {
-        match object {
-            Object::Number(n) => Some(*n),
-            _ => None,
-        }
-    }
-}
-
-impl<'b, 'a> Operand<'b, 'a> for &'b object::String<'a> {
-    fn from_object(object: &'b Object<'a>) -> Option<Self> {
-        match object {
-            Object::String(s) => Some(s),
-            _ => None,
-        }
-    }
-}
-
-impl<'b, 'a> Operand<'b, 'a> for &'b Name<'a> {
-    fn from_object(object: &'b Object<'a>) -> Option<Self> {
-        match object {
-            Object::Name(n) => Some(n),
-            _ => None,
-        }
-    }
-}
-
-impl<'b, 'a> Operand<'b, 'a> for &'b Array<'a> {
-    fn from_object(object: &'b Object<'a>) -> Option<Self> {
-        match object {
-            Object::Array(a) => Some(a),
-            _ => None,
-        }
-    }
-}
-
-impl<'b, 'a> Operand<'b, 'a> for &'b Stream<'a> {
-    fn from_object(object: &'b Object<'a>) -> Option<Self> {
-        match object {
-            Object::Stream(s) => Some(s),
-            _ => None,
-        }
-    }
-}
-
-impl<'b, 'a> Operand<'b, 'a> for &'b Object<'a> {
-    fn from_object(object: &'b Object<'a>) -> Option<Self> {
-        Some(object)
-    }
 }
