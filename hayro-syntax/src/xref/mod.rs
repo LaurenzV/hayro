@@ -8,7 +8,7 @@ use crate::PdfData;
 use crate::crypto::{DecryptionError, DecryptionTarget, Decryptor};
 use crate::metadata::Metadata;
 use crate::object::dict::keys::{ENCRYPT, ID, INFO, METADATA, OCPROPERTIES, PAGES, ROOT, VERSION};
-use crate::object::{self, Array, Dict, FromObject, Name, Object, ObjectIdentifier, Origin, Ref};
+use crate::object::{self, Array, Dict, FromObject, Name, Object, ObjectIdentifier, Origin};
 use crate::pdf::{LoadPdfError, PdfVersion};
 use crate::reader::Reader;
 use crate::sync::{FxHashMap, FxHashSet, OnceLock};
@@ -37,11 +37,6 @@ impl XRef {
     /// Return the object with the given identifier.
     pub fn get<'a, T: FromObject<'a>>(&'a self, id: ObjectIdentifier) -> Option<T> {
         self.load(id, 0, Object::read_indirect)?.cast()
-    }
-
-    /// Return a reference to the object with the given identifier.
-    pub fn reference(&self, id: ObjectIdentifier) -> Ref<'_> {
-        Origin::file(self).reference(id)
     }
 
     /// Return the object ID of the root dictionary.

@@ -1,7 +1,6 @@
 //! Loads PDFs and reads their objects with the public API of `hayro-syntax`.
 
 mod concurrency;
-mod edit;
 mod encryption;
 mod filter;
 mod load;
