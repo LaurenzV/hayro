@@ -332,6 +332,7 @@ mod tests {
     use super::*;
     use alloc::format;
     use alloc::vec;
+    use hayro_test_support::check_peak_memory;
 
     #[test]
     fn circular_prev_chain() {
@@ -441,10 +442,12 @@ mod tests {
 
     #[test]
     fn xref_stream_entries_without_offset() {
-        let data = b"1 0 obj\n<< /Type /XRef /Size 2147483647 /W [0 0 0] /Length 0 >>\n\
+        let data = b"1 0 obj\n<< /Type /XRef /Size 1000000 /W [0 0 0] /Length 0 >>\n\
             stream\n\nendstream\nendobj\n";
 
-        populate_xref_impl(data, 0, &mut Table::default());
+        check_peak_memory(100_000, || {
+            populate_xref_impl(data, 0, &mut Table::default());
+        });
     }
 
     #[test]

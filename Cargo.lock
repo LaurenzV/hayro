@@ -622,6 +622,7 @@ version = "0.5.0"
 dependencies = [
  "fearless_simd",
  "hayro-ccitt",
+ "hayro-test-support",
  "image",
 ]
 

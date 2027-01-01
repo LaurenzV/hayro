@@ -14,6 +14,7 @@ mod refinement;
 mod symbol;
 mod text;
 
+use hayro_test_support::check_peak_memory;
 use std::path::PathBuf;
 
 fn tests_dir() -> PathBuf {
@@ -190,9 +191,11 @@ fn compare_rows(stream: &str, rows: &Bitmap, reference: &Bitmap) {
 fn check_malformed(stream: &str) {
     let data = read_stream(stream);
 
-    if let Ok(file) = hayro_jbig2::File::new(&data, &hayro_jbig2::DecodeSettings::default()) {
-        for page in file.pages() {
-            let _ = decode(&page);
+    check_peak_memory(10_000_000, || {
+        if let Ok(file) = hayro_jbig2::File::new(&data, &hayro_jbig2::DecodeSettings::default()) {
+            for page in file.pages() {
+                let _ = decode(&page);
+            }
         }
-    }
+    });
 }

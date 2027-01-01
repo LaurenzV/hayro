@@ -26,6 +26,7 @@ image = { workspace = true, default-features = false, optional = true }
 workspace = true
 
 [dev-dependencies]
+hayro-test-support = { workspace = true }
 image = { workspace = true, default-features = false, features = ["png"] }
 
 [[test]]
