@@ -1,7 +1,10 @@
-use hayro_syntax::object::dict::keys::{BASE_STATE, D, OCGS, OCPROPERTIES, OFF, ON, P, TYPE};
+use hayro_syntax::object::dict::keys::{
+    AS, BASE_STATE, CATEGORY, D, EVENT, EXPORT, EXPORT_STATE, OCGS, OCPROPERTIES, OFF, ON, P,
+    PRINT, PRINT_STATE, TYPE, USAGE, VIEW, VIEW_STATE,
+};
 use hayro_syntax::object::dict::names::{ALL_OFF, ALL_ON, ANY_OFF, ANY_ON, OCMD};
 use hayro_syntax::object::{Array, Dict, Name, ObjectIdentifier};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 #[derive(Default)]
@@ -30,6 +33,14 @@ impl OcgConfig {
         }
 
         inactive.extend(ocg_refs(&config, OFF));
+
+        for (id, is_active) in usage_states(&config) {
+            if is_active {
+                inactive.remove(&id);
+            } else {
+                inactive.insert(id);
+            }
+        }
 
         Self {
             inactive_ocgs: inactive,
@@ -133,6 +144,48 @@ impl OcmdPolicy {
             _ => None,
         }
     }
+}
+
+/// Return the states that viewers derive from what the groups are meant for.
+///
+/// The categories `Zoom`, `User` and `Language` depend on the viewer and are ignored.
+fn usage_states(config: &Dict<'_>) -> HashMap<ObjectIdentifier, bool> {
+    let mut states = HashMap::new();
+
+    for application in config
+        .get::<Array<'_>>(AS)
+        .unwrap_or_default()
+        .filter_iter::<Dict<'_>>()
+        .filter(|application| application.get::<Name<'_>>(EVENT).as_deref() == Some(VIEW))
+    {
+        let categories = application.get::<Array<'_>>(CATEGORY).unwrap_or_default();
+        let groups = application.get::<Array<'_>>(OCGS).unwrap_or_default();
+
+        for group in groups.filter_iter::<Dict<'_>>() {
+            let (Some(id), Some(usage)) = (group.obj_id(), group.get::<Dict<'_>>(USAGE)) else {
+                continue;
+            };
+
+            for category in categories.filter_iter::<Name<'_>>() {
+                let state_key = match category.as_ref() {
+                    VIEW => VIEW_STATE,
+                    PRINT => PRINT_STATE,
+                    EXPORT => EXPORT_STATE,
+                    _ => continue,
+                };
+                let state = usage
+                    .get::<Dict<'_>>(category.as_ref())
+                    .and_then(|entry| entry.get::<Name<'_>>(state_key));
+
+                // A group is only on if all of its categories in all dictionaries are.
+                if let Some(state) = state {
+                    *states.entry(id).or_insert(true) &= state.as_ref() != OFF;
+                }
+            }
+        }
+    }
+
+    states
 }
 
 fn ocg_refs(dict: &Dict<'_>, key: &[u8]) -> Vec<ObjectIdentifier> {

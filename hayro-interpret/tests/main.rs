@@ -3,6 +3,7 @@
 mod color;
 mod graphics;
 mod marked_content;
+mod optional_content;
 mod pattern;
 mod recorder;
 mod text;
