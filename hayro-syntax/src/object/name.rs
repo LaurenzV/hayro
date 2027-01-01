@@ -4,6 +4,7 @@ use crate::reader::Reader;
 use crate::trivia::is_regular_character;
 use alloc::borrow::Cow;
 use alloc::vec::Vec;
+use core::borrow::Borrow;
 use core::fmt::{self, Debug, Display, Formatter, Write};
 use core::ops::Deref;
 
@@ -21,6 +22,11 @@ impl<'a> Name<'a> {
     /// Return the bytes of the name.
     pub fn as_bytes(&self) -> &[u8] {
         &self.0
+    }
+
+    /// Return an owned copy of the name.
+    pub fn to_owned(&self) -> OwnedName {
+        OwnedName::new(self.as_bytes())
     }
 
     pub(crate) fn read(r: &mut Reader<'a>) -> Option<Self> {
@@ -63,6 +69,51 @@ impl Display for Name<'_> {
         }
 
         Ok(())
+    }
+}
+
+/// An owned PDF name.
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct OwnedName(Vec<u8>);
+
+impl OwnedName {
+    /// Create a new name from its bytes.
+    pub fn new(bytes: impl Into<Vec<u8>>) -> Self {
+        Self(bytes.into())
+    }
+
+    /// Return a read-only view of the name.
+    pub fn view(&self) -> Name<'_> {
+        Name::new(self.as_bytes())
+    }
+
+    /// Return the bytes of the name.
+    pub fn as_bytes(&self) -> &[u8] {
+        &self.0
+    }
+}
+
+impl AsRef<[u8]> for OwnedName {
+    fn as_ref(&self) -> &[u8] {
+        self.as_bytes()
+    }
+}
+
+impl Borrow<[u8]> for OwnedName {
+    fn borrow(&self) -> &[u8] {
+        self.as_bytes()
+    }
+}
+
+impl Debug for OwnedName {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        Debug::fmt(&self.view(), f)
+    }
+}
+
+impl Display for OwnedName {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        Display::fmt(&self.view(), f)
     }
 }
 

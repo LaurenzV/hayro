@@ -1,22 +1,32 @@
-use crate::object::{FromObject, Object, ObjectIdentifier, Origin};
+use crate::object::{FromObject, Object, ObjectIdentifier, Origin, OwnedObject};
 use crate::reader::Reader;
 use core::fmt::{Debug, Display, Formatter};
 
 /// Either an object or a reference to one.
-#[derive(PartialEq, Hash)]
-pub enum MaybeRef<'a> {
+#[derive(Clone, PartialEq, Hash)]
+pub enum MaybeRef<T> {
     /// The identifier of the object that is being referred to.
     Ref(ObjectIdentifier),
     /// An object.
-    NotRef(Object<'a>),
+    NotRef(T),
 }
 
-impl<'a> MaybeRef<'a> {
+impl<T> MaybeRef<T> {
     /// Return the identifier of the object if this is a reference.
     pub fn ref_id(&self) -> Option<ObjectIdentifier> {
         match self {
             Self::Ref(id) => Some(*id),
             Self::NotRef(_) => None,
+        }
+    }
+}
+
+impl<'a> MaybeRef<Object<'a>> {
+    /// Return an owned copy of the object or reference.
+    pub fn to_owned(&self) -> MaybeRef<OwnedObject> {
+        match self {
+            Self::Ref(id) => MaybeRef::Ref(*id),
+            Self::NotRef(object) => MaybeRef::NotRef(object.to_owned()),
         }
     }
 
@@ -40,7 +50,28 @@ impl<'a> MaybeRef<'a> {
     }
 }
 
-impl Debug for MaybeRef<'_> {
+impl MaybeRef<OwnedObject> {
+    pub(super) fn view_with<'a>(&'a self, origin: Origin<'a>) -> MaybeRef<Object<'a>> {
+        match self {
+            Self::Ref(id) => MaybeRef::Ref(*id),
+            Self::NotRef(object) => MaybeRef::NotRef(object.view_with(origin)),
+        }
+    }
+}
+
+impl From<ObjectIdentifier> for MaybeRef<OwnedObject> {
+    fn from(value: ObjectIdentifier) -> Self {
+        Self::Ref(value)
+    }
+}
+
+impl<T: Into<OwnedObject>> From<T> for MaybeRef<OwnedObject> {
+    fn from(value: T) -> Self {
+        Self::NotRef(value.into())
+    }
+}
+
+impl<T: Debug> Debug for MaybeRef<T> {
     fn fmt(&self, f: &mut Formatter<'_>) -> core::fmt::Result {
         match self {
             Self::Ref(id) => fmt_ref(*id, f),
@@ -49,7 +80,7 @@ impl Debug for MaybeRef<'_> {
     }
 }
 
-impl Display for MaybeRef<'_> {
+impl<T: Display> Display for MaybeRef<T> {
     fn fmt(&self, f: &mut Formatter<'_>) -> core::fmt::Result {
         match self {
             Self::Ref(id) => fmt_ref(*id, f),
@@ -78,7 +109,7 @@ fn fmt_ref(id: ObjectIdentifier, f: &mut Formatter<'_>) -> core::fmt::Result {
 #[cfg(test)]
 mod tests {
     use super::read_ref;
-    use crate::object::{MaybeRef, Number, Object, ObjectIdentifier};
+    use crate::object::{MaybeRef, Number, ObjectIdentifier};
     use crate::reader::Reader;
 
     fn read(data: &str) -> Option<ObjectIdentifier> {
@@ -87,13 +118,10 @@ mod tests {
 
     #[test]
     fn display() {
-        let reference = MaybeRef::Ref(ObjectIdentifier::new(34, 1));
+        let reference = MaybeRef::<Number>::Ref(ObjectIdentifier::new(34, 1));
 
         assert_eq!(format!("{reference}"), "34 1 R");
-
-        let number = Object::Number(Number::Integer(12));
-
-        assert_eq!(format!("{}", MaybeRef::NotRef(number)), "12");
+        assert_eq!(format!("{}", MaybeRef::NotRef(Number::Integer(12))), "12");
     }
 
     #[test]

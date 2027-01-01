@@ -5,6 +5,7 @@ mod encryption;
 mod filter;
 mod load;
 mod objects;
+mod owned;
 mod page_tree;
 
 use hayro_syntax::object::{Dict, ObjectIdentifier};

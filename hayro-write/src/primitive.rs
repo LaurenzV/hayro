@@ -61,7 +61,7 @@ impl WriteDirect for object::Array<'_> {
     }
 }
 
-impl WriteDirect for MaybeRef<'_> {
+impl WriteDirect for MaybeRef<Object<'_>> {
     fn write_direct(&self, obj: Obj<'_>, ctx: &mut ExtractionContext<'_>) {
         match self {
             Self::Ref(id) => match ctx.map_ref(*id) {
