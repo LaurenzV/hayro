@@ -289,256 +289,107 @@ fn fmt_operator<'a>(
 #[cfg(test)]
 mod tests {
     use crate::content::ContentIter;
-    use crate::content::ops::{
-        BeginMarkedContentWithProperties, ClosePath, EndMarkedContent, FillPathNonZero,
-        Instruction, LineTo, MarkedContentPointWithProperties, MoveTo, NonStrokeColorDeviceRgb,
-        NonStrokeColorNamed, SetGraphicsState, ShowText, StrokeColorNamed, Transform,
-    };
-    use crate::object::Name;
-    use crate::object::Number;
-    use crate::object::Object;
-    use crate::object::{Dict, FromBytes};
-    fn n(num: i32) -> Number {
-        num.into()
+
+    fn instructions(content: &[u8]) -> Vec<String> {
+        let mut iter = ContentIter::new(content);
+        let mut instructions = Vec::new();
+
+        while let Some(instruction) = iter.next() {
+            instructions.push(instruction.to_string());
+        }
+
+        instructions
     }
 
     #[test]
-    fn basic_ops_1() {
-        let input = b"
-1 0 0 -1 0 200 cm
-/g0 gs
-1 0 0 rg
-";
-
-        let mut iter = ContentIter::new(input);
-
-        assert!(matches!(
-            iter.next(),
-            Some(Instruction::Transform(Transform(a, b, c, d, e, f)))
-                if [a, b, c, d, e, f] == [n(1), n(0), n(0), n(-1), n(0), n(200)]
-        ));
-        assert!(matches!(
-            iter.next(),
-            Some(Instruction::SetGraphicsState(SetGraphicsState(name)))
-                if name.as_ref() == b"g0"
-        ));
-        assert!(matches!(
-            iter.next(),
-            Some(Instruction::NonStrokeColorDeviceRgb(NonStrokeColorDeviceRgb(r, g, b)))
-                if [r, g, b] == [n(1), n(0), n(0)]
-        ));
-        assert!(iter.next().is_none());
-    }
-
-    #[test]
-    fn basic_ops_2() {
-        let input = b"
-20 20 m
-180 20 l
-180 180 l
-20 180 l
-h
-f
-";
-
-        let mut iter = ContentIter::new(input);
-
-        assert!(matches!(
-            iter.next(),
-            Some(Instruction::MoveTo(MoveTo(x, y))) if [x, y] == [n(20), n(20)]
-        ));
-        assert!(matches!(
-            iter.next(),
-            Some(Instruction::LineTo(LineTo(x, y))) if [x, y] == [n(180), n(20)]
-        ));
-        assert!(matches!(
-            iter.next(),
-            Some(Instruction::LineTo(LineTo(x, y))) if [x, y] == [n(180), n(180)]
-        ));
-        assert!(matches!(
-            iter.next(),
-            Some(Instruction::LineTo(LineTo(x, y))) if [x, y] == [n(20), n(180)]
-        ));
-        assert!(matches!(
-            iter.next(),
-            Some(Instruction::ClosePath(ClosePath))
-        ));
-        assert!(matches!(
-            iter.next(),
-            Some(Instruction::FillPathNonZero(FillPathNonZero))
-        ));
-        assert!(iter.next().is_none());
-    }
-
-    #[test]
-    fn display_ops() {
-        let mut iter = ContentIter::new(
-            b"h 2 w 1 0 0 RG 0 0 10 20 re 10 20 m 30 20 60 40 90 80 c \
-              0.1 0.2 SC 0.0 scn 1.0 /Spot SCN (Hello) Tj <00FF> Tj 1 /A foo 2 Tj",
-        );
-
-        assert_eq!(format!("{}", iter.next().unwrap()), "ClosePath");
-        assert_eq!(format!("{}", iter.next().unwrap()), "LineWidth(2)");
+    fn graphics_operators() {
         assert_eq!(
-            format!("{}", iter.next().unwrap()),
-            "StrokeColorDeviceRgb(1 0 0)"
+            instructions(
+                b"1 0 0 -1 0 200 cm /g0 gs 2 w 1 0 0 RG 0 0 10 20 re 10 20 m 180 20 l \
+                  30 20 60 40 90 80 c h f"
+            ),
+            [
+                "Transform(1 0 0 -1 0 200)",
+                "SetGraphicsState(/g0)",
+                "LineWidth(2)",
+                "StrokeColorDeviceRgb(1 0 0)",
+                "RectPath(0 0 10 20)",
+                "MoveTo(10 20)",
+                "LineTo(180 20)",
+                "CubicTo(30 20 60 40 90 80)",
+                "ClosePath",
+                "FillPathNonZero",
+            ]
         );
-        assert_eq!(format!("{}", iter.next().unwrap()), "RectPath(0 0 10 20)");
-        assert_eq!(format!("{}", iter.next().unwrap()), "MoveTo(10 20)");
+    }
+
+    #[test]
+    fn colors() {
         assert_eq!(
-            format!("{}", iter.next().unwrap()),
-            "CubicTo(30 20 60 40 90 80)"
+            instructions(b"0.1 0.2 SC 0.0 scn 1.0 0.5 /Spot SCN"),
+            [
+                "StrokeColor(0.1 0.2)",
+                "NonStrokeColorNamed(0.0)",
+                "StrokeColorNamed(1.0 0.5 /Spot)",
+            ]
         );
-        assert_eq!(format!("{}", iter.next().unwrap()), "StrokeColor(0.1 0.2)");
+    }
+
+    #[test]
+    fn device_n_color_with_pattern() {
+        let components = "0.5 ".repeat(32);
+
         assert_eq!(
-            format!("{}", iter.next().unwrap()),
-            "NonStrokeColorNamed(0.0)"
+            instructions(format!("{components}/P0 scn 0 0 m").as_bytes()),
+            [
+                format!("NonStrokeColorNamed({components}/P0)"),
+                "MoveTo(0 0)".to_string(),
+            ]
         );
+    }
+
+    #[test]
+    fn text() {
         assert_eq!(
-            format!("{}", iter.next().unwrap()),
-            "StrokeColorNamed(1.0 /Spot)"
+            instructions(b"(Hello) Tj <00FF> Tj [(A) -20 (B)] TJ"),
+            [
+                "ShowText((Hello))",
+                "ShowText(<00FF>)",
+                "ShowTexts([(A) -20 (B)])",
+            ]
         );
-        assert_eq!(format!("{}", iter.next().unwrap()), "ShowText((Hello))");
-        assert_eq!(format!("{}", iter.next().unwrap()), "ShowText(<00FF>)");
-        assert_eq!(format!("{}", iter.next().unwrap()), "Unknown(foo 1 /A)");
-        assert_eq!(format!("{}", iter.next().unwrap()), "Unknown(Tj 2)");
-        assert!(iter.next().is_none());
     }
 
     #[test]
-    fn scn() {
-        let input = b"
-0.0 scn
-1.0 1.0 1.0 /DeviceRgb SCN
-";
-
-        let mut iter = ContentIter::new(input);
-
-        match iter.next() {
-            Some(Instruction::NonStrokeColorNamed(NonStrokeColorNamed(nums, None))) => {
-                assert_eq!(nums.as_slice(), &[Number::Real(0.0)]);
-            }
-            other => panic!("unexpected instruction: {other:?}"),
-        }
-
-        match iter.next() {
-            Some(Instruction::StrokeColorNamed(StrokeColorNamed(nums, Some(name)))) => {
-                assert_eq!(
-                    nums.as_slice(),
-                    &[Number::Real(1.0), Number::Real(1.0), Number::Real(1.0)]
-                );
-                assert_eq!(name.as_ref(), b"DeviceRgb");
-            }
-            other => panic!("unexpected instruction: {other:?}"),
-        }
-
-        assert!(iter.next().is_none());
+    fn marked_content() {
+        assert_eq!(
+            instructions(b"/A << /B false >> DP /Span << /MCID 0 >> BDC /Span /Name BDC EMC"),
+            [
+                "MarkedContentPointWithProperties(/A << /B false >>)",
+                "BeginMarkedContentWithProperties(/Span << /MCID 0 >>)",
+                "BeginMarkedContentWithProperties(/Span /Name)",
+                "EndMarkedContent",
+            ]
+        );
     }
 
     #[test]
-    fn scn_device_n_pattern() {
-        let input = [b"0.5 ".repeat(32), b"/P0 scn 0 0 m".to_vec()].concat();
-
-        let mut iter = ContentIter::new(&input);
-
-        match iter.next() {
-            Some(Instruction::NonStrokeColorNamed(NonStrokeColorNamed(nums, Some(name)))) => {
-                assert_eq!(nums.as_slice(), &[Number::Real(0.5); 32]);
-                assert_eq!(name.as_ref(), b"P0");
-            }
-            other => panic!("unexpected instruction: {other:?}"),
-        }
-
-        assert!(matches!(iter.next(), Some(Instruction::MoveTo(_))));
-        assert!(iter.next().is_none());
-    }
-
-    #[test]
-    fn dp() {
-        let input = b"/Attribute<</ShowCenterPoint false >> DP";
-
-        let mut iter = ContentIter::new(input);
-
-        match iter.next() {
-            Some(Instruction::MarkedContentPointWithProperties(
-                MarkedContentPointWithProperties(name, object),
-            )) => {
-                assert_eq!(name.as_ref(), b"Attribute");
-                assert_eq!(
-                    object,
-                    &Object::Dict(Dict::from_bytes(b"<</ShowCenterPoint false >>").unwrap())
-                );
-            }
-            other => panic!("unexpected instruction: {other:?}"),
-        }
-
-        assert!(iter.next().is_none());
-    }
-
-    #[test]
-    fn bdc_with_dict() {
-        let input = b"/Span << /MCID 0 /Alt (Alt)>> BDC EMC";
-
-        let mut iter = ContentIter::new(input);
-
-        match iter.next() {
-            Some(Instruction::BeginMarkedContentWithProperties(
-                BeginMarkedContentWithProperties(name, object),
-            )) => {
-                assert_eq!(name.as_ref(), b"Span");
-                assert_eq!(
-                    object,
-                    &Object::Dict(Dict::from_bytes(b"<< /MCID 0 /Alt (Alt)>>").unwrap())
-                );
-            }
-            other => panic!("unexpected instruction: {other:?}"),
-        }
-
-        assert!(matches!(
-            iter.next(),
-            Some(Instruction::EndMarkedContent(EndMarkedContent))
-        ));
-        assert!(iter.next().is_none());
-    }
-
-    #[test]
-    fn bdc_with_name() {
-        let input = b"/Span /Name BDC EMC";
-
-        let mut iter = ContentIter::new(input);
-
-        match iter.next() {
-            Some(Instruction::BeginMarkedContentWithProperties(
-                BeginMarkedContentWithProperties(name, object),
-            )) => {
-                assert_eq!(name.as_ref(), b"Span");
-                assert_eq!(object, &Object::Name(Name::new(b"Name")));
-            }
-            other => panic!("unexpected instruction: {other:?}"),
-        }
-
-        assert!(matches!(
-            iter.next(),
-            Some(Instruction::EndMarkedContent(EndMarkedContent))
-        ));
-        assert!(iter.next().is_none());
+    fn unknown_operators() {
+        assert_eq!(
+            instructions(b"1 /A foo 2 Tj"),
+            ["Unknown(foo 1 /A)", "Unknown(Tj 2)"]
+        );
     }
 
     #[test]
     fn stray_delimiters_between_instructions() {
-        let mut iter = ContentIter::new(b"(First) Tj (Second) ] Tj ) } { > (Third) Tj");
-
-        let mut texts = vec![];
-        while let Some(instruction) = iter.next() {
-            match instruction {
-                Instruction::ShowText(ShowText(text)) => texts.push(text.as_bytes().to_vec()),
-                other => panic!("unexpected instruction: {other:?}"),
-            }
-        }
-
         assert_eq!(
-            texts,
-            [b"First".to_vec(), b"Second".to_vec(), b"Third".to_vec()]
+            instructions(b"(First) Tj (Second) ] Tj ) } { > (Third) Tj"),
+            [
+                "ShowText((First))",
+                "ShowText((Second))",
+                "ShowText((Third))"
+            ]
         );
     }
 }
