@@ -1,20 +1,21 @@
 //! Parsing and reading from PDF objects.
 
-pub use crate::object::array::Array;
+pub use crate::object::array::{Array, OwnedArray};
 pub use crate::object::date::DateTime;
-pub use crate::object::dict::Dict;
-pub use crate::object::name::Name;
+pub use crate::object::dict::{Dict, OwnedDict};
 use crate::object::name::skip_name_like;
+pub use crate::object::name::{Name, OwnedName};
 pub use crate::object::null::Null;
 pub use crate::object::number::Number;
 pub(crate) use crate::object::origin::Origin;
 pub use crate::object::rect::Rect;
 pub use crate::object::r#ref::MaybeRef;
 use crate::object::r#ref::read_ref;
-pub use crate::object::stream::Stream;
 use crate::object::stream::skip_stream_start;
-pub use crate::object::string::String;
+pub use crate::object::stream::{OwnedStream, Stream};
+pub use crate::object::string::{OwnedString, String};
 use crate::reader::Reader;
+use crate::xref::XRef;
 use alloc::vec::Vec;
 use core::fmt::{Debug, Display, Formatter};
 
@@ -58,6 +59,20 @@ impl<'a> Object<'a> {
     #[inline]
     pub fn cast<T: FromObject<'a>>(self) -> Option<T> {
         T::from_object(self)
+    }
+
+    /// Return an owned copy of the object.
+    pub fn to_owned(&self) -> OwnedObject {
+        match self {
+            Self::Null(value) => OwnedObject::Null(*value),
+            Self::Boolean(value) => OwnedObject::Boolean(*value),
+            Self::Number(value) => OwnedObject::Number(*value),
+            Self::String(value) => OwnedObject::String(value.to_owned()),
+            Self::Name(value) => OwnedObject::Name(value.to_owned()),
+            Self::Dict(value) => OwnedObject::Dict(value.to_owned()),
+            Self::Array(value) => OwnedObject::Array(value.to_owned()),
+            Self::Stream(value) => OwnedObject::Stream(value.to_owned()),
+        }
     }
 
     // Only indirect objects can be streams, so this reads just the dictionary of one.
@@ -147,6 +162,53 @@ impl Display for Object<'_> {
             Self::Array(value) => Display::fmt(value, f),
             Self::Stream(value) => Display::fmt(value, f),
         }
+    }
+}
+
+/// An owned PDF object.
+#[derive(Clone, Debug, PartialEq, Hash)]
+pub enum OwnedObject {
+    /// A null object.
+    Null(Null),
+    /// A boolean object.
+    Boolean(bool),
+    /// A number object.
+    Number(Number),
+    /// A string object.
+    String(OwnedString),
+    /// A name object.
+    Name(OwnedName),
+    /// A dict object.
+    Dict(OwnedDict),
+    /// An array object.
+    Array(OwnedArray),
+    /// A stream object.
+    Stream(OwnedStream),
+}
+
+impl OwnedObject {
+    /// Return a read-only view of the object.
+    pub fn view<'a>(&'a self, xref: &'a XRef) -> Object<'a> {
+        self.view_with(Origin::file(xref))
+    }
+
+    fn view_with<'a>(&'a self, origin: Origin<'a>) -> Object<'a> {
+        match self {
+            Self::Null(value) => Object::Null(*value),
+            Self::Boolean(value) => Object::Boolean(*value),
+            Self::Number(value) => Object::Number(*value),
+            Self::String(value) => Object::String(value.view()),
+            Self::Name(value) => Object::Name(value.view()),
+            Self::Dict(value) => Object::Dict(Dict::from_owned(value, origin)),
+            Self::Array(value) => Object::Array(Array::from_owned(value, origin)),
+            Self::Stream(value) => Object::Stream(Stream::from_owned(value, origin)),
+        }
+    }
+}
+
+impl Display for OwnedObject {
+    fn fmt(&self, f: &mut Formatter<'_>) -> core::fmt::Result {
+        Display::fmt(&self.view_with(Origin::Detached), f)
     }
 }
 
@@ -257,6 +319,27 @@ from_object!(
     Dict => Dict<'a>,
     Array => Array<'a>,
     Stream => Stream<'a>,
+);
+
+macro_rules! owned_from {
+    ($($variant:ident => $t:ty),* $(,)?) => {
+        $(impl From<$t> for OwnedObject {
+            fn from(value: $t) -> Self {
+                Self::$variant(value)
+            }
+        })*
+    };
+}
+
+owned_from!(
+    Null => Null,
+    Boolean => bool,
+    Number => Number,
+    String => OwnedString,
+    Name => OwnedName,
+    Dict => OwnedDict,
+    Array => OwnedArray,
+    Stream => OwnedStream,
 );
 
 macro_rules! from_number {

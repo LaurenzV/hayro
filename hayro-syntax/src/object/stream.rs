@@ -6,11 +6,12 @@ use crate::object::Dict;
 use crate::object::Name;
 use crate::object::dict::keys::{DECODE_PARMS, F, FILTER, LENGTH, NAME, TYPE};
 use crate::object::dict::names::{IDENTITY, XREF};
-use crate::object::{Array, MaybeRef, Object, ObjectIdentifier, Origin};
+use crate::object::{Array, MaybeRef, Object, ObjectIdentifier, Origin, OwnedDict};
 use crate::reader::Reader;
 use crate::sync::Arc;
 use crate::trivia::is_white_space_character;
 use crate::util::find_needle;
+use crate::xref::XRef;
 use alloc::borrow::Cow;
 use alloc::vec::Vec;
 use core::fmt::{Debug, Display, Formatter};
@@ -120,12 +121,21 @@ impl<'a> Stream<'a> {
         }))
     }
 
+    /// Return an owned copy of the stream.
+    pub fn to_owned(&self) -> OwnedStream {
+        OwnedStream::new(self.dict().to_owned(), self.raw_data())
+    }
+
     pub(crate) fn new(dict: Dict<'a>, data: &'a [u8]) -> Self {
         Self(Arc::new(Repr {
             dict,
             data,
             origin: Origin::Detached,
         }))
+    }
+
+    pub(super) fn from_owned(stream: &'a OwnedStream, origin: Origin<'a>) -> Self {
+        Self::new(Dict::from_owned(stream.dict(), origin), stream.raw_data())
     }
 
     pub(super) fn read(r: &mut Reader<'a>, dict: Dict<'a>, origin: Origin<'a>) -> Option<Self> {
@@ -226,6 +236,50 @@ impl Debug for Stream<'_> {
 impl Display for Stream<'_> {
     fn fmt(&self, f: &mut Formatter<'_>) -> core::fmt::Result {
         write!(f, "Stream (len: {})", self.0.data.len())
+    }
+}
+
+/// An owned PDF stream.
+#[derive(Clone, PartialEq, Hash)]
+pub struct OwnedStream {
+    dict: OwnedDict,
+    data: Arc<Vec<u8>>,
+}
+
+impl OwnedStream {
+    /// Create a stream from its dictionary and encoded data.
+    pub fn new(dict: OwnedDict, data: impl Into<Vec<u8>>) -> Self {
+        Self {
+            dict,
+            data: Arc::new(data.into()),
+        }
+    }
+
+    /// Return a read-only view of the stream.
+    pub fn view<'a>(&'a self, xref: &'a XRef) -> Stream<'a> {
+        Stream::from_owned(self, Origin::file(xref))
+    }
+
+    /// Return the dictionary of the stream.
+    pub fn dict(&self) -> &OwnedDict {
+        &self.dict
+    }
+
+    /// Return the encoded data of the stream.
+    pub fn raw_data(&self) -> &[u8] {
+        &self.data
+    }
+}
+
+impl Debug for OwnedStream {
+    fn fmt(&self, f: &mut Formatter<'_>) -> core::fmt::Result {
+        Debug::fmt(&Stream::from_owned(self, Origin::Detached), f)
+    }
+}
+
+impl Display for OwnedStream {
+    fn fmt(&self, f: &mut Formatter<'_>) -> core::fmt::Result {
+        Display::fmt(&Stream::from_owned(self, Origin::Detached), f)
     }
 }
 

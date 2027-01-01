@@ -24,6 +24,11 @@ impl<'a> String<'a> {
         &self.0
     }
 
+    /// Return an owned copy of the string.
+    pub fn to_owned(&self) -> OwnedString {
+        OwnedString::new(self.as_bytes())
+    }
+
     pub(crate) fn read(r: &mut Reader<'a>, origin: Origin<'a>) -> Option<Self> {
         let decoded = match r.peek_byte()? {
             b'<' => Cow::Owned(read_hex(r)?),
@@ -84,6 +89,45 @@ impl Display for String<'_> {
                 f.write_str(">")
             }
         }
+    }
+}
+
+/// An owned PDF string.
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub struct OwnedString(Vec<u8>);
+
+impl OwnedString {
+    /// Create a new string from its bytes.
+    pub fn new(bytes: impl Into<Vec<u8>>) -> Self {
+        Self(bytes.into())
+    }
+
+    /// Return a read-only view of the string.
+    pub fn view(&self) -> String<'_> {
+        String::new(self.as_bytes())
+    }
+
+    /// Return the bytes of the string.
+    pub fn as_bytes(&self) -> &[u8] {
+        &self.0
+    }
+}
+
+impl AsRef<[u8]> for OwnedString {
+    fn as_ref(&self) -> &[u8] {
+        self.as_bytes()
+    }
+}
+
+impl Debug for OwnedString {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        Debug::fmt(&self.view(), f)
+    }
+}
+
+impl Display for OwnedString {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        Display::fmt(&self.view(), f)
     }
 }
 

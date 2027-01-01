@@ -1,8 +1,12 @@
 //! Dictionaries.
 
-use crate::object::{FromObject, MaybeRef, Name, Object, ObjectIdentifier, Origin};
+use crate::object::{
+    FromObject, MaybeRef, Name, Object, ObjectIdentifier, Origin, OwnedName, OwnedObject,
+};
 use crate::reader::Reader;
 use crate::sync::Arc;
+use crate::xref::XRef;
+use alloc::collections::BTreeMap;
 use alloc::format;
 use alloc::vec::Vec;
 use core::fmt::{Debug, Display, Formatter};
@@ -22,7 +26,10 @@ impl<'a> Dict<'a> {
 
     /// Returns the number of entries in the dictionary.
     pub fn len(&self) -> usize {
-        self.0.offsets.len()
+        match &self.0.source {
+            Source::Borrowed { offsets, .. } => offsets.len(),
+            Source::Owned(dict) => dict.len(),
+        }
     }
 
     /// Return whether the dictionary is empty.
@@ -32,7 +39,10 @@ impl<'a> Dict<'a> {
 
     /// Checks whether the dictionary contains an entry with a specific key.
     pub fn contains_key(&self, key: impl AsRef<[u8]>) -> bool {
-        find(&self.0.offsets, key.as_ref()).is_some()
+        match &self.0.source {
+            Source::Borrowed { offsets, .. } => find(offsets, key.as_ref()).is_some(),
+            Source::Owned(dict) => dict.contains_key(key),
+        }
     }
 
     /// Return the value of a key, resolving references.
@@ -47,24 +57,34 @@ impl<'a> Dict<'a> {
     }
 
     /// Return the unresolved value of a key.
-    pub fn get_raw(&self, key: impl AsRef<[u8]>) -> Option<MaybeRef<'a>> {
-        let Repr {
-            data,
-            offsets,
-            origin,
-        } = &*self.0;
-        let offset = find(offsets, key.as_ref())?;
+    pub fn get_raw(&self, key: impl AsRef<[u8]>) -> Option<MaybeRef<Object<'a>>> {
+        match &self.0.source {
+            Source::Borrowed { data, offsets } => {
+                let offset = find(offsets, key.as_ref())?;
 
-        MaybeRef::read(&mut Reader::new(&data[offset..]), *origin)
+                MaybeRef::read(&mut Reader::new(&data[offset..]), self.0.origin)
+            }
+            Source::Owned(dict) => Some(dict.get(key)?.view_with(self.0.origin)),
+        }
     }
 
     /// Returns an iterator over all keys in the dictionary, in no particular order.
     pub fn keys(&self) -> impl Iterator<Item = Name<'a>> {
-        self.0.offsets.iter().map(|(key, _)| key.clone())
+        let (offsets, dict) = match &self.0.source {
+            Source::Borrowed { offsets, .. } => (Some(offsets), None),
+            Source::Owned(dict) => (None, Some(*dict)),
+        };
+
+        let borrowed = offsets.into_iter().flatten().map(|(key, _)| key.clone());
+        let owned = dict
+            .into_iter()
+            .flat_map(|dict| dict.iter().map(|(key, _)| key.view()));
+
+        borrowed.chain(owned)
     }
 
     /// An iterator over all entries in the dictionary, sorted by key.
-    pub fn entries(&self) -> impl Iterator<Item = (Name<'a>, MaybeRef<'a>)> {
+    pub fn entries(&self) -> impl Iterator<Item = (Name<'a>, MaybeRef<Object<'a>>)> {
         let mut keys = self.keys().collect::<Vec<_>>();
         keys.sort();
         keys.dedup();
@@ -74,6 +94,21 @@ impl<'a> Dict<'a> {
 
             Some((key, value))
         })
+    }
+
+    /// Return an owned copy of the dictionary.
+    pub fn to_owned(&self) -> OwnedDict {
+        if let Source::Owned(dict) = &self.0.source {
+            return (*dict).clone();
+        }
+
+        let mut dict = OwnedDict::new();
+
+        for (key, value) in self.entries() {
+            dict.insert(key.to_owned(), value.to_owned());
+        }
+
+        dict
     }
 
     pub(crate) fn read(r: &mut Reader<'a>, origin: Origin<'a>) -> Option<Self> {
@@ -104,6 +139,13 @@ impl<'a> Dict<'a> {
         ))
     }
 
+    pub(super) fn from_owned(dict: &'a OwnedDict, origin: Origin<'a>) -> Self {
+        Self(Arc::new(Repr {
+            source: Source::Owned(dict),
+            origin,
+        }))
+    }
+
     fn new(data: &'a [u8], mut offsets: Vec<(Name<'a>, usize)>, origin: Origin<'a>) -> Self {
         if offsets.len() > MAX_UNSORTED_LEN {
             offsets.sort_by(|(a, _), (b, _)| a.as_ref().cmp(b.as_ref()));
@@ -111,8 +153,7 @@ impl<'a> Dict<'a> {
         }
 
         Self(Arc::new(Repr {
-            data,
-            offsets,
+            source: Source::Borrowed { data, offsets },
             origin,
         }))
     }
@@ -168,7 +209,10 @@ impl PartialEq for Dict<'_> {
 // rules out implementing `Eq`.
 impl Hash for Dict<'_> {
     fn hash<H: Hasher>(&self, state: &mut H) {
-        self.0.data.hash(state);
+        match &self.0.source {
+            Source::Borrowed { data, .. } => data.hash(state),
+            Source::Owned(dict) => dict.hash(state),
+        }
     }
 }
 
@@ -206,10 +250,83 @@ impl Default for Dict<'_> {
     }
 }
 
+/// An owned PDF dictionary.
+#[derive(Clone, Debug, Default, PartialEq, Hash)]
+pub struct OwnedDict(Arc<BTreeMap<OwnedName, MaybeRef<OwnedObject>>>);
+
+impl OwnedDict {
+    /// Create a new empty dictionary.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Return a read-only view of the dictionary.
+    pub fn view<'a>(&'a self, xref: &'a XRef) -> Dict<'a> {
+        Dict::from_owned(self, Origin::file(xref))
+    }
+
+    /// Returns the number of entries in the dictionary.
+    pub fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    /// Return whether the dictionary is empty.
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    /// Checks whether the dictionary contains an entry with a specific key.
+    pub fn contains_key(&self, key: impl AsRef<[u8]>) -> bool {
+        self.0.contains_key(key.as_ref())
+    }
+
+    /// Return the value of a key.
+    pub fn get(&self, key: impl AsRef<[u8]>) -> Option<&MaybeRef<OwnedObject>> {
+        self.0.get(key.as_ref())
+    }
+
+    /// Return a mutable reference to the value of a key.
+    pub fn get_mut(&mut self, key: impl AsRef<[u8]>) -> Option<&mut MaybeRef<OwnedObject>> {
+        Arc::make_mut(&mut self.0).get_mut(key.as_ref())
+    }
+
+    /// Set the value of a key and return the previous one.
+    pub fn insert(
+        &mut self,
+        key: OwnedName,
+        value: impl Into<MaybeRef<OwnedObject>>,
+    ) -> Option<MaybeRef<OwnedObject>> {
+        Arc::make_mut(&mut self.0).insert(key, value.into())
+    }
+
+    /// Remove a key and return its value.
+    pub fn remove(&mut self, key: impl AsRef<[u8]>) -> Option<MaybeRef<OwnedObject>> {
+        Arc::make_mut(&mut self.0).remove(key.as_ref())
+    }
+
+    /// Returns an iterator over the entries in the dictionary, sorted by key.
+    pub fn iter(&self) -> impl Iterator<Item = (&OwnedName, &MaybeRef<OwnedObject>)> {
+        self.0.iter()
+    }
+}
+
+impl Display for OwnedDict {
+    fn fmt(&self, f: &mut Formatter<'_>) -> core::fmt::Result {
+        Display::fmt(&Dict::from_owned(self, Origin::Detached), f)
+    }
+}
+
 struct Repr<'a> {
-    data: &'a [u8],
-    offsets: Vec<(Name<'a>, usize)>,
+    source: Source<'a>,
     origin: Origin<'a>,
+}
+
+enum Source<'a> {
+    Borrowed {
+        data: &'a [u8],
+        offsets: Vec<(Name<'a>, usize)>,
+    },
+    Owned(&'a OwnedDict),
 }
 
 fn find(offsets: &[(Name<'_>, usize)], key: &[u8]) -> Option<usize> {

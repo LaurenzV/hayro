@@ -1,8 +1,9 @@
 //! Arrays.
 
-use crate::object::{FromObject, MaybeRef, Object, Origin};
+use crate::object::{FromObject, MaybeRef, Object, Origin, OwnedObject};
 use crate::reader::Reader;
 use crate::sync::Arc;
+use crate::xref::XRef;
 use alloc::vec::Vec;
 use core::fmt::{Debug, Display, Formatter};
 use core::hash::{Hash, Hasher};
@@ -19,15 +20,15 @@ impl<'a> Array<'a> {
 
     /// Return the unresolved item at an index.
     #[inline]
-    pub fn get_raw(&self, index: usize) -> Option<MaybeRef<'a>> {
-        let Repr {
-            data,
-            offsets,
-            origin,
-        } = &*self.0;
-        let offset = *offsets.get(index)?;
+    pub fn get_raw(&self, index: usize) -> Option<MaybeRef<Object<'a>>> {
+        match &self.0.source {
+            Source::Borrowed { data, offsets } => {
+                let offset = *offsets.get(index)?;
 
-        MaybeRef::read(&mut Reader::new(&data[offset..]), *origin)
+                MaybeRef::read(&mut Reader::new(&data[offset..]), self.0.origin)
+            }
+            Source::Owned(array) => Some(array.get(index)?.view_with(self.0.origin)),
+        }
     }
 
     /// Returns an iterator over the unresolved items of the array.
@@ -57,6 +58,21 @@ impl<'a> Array<'a> {
         self.items().filter_map(move |item| item.resolve(origin))
     }
 
+    /// Return an owned copy of the array.
+    pub fn to_owned(&self) -> OwnedArray {
+        if let Source::Owned(array) = &self.0.source {
+            return (*array).clone();
+        }
+
+        let mut array = OwnedArray::default();
+
+        for item in self.items() {
+            array.push(item.to_owned());
+        }
+
+        array
+    }
+
     pub(crate) fn read(r: &mut Reader<'a>, origin: Origin<'a>) -> Option<Self> {
         let start = r.offset();
         let refs = origin.has_refs();
@@ -75,10 +91,19 @@ impl<'a> Array<'a> {
         }
 
         Some(Self(Arc::new(Repr {
-            data: r.range(start..r.offset())?,
-            offsets,
+            source: Source::Borrowed {
+                data: r.range(start..r.offset())?,
+                offsets,
+            },
             origin,
         })))
+    }
+
+    pub(super) fn from_owned(array: &'a OwnedArray, origin: Origin<'a>) -> Self {
+        Self(Arc::new(Repr {
+            source: Source::Owned(array),
+            origin,
+        }))
     }
 }
 
@@ -92,7 +117,10 @@ impl PartialEq for Array<'_> {
 // out implementing `Eq`.
 impl Hash for Array<'_> {
     fn hash<H: Hasher>(&self, state: &mut H) {
-        self.0.data.hash(state);
+        match &self.0.source {
+            Source::Borrowed { data, .. } => data.hash(state),
+            Source::Owned(array) => array.hash(state),
+        }
     }
 }
 
@@ -121,8 +149,10 @@ impl Display for Array<'_> {
 impl Default for Array<'_> {
     fn default() -> Self {
         Self(Arc::new(Repr {
-            data: &[],
-            offsets: Vec::new(),
+            source: Source::Borrowed {
+                data: &[],
+                offsets: Vec::new(),
+            },
             origin: Origin::Detached,
         }))
     }
@@ -143,7 +173,7 @@ impl<'a> ArrayIter<'a> {
 }
 
 impl<'a> Iterator for ArrayIter<'a> {
-    type Item = MaybeRef<'a>;
+    type Item = MaybeRef<Object<'a>>;
 
     #[inline]
     fn next(&mut self) -> Option<Self::Item> {
@@ -154,10 +184,71 @@ impl<'a> Iterator for ArrayIter<'a> {
     }
 }
 
+/// An owned PDF array.
+#[derive(Clone, Debug, Default, PartialEq, Hash)]
+pub struct OwnedArray(Arc<Vec<MaybeRef<OwnedObject>>>);
+
+impl OwnedArray {
+    /// Create an array from its items.
+    pub fn new(items: Vec<MaybeRef<OwnedObject>>) -> Self {
+        Self(Arc::new(items))
+    }
+
+    /// Return a read-only view of the array.
+    pub fn view<'a>(&'a self, xref: &'a XRef) -> Array<'a> {
+        Array::from_owned(self, Origin::file(xref))
+    }
+
+    /// Returns the number of items in the array.
+    pub fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    /// Return whether the array is empty.
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    /// Return the item at an index.
+    pub fn get(&self, index: usize) -> Option<&MaybeRef<OwnedObject>> {
+        self.0.get(index)
+    }
+
+    /// Return a mutable reference to the item at an index.
+    pub fn get_mut(&mut self, index: usize) -> Option<&mut MaybeRef<OwnedObject>> {
+        Arc::make_mut(&mut self.0).get_mut(index)
+    }
+
+    /// Append an item to the array.
+    pub fn push(&mut self, item: impl Into<MaybeRef<OwnedObject>>) {
+        Arc::make_mut(&mut self.0).push(item.into());
+    }
+
+    /// Remove the last item of the array and return it.
+    pub fn pop(&mut self) -> Option<MaybeRef<OwnedObject>> {
+        Arc::make_mut(&mut self.0).pop()
+    }
+
+    /// Returns an iterator over the items of the array.
+    pub fn iter(&self) -> impl Iterator<Item = &MaybeRef<OwnedObject>> {
+        self.0.iter()
+    }
+}
+
+impl Display for OwnedArray {
+    fn fmt(&self, f: &mut Formatter<'_>) -> core::fmt::Result {
+        Display::fmt(&Array::from_owned(self, Origin::Detached), f)
+    }
+}
+
 struct Repr<'a> {
-    data: &'a [u8],
-    offsets: Vec<usize>,
+    source: Source<'a>,
     origin: Origin<'a>,
+}
+
+enum Source<'a> {
+    Borrowed { data: &'a [u8], offsets: Vec<usize> },
+    Owned(&'a OwnedArray),
 }
 
 #[cfg(test)]
@@ -171,7 +262,7 @@ mod tests {
         Array::from_bytes(data).map(|a| a.iter::<Object<'_>>().collect::<Vec<_>>())
     }
 
-    fn array_ref_impl(data: &[u8]) -> Option<Vec<MaybeRef<'_>>> {
+    fn array_ref_impl(data: &[u8]) -> Option<Vec<MaybeRef<Object<'_>>>> {
         Array::from_bytes(data).map(|a| a.items().collect::<Vec<_>>())
     }
 
