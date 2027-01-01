@@ -32,7 +32,6 @@ impl PdfViewer {
     pub fn page_sizes(&self) -> Vec<f32> {
         self.pdf
             .pages()
-            .iter()
             .flat_map(|page| {
                 let (width, height) = page.render_dimensions();
                 [width, height]
@@ -44,10 +43,10 @@ impl PdfViewer {
     ///
     /// Returns an array of the pixmap's width, height and RGBA pixels.
     pub fn render_page(&self, index: usize, scale: f32) -> Result<js_sys::Array, JsValue> {
-        let page = self.pdf.pages().get(index).ok_or("Page out of bounds")?;
+        let page = self.pdf.page(index).ok_or("Page out of bounds")?;
 
         let pixmap = hayro::render(
-            page,
+            &page,
             &RenderCache::new(),
             &InterpreterSettings::default(),
             &RenderSettings::default(),

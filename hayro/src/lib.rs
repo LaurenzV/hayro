@@ -72,7 +72,7 @@ const MAX_TARGET_SIZE: u16 = u16::MAX / 128 * 128;
 
 /// Render a page to a pixmap with the given settings.
 pub fn render<'a>(
-    page: &'a Page<'a>,
+    page: &Page<'a>,
     cache: &RenderCache<'a>,
     interpreter_settings: &InterpreterSettings,
     render_settings: &RenderSettings,
@@ -111,7 +111,7 @@ pub fn render<'a>(
 
 /// Render a page into the given [`RenderContext`] with the given transform.
 pub fn render_into<'a>(
-    page: &'a Page<'a>,
+    page: &Page<'a>,
     cache: &RenderCache<'a>,
     interpreter_settings: &InterpreterSettings,
     render_settings: &RenderSettings,

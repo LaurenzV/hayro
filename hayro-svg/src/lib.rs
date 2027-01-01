@@ -50,7 +50,7 @@ mod path;
 
 /// Convert the given page into an SVG string.
 pub fn convert<'a>(
-    page: &'a Page<'a>,
+    page: &Page<'a>,
     cache: &RenderCache<'a>,
     interpreter_settings: &InterpreterSettings,
     render_settings: &SvgRenderSettings,
@@ -129,7 +129,7 @@ impl<'a> SvgRenderer<'a> {
         std::mem::swap(&mut self.xml, &mut old_xml);
     }
 
-    fn new(page: &'a Page<'a>, render_settings: SvgRenderSettings) -> Self {
+    fn new(page: &Page<'a>, render_settings: SvgRenderSettings) -> Self {
         Self {
             render_settings,
             xml: XmlWriter::new(Options::default()),

@@ -1,9 +1,8 @@
 use crate::PdfData;
 use crate::object::Object;
-use crate::page::Pages;
-use crate::page::cached::CachedPages;
+use crate::page::{Page, PageList, root_node};
 use crate::reader::Reader;
-use crate::sync::Arc;
+use crate::sync::OnceLock;
 use crate::xref::XRef;
 
 pub use crate::crypto::DecryptionError;
@@ -11,13 +10,12 @@ use crate::metadata::Metadata;
 
 /// A PDF file.
 pub struct Pdf {
-    xref: Arc<XRef>,
+    xref: XRef,
     header_version: PdfVersion,
-    pages: CachedPages,
+    pages: OnceLock<PageList>,
     data: PdfData,
 }
 
-#[allow(clippy::len_without_is_empty)]
 impl Pdf {
     /// Try to read the given PDF file.
     pub fn new(data: impl Into<PdfData>) -> Result<Self, LoadPdfError> {
@@ -32,8 +30,13 @@ impl Pdf {
         let data = data.into();
         let password = password.as_bytes();
         let version = find_version(data.as_ref()).unwrap_or(PdfVersion::Pdf10);
-        let xref = Arc::new(XRef::new(&data, password)?);
-        let pages = CachedPages::new(xref.clone()).ok_or(LoadPdfError::Invalid)?;
+        let xref = XRef::new(&data, password)?;
+        let pages = OnceLock::new();
+
+        if root_node(&xref).is_none() {
+            let list = PageList::new_brute_force(&xref).ok_or(LoadPdfError::Invalid)?;
+            let _ = pages.set(list);
+        }
 
         Ok(Self {
             xref,
@@ -43,14 +46,9 @@ impl Pdf {
         })
     }
 
-    /// Return the number of objects present in the PDF file.
-    pub fn len(&self) -> usize {
-        self.xref.len()
-    }
-
     /// Return an iterator over all objects defined in the PDF file.
     pub fn objects(&self) -> impl IntoIterator<Item = Object<'_>> {
-        self.xref.objects()
+        self.xref.objects().map(|(_, object)| object)
     }
 
     /// Return the version of the PDF file.
@@ -63,9 +61,14 @@ impl Pdf {
         &self.data
     }
 
-    /// Return the pages of the PDF file.
-    pub fn pages(&self) -> &Pages<'_> {
-        self.pages.get()
+    /// Return an iterator over the pages of the PDF file.
+    pub fn pages(&self) -> impl DoubleEndedIterator<Item = Page<'_>> + ExactSizeIterator {
+        self.page_list().iter(&self.xref)
+    }
+
+    /// Return the page with the given index.
+    pub fn page(&self, index: usize) -> Option<Page<'_>> {
+        self.page_list().get(index, &self.xref)
     }
 
     /// Return the xref of the PDF file.
@@ -76,6 +79,14 @@ impl Pdf {
     /// Return the metadata in the document information dictionary of the document.
     pub fn metadata(&self) -> Metadata {
         self.xref.metadata()
+    }
+
+    fn page_list(&self) -> &PageList {
+        self.pages.get_or_init(|| {
+            PageList::new(&self.xref)
+                .or_else(|| PageList::new_brute_force(&self.xref))
+                .unwrap_or_default()
+        })
     }
 }
 

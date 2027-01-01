@@ -101,12 +101,11 @@ pub(crate) fn render_pdf(
     };
 
     pdf.pages()
-        .iter()
         .enumerate()
         .filter(|(idx, _)| range.as_ref().is_none_or(|range| range.contains(idx)))
         .map(|(_, page)| {
             hayro::render(
-                page,
+                &page,
                 &cache,
                 &interpreter_settings,
                 render_settings,
@@ -147,11 +146,10 @@ fn render_svg(pdf: &Pdf, name: &str, range: Option<RangeInclusive<usize>>) -> Ve
     let render_settings = SvgRenderSettings::default();
 
     pdf.pages()
-        .iter()
         .enumerate()
         .filter(|(idx, _)| range.as_ref().is_none_or(|range| range.contains(idx)))
         .map(|(idx, page)| {
-            let svg = hayro_svg::convert(page, &cache, &interpreter_settings, &render_settings);
+            let svg = hayro_svg::convert(&page, &cache, &interpreter_settings, &render_settings);
 
             store(&format!("svg/{name}_{idx}.svg"), || svg.as_bytes().to_vec());
 

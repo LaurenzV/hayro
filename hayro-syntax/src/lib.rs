@@ -36,8 +36,7 @@ let pdf = Pdf::new(data).unwrap();
 
 // First access all pages, and then iterate over the operators of each page's
 // content stream and print them.
-let pages = pdf.pages();
-for page in pages.iter() {
+for page in pdf.pages() {
     let content = page.content();
     let mut ops = ContentIter::new(&content);
 
@@ -48,10 +47,10 @@ for page in pages.iter() {
 ```
 
 # Safety
-When the `unsafe` feature is disabled, there is only one use of `unsafe` in `hayro-syntax`.
+This crate forbids unsafe code via a crate-level attribute.
 
 For better performance, it is strongly recommended to enable the `unsafe` feature,
-which results in slightly more unsafe code but gives better performance:
+which allows unsafe code in dependencies:
 - We will use `zlib-rs` instead of `miniz_oxide` for decoding flate streams.
 - SIMD will be enabled to accelerate decoding of images.
 - `memchr` will be used to accelerate some of the fallback parsing code.
@@ -74,6 +73,7 @@ The supported features include:
 
 #![cfg_attr(not(feature = "std"), no_std)]
 #![deny(missing_docs)]
+#![forbid(unsafe_code)]
 
 extern crate alloc;
 

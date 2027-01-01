@@ -136,10 +136,9 @@ impl Backend {
 
                 Ok(document
                     .pages()
-                    .iter()
                     .map(|page| {
                         let pixmap = hayro::render(
-                            page,
+                            &page,
                             &cache,
                             &interpreter_settings,
                             &render_settings,

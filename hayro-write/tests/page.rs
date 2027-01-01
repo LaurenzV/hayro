@@ -22,7 +22,12 @@ fn reference_to_missing_object() {
         .build();
 
     let (pdf, _) = extract(data, &[ExtractionQuery::Page(0)]);
-    let resources = pdf.pages()[0].raw().get::<Dict<'_>>(RESOURCES).unwrap();
+    let resources = pdf
+        .page(0)
+        .unwrap()
+        .raw()
+        .get::<Dict<'_>>(RESOURCES)
+        .unwrap();
     let fonts = resources.get::<Dict<'_>>(FONT).unwrap();
 
     assert_eq!(fonts.to_string(), "<< /F1 5 0 R /F2 null >>");
@@ -31,7 +36,7 @@ fn reference_to_missing_object() {
 #[test]
 fn streams_with_crypt_filters() {
     let (pdf, _) = extract(read_pdf("crypt_filters"), &[ExtractionQuery::Page(0)]);
-    let x_objects = &pdf.pages()[0].resources().x_objects;
+    let x_objects = &pdf.page(0).unwrap().resources().x_objects;
 
     let flate = x_objects.get::<Stream<'_>>(b"A").unwrap();
     assert_eq!(flate.filters().as_slice(), [Filter::FlateDecode]);

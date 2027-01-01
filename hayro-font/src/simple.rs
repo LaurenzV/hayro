@@ -215,7 +215,7 @@ mod tests {
 
     fn widths(font: &str) -> Widths {
         let pdf = pdf_with_font(font);
-        let dict = pdf.pages()[0].raw().get::<Dict<'_>>(FONT).unwrap();
+        let dict = pdf.page(0).unwrap().raw().get::<Dict<'_>>(FONT).unwrap();
 
         Widths::new(&dict, &dict).unwrap()
     }
@@ -239,7 +239,7 @@ mod tests {
     #[test]
     fn differences_after_huge_code() {
         let pdf = pdf_with_font("/Encoding << /Differences [9223372036854775807 /a /b] >>");
-        let dict = pdf.pages()[0].raw().get::<Dict<'_>>(FONT).unwrap();
+        let dict = pdf.page(0).unwrap().raw().get::<Dict<'_>>(FONT).unwrap();
         let encoding = SimpleEncoding::new(&dict);
 
         assert_eq!(encoding.glyph_name(255, || None), None);

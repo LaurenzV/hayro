@@ -34,7 +34,7 @@ fn main() {
     );
 
     // Run everything!
-    let page = &pdf.pages()[0];
+    let page = &pdf.page(0).unwrap();
     interpret_page(page, &mut context, &mut extractor);
 
     // Then just save all of the images!

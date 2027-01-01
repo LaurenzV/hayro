@@ -470,7 +470,9 @@ mod tests {
         );
 
         let pdf = Pdf::new(builder.build()).unwrap();
-        let fonts = pdf.pages()[0]
+        let fonts = pdf
+            .page(0)
+            .unwrap()
             .raw()
             .get::<Dict<'_>>(RESOURCES)
             .unwrap()

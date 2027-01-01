@@ -13,7 +13,7 @@ fn render(pdf: Vec<u8>) -> Pixmap {
     let pdf = Pdf::new(pdf).unwrap();
 
     hayro::render(
-        &pdf.pages()[0],
+        &pdf.page(0).unwrap(),
         &RenderCache::new(),
         &InterpreterSettings::default(),
         &RenderSettings::default(),

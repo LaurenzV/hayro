@@ -1,4 +1,5 @@
 use crate::load;
+use hayro_syntax::Pdf;
 use hayro_syntax::object::Rect;
 use hayro_syntax::page::Rotation;
 use hayro_test_support::PdfBuilder;
@@ -19,9 +20,9 @@ fn inherited_attributes() {
             )
             .build(),
     );
-    let [inheriting, overriding] = &pdf.pages()[..] else {
-        panic!("expected two pages");
-    };
+    let mut pages = pdf.pages();
+    let inheriting = pages.next().unwrap();
+    let overriding = pages.next().unwrap();
     let coords = |rect: Rect| [rect.x0, rect.y0, rect.x1, rect.y1];
     let media_box = [0.0, 0.0, 200.0, 100.0];
 
@@ -50,11 +51,60 @@ fn content() {
     );
     let contents = pdf
         .pages()
-        .iter()
         .map(|page| page.content().into_owned())
         .collect::<Vec<_>>();
 
     assert_eq!(contents, [&b""[..], b"q", b"q Q "]);
+}
+
+#[test]
+fn nodes_between_pages() {
+    let pdf = load(
+        PdfBuilder::new()
+            .object(
+                2,
+                "<< /Type /Pages /Kids [4 0 R 5 0 R 6 0 R 7 0 R] /Count 4 >>",
+            )
+            .object(4, "<< /Type /Page /Rotate 90 >>")
+            .object(5, "<< /Type /Pages /Kids [] /Count 0 >>")
+            .object(
+                6,
+                "<< /Type /Pages /Kids [8 0 R 9 0 R] /Count 2 /Rotate 180 >>",
+            )
+            .object(7, "<< /Type /Page /Rotate 270 >>")
+            .object(8, "<< /Type /Page >>")
+            .object(9, "<< /Type /Page /Rotate 0 >>")
+            .build(),
+    );
+
+    assert_eq!(rotations(&pdf), [90, 180, 0, 270]);
+}
+
+#[test]
+fn repeated_page() {
+    let pdf = load(
+        PdfBuilder::new()
+            .object(2, "<< /Type /Pages /Kids [4 0 R 4 0 R 5 0 R] /Count 3 >>")
+            .object(4, "<< /Type /Page /Rotate 90 >>")
+            .object(5, "<< /Type /Page /Rotate 180 >>")
+            .build(),
+    );
+
+    assert_eq!(rotations(&pdf), [90, 180]);
+}
+
+#[test]
+fn cyclic_node_between_pages() {
+    let pdf = load(
+        PdfBuilder::new()
+            .object(2, "<< /Type /Pages /Kids [4 0 R 5 0 R 6 0 R] /Count 3 >>")
+            .object(4, "<< /Type /Page /Rotate 90 >>")
+            .object(5, "<< /Type /Pages /Kids [5 0 R] /Count 1 >>")
+            .object(6, "<< /Type /Page /Rotate 180 >>")
+            .build(),
+    );
+
+    assert_eq!(rotations(&pdf), [90, 180]);
 }
 
 #[test]
@@ -66,7 +116,7 @@ fn cycle() {
             .build(),
     );
 
-    pdf.pages();
+    pdf.page(0);
 }
 
 #[test]
@@ -82,7 +132,7 @@ fn cycle_through_direct_nodes() {
             .build(),
     );
 
-    pdf.pages();
+    pdf.page(0);
 }
 
 #[test]
@@ -101,7 +151,7 @@ fn direct_nodes_with_shared_kids() {
             .build(),
     );
 
-    pdf.pages();
+    pdf.page(0);
 }
 
 #[test]
@@ -120,5 +170,11 @@ fn deeply_nested() {
             .build(),
     );
 
-    pdf.pages();
+    pdf.page(0);
+}
+
+fn rotations(pdf: &Pdf) -> Vec<i32> {
+    pdf.pages()
+        .map(|page| page.rotation() as i32 * 90)
+        .collect()
 }

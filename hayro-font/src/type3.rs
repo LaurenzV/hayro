@@ -180,7 +180,7 @@ mod tests {
             .stream(4, "", "")
             .stream(5, "", "");
         let pdf = Pdf::new(builder.build()).unwrap();
-        let dict = pdf.pages()[0].raw().get::<Dict<'_>>(FONT).unwrap();
+        let dict = pdf.page(0).unwrap().raw().get::<Dict<'_>>(FONT).unwrap();
         let no_cmap: CMapResolverFn = Arc::new(|_| None);
         let font = Type3Font::new(&dict, &no_cmap).unwrap();
         let program = |code| font.glyph_program(font.map_code(code)).unwrap().obj_id();

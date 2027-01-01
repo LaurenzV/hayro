@@ -12,8 +12,8 @@ fn main() {
     let interpreter_settings = InterpreterSettings::default();
     let render_settings = SvgRenderSettings::default();
 
-    for (idx, page) in pdf.pages().iter().enumerate() {
-        let svg = convert(page, &cache, &interpreter_settings, &render_settings);
+    for (idx, page) in pdf.pages().enumerate() {
+        let svg = convert(&page, &cache, &interpreter_settings, &render_settings);
         std::fs::write(format!("rendered_{idx}.svg"), svg).unwrap();
     }
 }

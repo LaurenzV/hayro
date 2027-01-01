@@ -37,7 +37,7 @@ fn open(name: &str, password: &str) -> Pdf {
 }
 
 fn content(pdf: &Pdf) -> String {
-    String::from_utf8(pdf.pages()[0].content().into_owned()).unwrap()
+    String::from_utf8(pdf.page(0).unwrap().content().into_owned()).unwrap()
 }
 
 fn string(pdf: &Pdf) -> Vec<u8> {

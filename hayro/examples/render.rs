@@ -99,9 +99,9 @@ fn render_simple(pdf: &Pdf, interpreter_settings: &InterpreterSettings, output_d
         bg_color: WHITE,
     };
 
-    for (idx, page) in pdf.pages().iter().enumerate() {
+    for (idx, page) in pdf.pages().enumerate() {
         let rendered = render(
-            page,
+            &page,
             &cache,
             interpreter_settings,
             &render_settings,
@@ -130,7 +130,7 @@ fn render_advanced(pdf: &Pdf, interpreter_settings: &InterpreterSettings, output
     let mut pixmap = Pixmap::new(0, 0);
     let mut resources = Resources::default();
 
-    for (idx, page) in pdf.pages().iter().enumerate() {
+    for (idx, page) in pdf.pages().enumerate() {
         // You can choose any size you desire, but in most cases you will likely want
         // to base it on the dimensions of the PDF page.
         let (width, height) = page.render_dimensions();
@@ -152,7 +152,7 @@ fn render_advanced(pdf: &Pdf, interpreter_settings: &InterpreterSettings, output
 
         // Render into the render context.
         render_into(
-            page,
+            &page,
             &cache,
             interpreter_settings,
             &render_settings,
