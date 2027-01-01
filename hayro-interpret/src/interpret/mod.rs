@@ -70,6 +70,10 @@ pub fn interpret<'a>(
     context.save_state();
 
     while let Some(op) = ops.next() {
+        if !context.count_operation() {
+            break;
+        }
+
         if context.is_uncolored && is_color_operator(&op) {
             continue;
         }

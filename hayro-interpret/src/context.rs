@@ -20,6 +20,7 @@ use hayro_syntax::xref::XRef;
 use kurbo::{Affine, Rect, Shape};
 use smallvec::{SmallVec, smallvec};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 /// A per-page interpretation context that borrows shared data from an [`InterpreterCache`].
 pub struct Context<'a> {
@@ -32,6 +33,7 @@ pub struct Context<'a> {
     pub(crate) xref: &'a XRef,
     pub(crate) ocg_state: OcgState,
     active_streams: ActiveStreams,
+    progress: Arc<Progress>,
     pub(crate) is_uncolored: bool,
     pub(crate) shape_paints: Option<(Paint<'a>, Paint<'a>)>,
     pub(crate) glyph_scratch: Vec<PositionedGlyph<'a>>,
@@ -57,6 +59,7 @@ impl<'a> Context<'a> {
             xref,
             ocg_config: Arc::new(ocg_config),
             active_streams: ActiveStreams::new(),
+            progress: Arc::new(Progress::default()),
         };
 
         Self::from_seed(seed, State::new(initial_transform), bbox)
@@ -69,6 +72,7 @@ impl<'a> Context<'a> {
             xref: self.xref,
             ocg_config: self.ocg_state.config().clone(),
             active_streams: self.active_streams.clone(),
+            progress: self.progress.clone(),
         }
     }
 
@@ -267,6 +271,29 @@ impl<'a> Context<'a> {
         self.active_streams.pop();
     }
 
+    pub(crate) fn count_operation(&self) -> bool {
+        if self.progress.stopped.load(Ordering::Relaxed) {
+            return false;
+        }
+
+        let count = self.progress.operations.fetch_add(1, Ordering::Relaxed) + 1;
+        let warning = if self.settings.max_operations.is_some_and(|max| count > max) {
+            InterpreterWarning::OperationLimitExceeded
+        } else if count.is_multiple_of(CANCEL_CHECK_INTERVAL)
+            && self.settings.cancel.as_ref().is_some_and(|cancel| cancel())
+        {
+            InterpreterWarning::Cancelled
+        } else {
+            return true;
+        };
+
+        if !self.progress.stopped.swap(true, Ordering::Relaxed) {
+            (self.settings.warning_sink)(warning);
+        }
+
+        false
+    }
+
     pub(crate) fn fallback_font(&self) -> Option<TextStateFont<'a>> {
         self.interpreter_cache
             .font_cache
@@ -297,6 +324,7 @@ impl<'a> Context<'a> {
             xref,
             ocg_config,
             active_streams,
+            progress,
         } = seed;
 
         Self {
@@ -309,6 +337,7 @@ impl<'a> Context<'a> {
             interpreter_cache: cache,
             ocg_state: OcgState::new(ocg_config),
             active_streams,
+            progress,
             is_uncolored: false,
             shape_paints: None,
             glyph_scratch: Vec::new(),
@@ -375,6 +404,7 @@ pub(crate) struct NestedContext<'a> {
     xref: &'a XRef,
     ocg_config: Arc<OcgConfig>,
     active_streams: ActiveStreams,
+    progress: Arc<Progress>,
 }
 
 impl<'a> NestedContext<'a> {
@@ -383,6 +413,14 @@ impl<'a> NestedContext<'a> {
     }
 }
 
+#[derive(Default)]
+struct Progress {
+    operations: AtomicU64,
+    stopped: AtomicBool,
+}
+
 const MAX_NESTED_INTERPRETATION_DEPTH: usize = 50;
+
+const CANCEL_CHECK_INTERVAL: u64 = 1024;
 
 type ActiveStreams = SmallVec<[ObjectIdentifier; 4]>;

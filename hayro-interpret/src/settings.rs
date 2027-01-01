@@ -13,6 +13,10 @@ pub struct InterpreterSettings {
     pub warning_sink: WarningSinkFn,
     /// Which parts of a page should be rendered.
     pub render_content: RenderContent,
+    /// The most operators interpreted for a page, including those of nested streams.
+    pub max_operations: Option<u64>,
+    /// Called regularly during interpretation, which stops once it returns `true`.
+    pub cancel: Option<CancelFn>,
 }
 
 impl Default for InterpreterSettings {
@@ -31,6 +35,8 @@ impl Default for InterpreterSettings {
             cmap_resolver: Arc::new(|_| None),
             warning_sink: Arc::new(|_| {}),
             render_content: RenderContent::all(),
+            max_operations: None,
+            cancel: None,
         }
     }
 }
@@ -56,7 +62,14 @@ pub enum InterpreterWarning {
     ImageDecodeFailure,
     /// The normal appearance of an annotation could not be loaded.
     UnresolvedAnnotationAppearance,
+    /// Interpretation stopped after `max_operations` operators.
+    OperationLimitExceeded,
+    /// Interpretation stopped because `cancel` returned `true`.
+    Cancelled,
 }
 
 /// A callback function for resolving warnings during interpretation.
 pub type WarningSinkFn = Arc<dyn Fn(InterpreterWarning) + Send + Sync>;
+
+/// A callback function that tells whether interpretation should stop.
+pub type CancelFn = Arc<dyn Fn() -> bool + Send + Sync>;
