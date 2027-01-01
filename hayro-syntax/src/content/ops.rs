@@ -1,38 +1,44 @@
 //! Content stream operators.
 
-use crate::content::{Instruction, Operand, Operator};
+use crate::content::{Operand, Operator};
 use crate::object;
 use crate::object::{Array, Name, Number, Object, Stream};
 use alloc::vec::Vec;
 use core::fmt::{Display, Formatter};
+use core::iter;
 
 macro_rules! operators {
     ($($code:literal => $name:ident $(<$($l:lifetime),+>)? $(($($operands:tt)+))?,)+) => {
         $(define_operator!($name $(<$($l),+>)? $(($($operands)+))?);)+
 
         #[derive(Debug, PartialEq, Clone)]
-        pub enum TypedInstruction<'b, 'a> {
+        pub enum Instruction<'b, 'a> {
             $($name($name $(<$($l),+>)?),)+
-            Fallback(&'b Operator<'a>),
+            Unknown(Operator<'a>, &'b [Object<'a>]),
         }
 
-        impl<'b, 'a> TypedInstruction<'b, 'a> {
+        impl<'b, 'a> Instruction<'b, 'a> {
             #[inline(always)]
-            pub(crate) fn dispatch(instruction: &Instruction<'b, 'a>) -> Option<Self> {
-                let operands = instruction.operands.as_slice();
-
-                Some(match instruction.operator.as_ref() {
+            pub(super) fn new(
+                operator: Operator<'a>,
+                operands: &'b [Object<'a>],
+            ) -> Option<Self> {
+                Some(match &*operator {
                     $($code => Self::$name(read_operator!(operands, $name $(($($operands)+))?)),)+
-                    _ => Self::Fallback(instruction.operator),
+                    _ => Self::Unknown(operator, operands),
                 })
             }
         }
 
-        impl Display for TypedInstruction<'_, '_> {
+        impl Display for Instruction<'_, '_> {
             fn fmt(&self, f: &mut Formatter<'_>) -> core::fmt::Result {
                 match self {
                     $(Self::$name(operator) => Display::fmt(operator, f),)+
-                    Self::Fallback(operator) => write!(f, "Fallback({operator})"),
+                    Self::Unknown(operator, operands) => {
+                        let operands = operands.iter().map(|o| o as &dyn Display);
+
+                        fmt_operator(f, "Unknown", iter::once(operator as _).chain(operands))
+                    }
                 }
             }
         }
@@ -248,11 +254,11 @@ fn fmt_operator<'a>(
 
 #[cfg(test)]
 mod tests {
-    use crate::content::TypedIter;
+    use crate::content::ContentIter;
     use crate::content::ops::{
-        BeginMarkedContentWithProperties, ClosePath, EndMarkedContent, FillPathNonZero, LineTo,
-        MarkedContentPointWithProperties, MoveTo, NonStrokeColorDeviceRgb, NonStrokeColorNamed,
-        SetGraphicsState, ShowText, StrokeColorNamed, Transform, TypedInstruction,
+        BeginMarkedContentWithProperties, ClosePath, EndMarkedContent, FillPathNonZero,
+        Instruction, LineTo, MarkedContentPointWithProperties, MoveTo, NonStrokeColorDeviceRgb,
+        NonStrokeColorNamed, SetGraphicsState, ShowText, StrokeColorNamed, Transform,
     };
     use crate::object::Name;
     use crate::object::Number;
@@ -270,21 +276,21 @@ mod tests {
 1 0 0 rg
 ";
 
-        let mut iter = TypedIter::new(input);
+        let mut iter = ContentIter::new(input);
 
         assert!(matches!(
             iter.next(),
-            Some(TypedInstruction::Transform(Transform(a, b, c, d, e, f)))
+            Some(Instruction::Transform(Transform(a, b, c, d, e, f)))
                 if [a, b, c, d, e, f] == [n(1), n(0), n(0), n(-1), n(0), n(200)]
         ));
         assert!(matches!(
             iter.next(),
-            Some(TypedInstruction::SetGraphicsState(SetGraphicsState(name)))
+            Some(Instruction::SetGraphicsState(SetGraphicsState(name)))
                 if name.as_ref() == b"g0"
         ));
         assert!(matches!(
             iter.next(),
-            Some(TypedInstruction::NonStrokeColorDeviceRgb(NonStrokeColorDeviceRgb(r, g, b)))
+            Some(Instruction::NonStrokeColorDeviceRgb(NonStrokeColorDeviceRgb(r, g, b)))
                 if [r, g, b] == [n(1), n(0), n(0)]
         ));
         assert!(iter.next().is_none());
@@ -301,40 +307,40 @@ h
 f
 ";
 
-        let mut iter = TypedIter::new(input);
+        let mut iter = ContentIter::new(input);
 
         assert!(matches!(
             iter.next(),
-            Some(TypedInstruction::MoveTo(MoveTo(x, y))) if [x, y] == [n(20), n(20)]
+            Some(Instruction::MoveTo(MoveTo(x, y))) if [x, y] == [n(20), n(20)]
         ));
         assert!(matches!(
             iter.next(),
-            Some(TypedInstruction::LineTo(LineTo(x, y))) if [x, y] == [n(180), n(20)]
+            Some(Instruction::LineTo(LineTo(x, y))) if [x, y] == [n(180), n(20)]
         ));
         assert!(matches!(
             iter.next(),
-            Some(TypedInstruction::LineTo(LineTo(x, y))) if [x, y] == [n(180), n(180)]
+            Some(Instruction::LineTo(LineTo(x, y))) if [x, y] == [n(180), n(180)]
         ));
         assert!(matches!(
             iter.next(),
-            Some(TypedInstruction::LineTo(LineTo(x, y))) if [x, y] == [n(20), n(180)]
+            Some(Instruction::LineTo(LineTo(x, y))) if [x, y] == [n(20), n(180)]
         ));
         assert!(matches!(
             iter.next(),
-            Some(TypedInstruction::ClosePath(ClosePath))
+            Some(Instruction::ClosePath(ClosePath))
         ));
         assert!(matches!(
             iter.next(),
-            Some(TypedInstruction::FillPathNonZero(FillPathNonZero))
+            Some(Instruction::FillPathNonZero(FillPathNonZero))
         ));
         assert!(iter.next().is_none());
     }
 
     #[test]
     fn display_ops() {
-        let mut iter = TypedIter::new(
+        let mut iter = ContentIter::new(
             b"h 2 w 1 0 0 RG 0 0 10 20 re 10 20 m 30 20 60 40 90 80 c \
-              0.1 0.2 SC 0.0 scn 1.0 /Spot SCN (Hello) Tj <00FF> Tj foo",
+              0.1 0.2 SC 0.0 scn 1.0 /Spot SCN (Hello) Tj <00FF> Tj 1 /A foo 2 Tj",
         );
 
         assert_eq!(format!("{}", iter.next().unwrap()), "ClosePath");
@@ -360,7 +366,8 @@ f
         );
         assert_eq!(format!("{}", iter.next().unwrap()), "ShowText((Hello))");
         assert_eq!(format!("{}", iter.next().unwrap()), "ShowText(<00FF>)");
-        assert_eq!(format!("{}", iter.next().unwrap()), "Fallback(foo)");
+        assert_eq!(format!("{}", iter.next().unwrap()), "Unknown(foo 1 /A)");
+        assert_eq!(format!("{}", iter.next().unwrap()), "Unknown(Tj 2)");
         assert!(iter.next().is_none());
     }
 
@@ -371,17 +378,17 @@ f
 1.0 1.0 1.0 /DeviceRgb SCN
 ";
 
-        let mut iter = TypedIter::new(input);
+        let mut iter = ContentIter::new(input);
 
         match iter.next() {
-            Some(TypedInstruction::NonStrokeColorNamed(NonStrokeColorNamed(nums, None))) => {
+            Some(Instruction::NonStrokeColorNamed(NonStrokeColorNamed(nums, None))) => {
                 assert_eq!(nums.as_slice(), &[Number::Real(0.0)]);
             }
             other => panic!("unexpected instruction: {other:?}"),
         }
 
         match iter.next() {
-            Some(TypedInstruction::StrokeColorNamed(StrokeColorNamed(nums, Some(name)))) => {
+            Some(Instruction::StrokeColorNamed(StrokeColorNamed(nums, Some(name)))) => {
                 assert_eq!(
                     nums.as_slice(),
                     &[Number::Real(1.0), Number::Real(1.0), Number::Real(1.0)]
@@ -398,17 +405,17 @@ f
     fn scn_device_n_pattern() {
         let input = [b"0.5 ".repeat(32), b"/P0 scn 0 0 m".to_vec()].concat();
 
-        let mut iter = TypedIter::new(&input);
+        let mut iter = ContentIter::new(&input);
 
         match iter.next() {
-            Some(TypedInstruction::NonStrokeColorNamed(NonStrokeColorNamed(nums, Some(name)))) => {
+            Some(Instruction::NonStrokeColorNamed(NonStrokeColorNamed(nums, Some(name)))) => {
                 assert_eq!(nums.as_slice(), &[Number::Real(0.5); 32]);
                 assert_eq!(name.as_ref(), b"P0");
             }
             other => panic!("unexpected instruction: {other:?}"),
         }
 
-        assert!(matches!(iter.next(), Some(TypedInstruction::MoveTo(_))));
+        assert!(matches!(iter.next(), Some(Instruction::MoveTo(_))));
         assert!(iter.next().is_none());
     }
 
@@ -416,10 +423,10 @@ f
     fn dp() {
         let input = b"/Attribute<</ShowCenterPoint false >> DP";
 
-        let mut iter = TypedIter::new(input);
+        let mut iter = ContentIter::new(input);
 
         match iter.next() {
-            Some(TypedInstruction::MarkedContentPointWithProperties(
+            Some(Instruction::MarkedContentPointWithProperties(
                 MarkedContentPointWithProperties(name, object),
             )) => {
                 assert_eq!(name.as_ref(), b"Attribute");
@@ -438,10 +445,10 @@ f
     fn bdc_with_dict() {
         let input = b"/Span << /MCID 0 /Alt (Alt)>> BDC EMC";
 
-        let mut iter = TypedIter::new(input);
+        let mut iter = ContentIter::new(input);
 
         match iter.next() {
-            Some(TypedInstruction::BeginMarkedContentWithProperties(
+            Some(Instruction::BeginMarkedContentWithProperties(
                 BeginMarkedContentWithProperties(name, object),
             )) => {
                 assert_eq!(name.as_ref(), b"Span");
@@ -455,7 +462,7 @@ f
 
         assert!(matches!(
             iter.next(),
-            Some(TypedInstruction::EndMarkedContent(EndMarkedContent))
+            Some(Instruction::EndMarkedContent(EndMarkedContent))
         ));
         assert!(iter.next().is_none());
     }
@@ -464,10 +471,10 @@ f
     fn bdc_with_name() {
         let input = b"/Span /Name BDC EMC";
 
-        let mut iter = TypedIter::new(input);
+        let mut iter = ContentIter::new(input);
 
         match iter.next() {
-            Some(TypedInstruction::BeginMarkedContentWithProperties(
+            Some(Instruction::BeginMarkedContentWithProperties(
                 BeginMarkedContentWithProperties(name, object),
             )) => {
                 assert_eq!(name.as_ref(), b"Span");
@@ -478,19 +485,19 @@ f
 
         assert!(matches!(
             iter.next(),
-            Some(TypedInstruction::EndMarkedContent(EndMarkedContent))
+            Some(Instruction::EndMarkedContent(EndMarkedContent))
         ));
         assert!(iter.next().is_none());
     }
 
     #[test]
     fn stray_delimiters_between_instructions() {
-        let mut iter = TypedIter::new(b"(First) Tj (Second) ] Tj ) } { > (Third) Tj");
+        let mut iter = ContentIter::new(b"(First) Tj (Second) ] Tj ) } { > (Third) Tj");
 
         let mut texts = vec![];
         while let Some(instruction) = iter.next() {
             match instruction {
-                TypedInstruction::ShowText(ShowText(text)) => texts.push(text.as_bytes().to_vec()),
+                Instruction::ShowText(ShowText(text)) => texts.push(text.as_bytes().to_vec()),
                 other => panic!("unexpected instruction: {other:?}"),
             }
         }
@@ -504,17 +511,17 @@ f
     #[test]
     fn inline_image_without_ei() {
         let mut iter =
-            TypedIter::new(b"0 0 1 rg BI /W 2 /H 2 /BPC 8 /CS /G /F /AHx ID 0066CCFF > 0 1 0 rg");
+            ContentIter::new(b"0 0 1 rg BI /W 2 /H 2 /BPC 8 /CS /G /F /AHx ID 0066CCFF > 0 1 0 rg");
 
         assert!(matches!(
             iter.next(),
-            Some(TypedInstruction::NonStrokeColorDeviceRgb(_))
+            Some(Instruction::NonStrokeColorDeviceRgb(_))
         ));
         assert!(iter.next().is_none());
     }
 
     fn parse(content: &[u8]) {
-        let mut iter = TypedIter::new(content);
+        let mut iter = ContentIter::new(content);
 
         while iter.next().is_some() {}
     }

@@ -1,5 +1,5 @@
 use hayro_syntax::Pdf;
-use hayro_syntax::content::TypedIter;
+use hayro_syntax::content::ContentIter;
 use std::cmp::Reverse;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -27,7 +27,7 @@ impl BenchResult {
         let mut op_count = 0;
         for page in pages.iter() {
             let content = page.content();
-            let mut iter = TypedIter::new(&content);
+            let mut iter = ContentIter::new(&content);
 
             while iter.next().is_some() {
                 op_count += 1;

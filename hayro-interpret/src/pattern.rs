@@ -9,7 +9,7 @@ use crate::interpret::state::{PaintState, State};
 use crate::shading::Shading;
 use crate::util::{Float32Ext, RectExt, hash128};
 use crate::{CacheKey, ClipPath, FillRule, interpret};
-use hayro_syntax::content::TypedIter;
+use hayro_syntax::content::ContentIter;
 use hayro_syntax::object::Dict;
 use hayro_syntax::object::Stream;
 use hayro_syntax::object::dict::keys::{
@@ -171,7 +171,7 @@ impl<'a> TilingPattern<'a> {
         context.is_uncolored = self.stencil_color.is_some();
 
         let decoded = self.stream.decoded_data().ok()?;
-        let iter = TypedIter::new(decoded.as_ref());
+        let iter = ContentIter::new(decoded.as_ref());
 
         let clip_path = ClipPath {
             path: (initial_transform * self.bbox.to_path(0.1)).into(),

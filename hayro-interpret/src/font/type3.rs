@@ -5,8 +5,8 @@ use crate::interpret::state::TextState;
 use crate::{ClipPath, DrawMode, DrawProps, ImageDrawProps};
 use crate::{Image, Paint, Path};
 use crate::{TransparencyGroup, interpret};
-use hayro_syntax::content::TypedIter;
-use hayro_syntax::content::ops::TypedInstruction;
+use hayro_syntax::content::ContentIter;
+use hayro_syntax::content::ops::Instruction;
 use hayro_syntax::object::dict::keys::RESOURCES;
 use hayro_syntax::page::Resources;
 use kurbo::Affine;
@@ -36,7 +36,7 @@ pub(crate) fn render_glyph<'a>(
     }
 
     let decoded = program.decoded_data().ok()?;
-    let iter = TypedIter::new(decoded.as_ref());
+    let iter = ContentIter::new(decoded.as_ref());
 
     let is_shape_glyph = {
         let mut iter = iter.clone();
@@ -44,10 +44,10 @@ pub(crate) fn render_glyph<'a>(
 
         while let Some(op) = iter.next() {
             match op {
-                TypedInstruction::ShapeGlyph(_) => {
+                Instruction::ShapeGlyph(_) => {
                     break;
                 }
-                TypedInstruction::ColorGlyph(_) => {
+                Instruction::ColorGlyph(_) => {
                     is_shape_glyph = false;
                     break;
                 }
