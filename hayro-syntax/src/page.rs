@@ -391,12 +391,12 @@ fn resolve_pages<'a>(root: &Dict<'a>, entries: &mut Vec<Page<'a>>, xref: &'a XRe
         };
 
         let dict = match kid {
-            MaybeRef::Ref(kid) => {
-                if !visited.insert(kid.id()) {
+            MaybeRef::Ref(id) => {
+                if !visited.insert(id) {
                     continue;
                 }
 
-                kid.resolve::<Dict<'_>>()
+                xref.get::<Dict<'_>>(id)
             }
             MaybeRef::NotRef(object) => object.cast::<Dict<'_>>(),
         };

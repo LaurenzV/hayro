@@ -131,7 +131,7 @@ impl<'a> Stream<'a> {
     pub(super) fn read(r: &mut Reader<'a>, dict: Dict<'a>, origin: Origin<'a>) -> Option<Self> {
         // The length can't be a stream, and trying to read one could recurse endlessly.
         let length = match dict.get_raw(LENGTH) {
-            Some(MaybeRef::Ref(length)) => length.resolve_with(Object::read),
+            Some(MaybeRef::Ref(id)) => origin.load(id, Object::read),
             Some(MaybeRef::NotRef(length)) => Some(length),
             None => None,
         };

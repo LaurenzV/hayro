@@ -14,7 +14,7 @@ pub struct Array<'a>(Arc<Repr<'a>>);
 impl<'a> Array<'a> {
     /// Return the item at an index, resolving references.
     pub fn get<T: FromObject<'a>>(&self, index: usize) -> Option<T> {
-        self.get_raw(index)?.resolve()
+        self.get_raw(index)?.resolve(self.0.origin)
     }
 
     /// Return the unresolved item at an index.
@@ -52,7 +52,9 @@ impl<'a> Array<'a> {
 
     /// Returns an iterator over the entries that resolve to `T`, skipping all others.
     pub fn filter_iter<T: FromObject<'a>>(&self) -> impl Iterator<Item = T> + use<'a, T> {
-        self.items().filter_map(MaybeRef::resolve)
+        let origin = self.0.origin;
+
+        self.items().filter_map(move |item| item.resolve(origin))
     }
 
     pub(crate) fn read(r: &mut Reader<'a>, origin: Origin<'a>) -> Option<Self> {
@@ -136,7 +138,7 @@ impl<'a> ArrayIter<'a> {
     /// Resolve the next item and convert it to `T`.
     #[inline]
     pub fn next_as<T: FromObject<'a>>(&mut self) -> Option<T> {
-        self.next()?.resolve()
+        self.next()?.resolve(self.array.0.origin)
     }
 }
 
@@ -248,10 +250,7 @@ mod tests {
     fn array_with_ref() {
         let res = array_ref_impl(b"[345 34 5 R 34.0]").unwrap();
         assert!(matches!(res[0], MaybeRef::NotRef(Object::Number(_))));
-        assert!(matches!(
-            res[1],
-            MaybeRef::Ref(r) if r.id() == ObjectIdentifier::new(34, 5)
-        ));
+        assert_eq!(res[1].ref_id(), Some(ObjectIdentifier::new(34, 5)));
         assert!(matches!(res[2], MaybeRef::NotRef(Object::Number(_))));
     }
 

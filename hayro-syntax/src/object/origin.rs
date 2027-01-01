@@ -1,6 +1,6 @@
 use crate::crypto::DecryptionTarget;
-use crate::object::{ObjectIdentifier, Ref};
-use crate::xref::XRef;
+use crate::object::{Object, ObjectIdentifier};
+use crate::xref::{ReadObject, XRef};
 use alloc::borrow::Cow;
 
 /// Where an object is read from.
@@ -72,14 +72,14 @@ impl<'a> Origin<'a> {
         }
     }
 
-    pub(crate) fn reference(self, id: ObjectIdentifier) -> Ref<'a> {
+    pub(crate) fn load(self, id: ObjectIdentifier, read: ReadObject<'a>) -> Option<Object<'a>> {
         match self {
             Self::File {
                 xref,
                 object_stream_depth,
                 ..
-            } => Ref::new(id, Some(xref), object_stream_depth),
-            _ => Ref::new(id, None, 0),
+            } => xref.load(id, object_stream_depth, read),
+            _ => None,
         }
     }
 }
