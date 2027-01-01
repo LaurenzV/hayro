@@ -117,8 +117,6 @@ impl<'a> Iterator for ArrayIter<'a> {
     #[inline]
     fn next(&mut self) -> Option<Self::Item> {
         self.reader.skip_white_spaces_and_comments();
-
-        // Skipping accepts some items that can't be read.
         MaybeRef::read(&mut self.reader, self.origin)
     }
 }

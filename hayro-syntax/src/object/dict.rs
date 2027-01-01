@@ -139,6 +139,12 @@ impl<'a> Dict<'a> {
             };
 
             r.skip_white_spaces_and_comments();
+
+            // Lenient: ignore a key without a value.
+            if r.peek_tag(end_tag).is_some() {
+                continue;
+            }
+
             offsets.push((name, r.offset() - start));
             Object::skip(r, refs, 1)?;
         }

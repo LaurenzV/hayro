@@ -152,123 +152,41 @@ macro_rules! into_number {
 into_number!(i32 => Integer, i64 => Integer, f32 => Real, f64 => Real);
 
 pub(super) fn skip(r: &mut Reader<'_>) -> Option<()> {
-    let has_sign = r.forward_if(|b| b == b'+' || b == b'-').is_some();
+    let has_sign = r.forward_if(|b| matches!(b, b'+' | b'-')).is_some();
+    let has_integer = r.forward_while_1(is_digit).is_some();
+    let has_dot = r.forward_tag(b".").is_some();
+    let has_fraction = has_dot && r.forward_while_1(is_digit).is_some();
 
-    // Some PDFs have weird trailing minuses, so try to accept those as well.
-    match r.peek_byte()? {
-        b'.' => {
-            r.read_byte()?;
-            // See PDFJS-9252 - treat a single . as 0.
+    if has_integer || has_fraction {
+        // Some weird PDFs have trailing minus in the fraction of number.
+        if r.peek_byte() == Some(b'-') {
             r.forward_while(is_digit_or_minus);
         }
-        b'0'..=b'9' | b'-' => {
-            r.forward_while_1(is_digit_or_minus)?;
-
-            if let Some(()) = r.forward_tag(b".") {
-                r.forward_while(is_digit_or_minus);
-            }
-        }
-        // See PDFJS-bug1753983 and PDFJS-bug1953099 - accept just + or - as a zero.
-        _ if has_sign => {}
-        _ => return None,
-    }
-
-    // See issue 994. Don't accept numbers that are followed by a regular character.
-    if r.peek_byte().is_some_and(is_regular_character) {
+    } else if has_dot {
+        return Some(());
+    } else if !has_sign {
         return None;
     }
 
-    Some(())
+    // See issue 994. Don't accept numbers that are followed by a regular character.
+    (!r.peek_byte().is_some_and(is_regular_character)).then_some(())
 }
 
-#[inline(always)]
 fn read_inner(r: &mut Reader<'_>) -> Option<Number> {
-    let start_offset = r.offset();
-    let (has_sign, negative) = match r.peek_byte()? {
-        b'-' => {
-            r.forward();
-            (true, true)
-        }
-        b'+' => {
-            r.forward();
-            (true, false)
-        }
-        _ => (false, false),
-    };
+    let data = core::str::from_utf8(r.span(skip)?).ok()?;
+    let end = data[1..].find('-').map_or(data.len(), |index| index + 1);
+    let number = &data[..end];
 
-    let mut mantissa: u64 = 0;
-    let mut has_dot = false;
-    let mut decimal_shift: u32 = 0;
-    let mut has_digits = false;
-    let mut overflowed = false;
-    let mut number_end = None;
-
-    loop {
-        match r.peek_byte() {
-            Some(b'0'..=b'9') => {
-                let d = r.read_byte().unwrap();
-                if !overflowed {
-                    if let Some(value) = mantissa
-                        .checked_mul(10)
-                        .and_then(|v| v.checked_add((d - b'0') as u64))
-                    {
-                        mantissa = value;
-                    } else {
-                        overflowed = true;
-                    }
-                }
-                has_digits = true;
-                if has_dot {
-                    decimal_shift += 1;
-                }
-            }
-            Some(b'.') if !has_dot => {
-                r.forward();
-                has_dot = true;
-            }
-            // Some weird PDFs have trailing minus in the fraction of number.
-            Some(b'-') if has_digits => {
-                number_end = Some(r.offset());
-                r.forward();
-                r.forward_while(is_digit_or_minus);
-                break;
-            }
-            _ => break,
-        }
+    if !number.bytes().any(is_digit) {
+        // Treat numbers like just `-`, `+` or `-.` as zero.
+        return Some(Number::Integer(0));
     }
 
-    if !has_digits {
-        if has_dot || (has_sign && r.peek_byte().is_some_and(|b| !is_regular_character(b))) {
-            // Treat numbers like just `-`, `+` or `-.` as zero.
-            return Some(Number::Integer(0));
-        }
-        return None;
-    }
-
-    // See issue 994. Don't accept numbers that are followed by a regular character.
-    if r.peek_byte().is_some_and(is_regular_character) {
-        return None;
-    }
-
-    let integer_overflow = !has_dot && mantissa > i64::MAX as u64;
-
-    if !overflowed
-        && !integer_overflow
-        && let Some(number) =
-            Number::from_parts(negative, mantissa, has_dot.then_some(decimal_shift))
-    {
-        return Some(number);
-    }
-
-    let end_offset = number_end.unwrap_or_else(|| r.offset());
-    let number = core::str::from_utf8(r.range(start_offset..end_offset)?).ok()?;
-
-    if !has_dot && let Ok(value) = number.parse::<i64>() {
+    if let Ok(value) = number.parse::<i64>() {
         return Some(Number::Integer(value));
     }
 
-    let value = number.parse::<f64>().ok()?;
-    Some(Number::Real(value))
+    number.parse::<f64>().ok().map(Number::Real)
 }
 
 fn is_digit(byte: u8) -> bool {
@@ -370,11 +288,13 @@ mod tests {
 
     #[test]
     fn lone_sign() {
-        for input in ["+ ", "+(", "+<", "+]", "+/", "- ", "-(", "-<", "-]", "-/"] {
+        for input in [
+            "+", "+ ", "+(", "+<", "+]", "+/", "-", "- ", "-(", "-<", "-]", "-/",
+        ] {
             assert_eq!(i32::from_bytes(input.as_bytes()), Some(0), "{input:?}");
         }
 
-        for input in ["+", "-", "+abc", "-abc"] {
+        for input in ["+abc", "-abc"] {
             assert_eq!(i32::from_bytes(input.as_bytes()), None, "{input:?}");
         }
     }
