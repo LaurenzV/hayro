@@ -58,12 +58,11 @@ pub(crate) fn render_glyph<'a>(
         is_shape_glyph
     };
 
-    let resources = program
-        .dict()
-        .get(RESOURCES)
+    let program_resources = program.dict().get(RESOURCES).map(Resources::new);
+    let resources = program_resources
+        .as_ref()
         .or_else(|| glyph.glyph.font().resources())
-        .map(Resources::new);
-    let resources = resources.as_ref().unwrap_or(&glyph.parent_resources);
+        .or(glyph.parent_resources.as_ref())?;
 
     context.is_uncolored = is_shape_glyph || glyph.in_uncolored;
 

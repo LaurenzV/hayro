@@ -9,7 +9,7 @@ use crate::interpret::state::handle_gs;
 use crate::interpret::text::TextRenderingMode;
 use crate::pattern::Pattern;
 use crate::util::RectExt;
-use crate::x_object::{FormXObject, ImageXObject, XObject, with_optional_content};
+use crate::x_object::{FormXObject, ImageXObject, XObject, begin_optional_content};
 use crate::{InterpreterWarning, RenderContent};
 use hayro_syntax::content::TypedIter;
 use hayro_syntax::content::ops::TypedInstruction;
@@ -45,9 +45,13 @@ pub fn interpret_page<'a>(
         && let Some(annot_arr) = page.raw().get::<Array<'_>>(ANNOTS)
     {
         for annot in annot_arr.filter_iter::<Dict<'_>>() {
-            with_optional_content(&annot, context, |context| {
+            begin_optional_content(&annot, context);
+
+            if context.ocg_state.is_visible() {
                 interpret_annotation(&annot, resources, context, device);
-            });
+            }
+
+            context.ocg_state.end_marked_content();
         }
     }
 }
@@ -195,13 +199,13 @@ pub fn interpret<'a>(
             TypedInstruction::XObject(x) => {
                 if let Some(x_object) = resources
                     .get_x_object(x.0)
-                    .and_then(|s| XObject::new(&s, context, resources))
+                    .and_then(|s| XObject::new(s, context, resources))
                 {
                     x_object.draw(resources, context, device);
                 }
             }
             TypedInstruction::InlineImage(i) => {
-                if let Some(x_object) = ImageXObject::new(i.0, context, resources) {
+                if let Some(x_object) = ImageXObject::new(i.0.clone(), context, resources) {
                     x_object.draw(context, device);
                 }
             }
@@ -234,11 +238,12 @@ pub fn interpret<'a>(
                 context.text_state_mut().text_matrix = m;
             }
             TypedInstruction::TextFont(t) => {
-                let font = if let Some(font_dict) = font_dict_cache.get(t.0).cloned() {
-                    context.resolve_font(&font_dict)
+                let font = if let Some(font_dict) = font_dict_cache.get(t.0) {
+                    context.resolve_font(font_dict)
                 } else if let Some(font_dict) = resources.get_font(t.0) {
-                    font_dict_cache.insert(t.0.clone(), font_dict.clone());
-                    context.resolve_font(&font_dict)
+                    let font = context.resolve_font(&font_dict);
+                    font_dict_cache.insert(t.0.clone(), font_dict);
+                    font
                 } else {
                     context.fallback_font()
                 };
@@ -332,7 +337,7 @@ fn interpret_annotation<'a>(
         return;
     }
 
-    if let Some(apx) = appearance_stream(annot).and_then(|o| FormXObject::new(&o)) {
+    if let Some(apx) = appearance_stream(annot).and_then(FormXObject::new) {
         let Some(rect) = annot.get::<Rect>(RECT) else {
             return;
         };
@@ -437,31 +442,19 @@ fn begin_marked_content_with_properties<'a>(
     tag: &Name<'_>,
     properties: &Object<'_>,
 ) {
-    let (properties, oc) = match properties {
-        Object::Name(name) => {
-            let dict = resources.properties.get::<Dict<'_>>(name);
-            let oc = resources
-                .properties
-                .get_ref(name.as_ref())
-                .map(|r| (dict.clone().unwrap_or_default(), r));
-            (dict, oc)
-        }
-        other => match dict_or_stream(other) {
-            Some((props, _)) => {
-                let oc = props
-                    .get_ref(OC)
-                    .map(|r| (props.get::<Dict<'_>>(OC).unwrap_or_default(), r));
-                (Some(props.clone()), oc)
-            }
-            None => (None, None),
-        },
+    let inline_properties = dict_or_stream(properties).map(|(dict, _)| dict);
+    let (parent, key) = match properties {
+        Object::Name(name) => (Some(&resources.properties), name.as_ref()),
+        _ => (inline_properties, OC),
     };
+    let oc_dict = parent.and_then(|p| p.get::<Dict<'_>>(key));
+    let oc_ref = parent.and_then(|p| p.get_ref(key));
 
-    if let Some((dict, oc_ref)) = oc {
-        context.ocg_state.begin_ocg(&dict, oc_ref);
+    if let (Some(oc_dict), Some(oc_ref)) = (&oc_dict, oc_ref) {
+        context.ocg_state.begin_ocg(oc_dict, oc_ref);
     } else {
         context.ocg_state.begin_marked_content();
     }
 
-    device.begin_marked_content(tag, properties.as_ref());
+    device.begin_marked_content(tag, inline_properties.or(oc_dict.as_ref()));
 }

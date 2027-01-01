@@ -1,4 +1,4 @@
-use super::with_optional_content;
+use super::begin_optional_content;
 use crate::cache::CacheKey;
 use crate::context::Context;
 use crate::device::Device;
@@ -13,19 +13,18 @@ use kurbo::{Affine, Rect, Shape};
 use std::borrow::Cow;
 
 pub(crate) struct FormXObject<'a> {
-    cache_key: u128,
     pub(crate) decoded: Cow<'a, [u8]>,
     pub(crate) matrix: Affine,
     pub(crate) bbox: Rect,
     is_transparency_group: bool,
     isolated: bool,
     knockout: bool,
-    pub(crate) dict: Dict<'a>,
+    pub(crate) stream: Stream<'a>,
     pub(crate) resources: Option<Resources<'a>>,
 }
 
 impl<'a> FormXObject<'a> {
-    pub(crate) fn new(stream: &Stream<'a>) -> Option<Self> {
+    pub(crate) fn new(stream: Stream<'a>) -> Option<Self> {
         let dict = stream.dict();
 
         let decoded = stream.decoded_data().ok()?;
@@ -46,14 +45,13 @@ impl<'a> FormXObject<'a> {
         };
 
         Some(Self {
-            cache_key: stream.cache_key(),
             decoded,
             matrix,
             is_transparency_group: group.is_some(),
             isolated: flag(I),
             knockout: flag(K),
             bbox,
-            dict: dict.clone(),
+            stream,
             resources,
         })
     }
@@ -64,14 +62,17 @@ impl<'a> FormXObject<'a> {
         context: &mut Context<'a>,
         device: &mut impl Device<'a>,
     ) {
-        if !context.begin_nested_interpretation(self.cache_key) {
+        if !context.begin_nested_interpretation(self.stream.cache_key()) {
             return;
         }
 
-        with_optional_content(&self.dict, context, |context| {
-            self.draw_inner(resources, context, device);
-        });
+        begin_optional_content(self.stream.dict(), context);
 
+        if context.ocg_state.is_visible() {
+            self.draw_inner(resources, context, device);
+        }
+
+        context.ocg_state.end_marked_content();
         context.end_nested_interpretation();
     }
 
