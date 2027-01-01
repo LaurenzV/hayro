@@ -58,7 +58,7 @@ pub(crate) fn handle_gs<'a>(
     parent_resources: &Resources<'a>,
 ) {
     for key in dict.keys() {
-        handle_gs_single(dict, key.clone(), context, parent_resources);
+        handle_gs_single(dict, key, context, parent_resources);
     }
 }
 

@@ -98,7 +98,7 @@ impl<'a> Type3Font<'a> {
         let procs = dict.get::<Dict<'_>>(CHAR_PROCS).unwrap_or_default();
         let mut char_procs = procs
             .keys()
-            .filter_map(|name| Some((name.clone(), procs.get::<Stream<'_>>(&name)?)))
+            .filter_map(|name| procs.get::<Stream<'_>>(&name).map(|stream| (name, stream)))
             .collect::<Vec<_>>();
         // Glyph IDs are indices into `char_procs` plus one, keeping 0 for `.notdef`.
         char_procs.sort_unstable_by(|(a, _), (b, _)| a.cmp(b));

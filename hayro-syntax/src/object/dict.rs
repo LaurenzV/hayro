@@ -53,29 +53,27 @@ impl<'a> Dict<'a> {
             offsets,
             origin,
         } = &*self.0;
+        let offset = find(offsets, key.as_ref())?;
 
-        read_at(data, find(offsets, key.as_ref())?, *origin)
+        MaybeRef::read(&mut Reader::new(&data[offset..]), *origin)
     }
 
     /// Returns an iterator over all keys in the dictionary, in no particular order.
-    pub fn keys(&self) -> impl Iterator<Item = &Name<'a>> {
-        self.0.offsets.iter().map(|(key, _)| key)
+    pub fn keys(&self) -> impl Iterator<Item = Name<'a>> {
+        self.0.offsets.iter().map(|(key, _)| key.clone())
     }
 
     /// An iterator over all entries in the dictionary, sorted by key.
-    pub fn entries(&self) -> impl Iterator<Item = (&Name<'a>, MaybeRef<'a>)> {
-        let Repr {
-            data,
-            offsets,
-            origin,
-        } = &*self.0;
-        let mut offsets = offsets.iter().collect::<Vec<_>>();
-        offsets.sort_by_key(|(name, _)| name.as_ref());
-        offsets.dedup_by_key(|(name, _)| name.as_ref());
+    pub fn entries(&self) -> impl Iterator<Item = (Name<'a>, MaybeRef<'a>)> {
+        let mut keys = self.keys().collect::<Vec<_>>();
+        keys.sort();
+        keys.dedup();
 
-        offsets
-            .into_iter()
-            .filter_map(|(name, offset)| Some((name, read_at(data, *offset, *origin)?)))
+        keys.into_iter().filter_map(|key| {
+            let value = self.get_raw(&key)?;
+
+            Some((key, value))
+        })
     }
 
     pub(crate) fn read(r: &mut Reader<'a>, origin: Origin<'a>) -> Option<Self> {
@@ -212,10 +210,6 @@ struct Repr<'a> {
     data: &'a [u8],
     offsets: Vec<(Name<'a>, usize)>,
     origin: Origin<'a>,
-}
-
-fn read_at<'a>(data: &'a [u8], offset: usize, origin: Origin<'a>) -> Option<MaybeRef<'a>> {
-    MaybeRef::read(&mut Reader::new(&data[offset..]), origin)
 }
 
 fn find(offsets: &[(Name<'_>, usize)], key: &[u8]) -> Option<usize> {
