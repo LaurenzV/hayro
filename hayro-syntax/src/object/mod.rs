@@ -243,13 +243,6 @@ macro_rules! from_object {
                     _ => None,
                 }
             }
-        }
-
-        impl<'a> From<$t> for Object<'a> {
-            #[inline]
-            fn from(value: $t) -> Self {
-                Self::$variant(value)
-            }
         })*
     };
 }

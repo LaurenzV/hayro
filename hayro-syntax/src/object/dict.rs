@@ -3,7 +3,6 @@
 use crate::object::{FromObject, MaybeRef, Name, Object, ObjectIdentifier, Origin};
 use crate::reader::Reader;
 use crate::sync::Arc;
-use alloc::collections::BTreeMap;
 use alloc::format;
 use alloc::vec::Vec;
 use core::fmt::{Debug, Display, Formatter};
@@ -23,10 +22,7 @@ impl<'a> Dict<'a> {
 
     /// Returns the number of entries in the dictionary.
     pub fn len(&self) -> usize {
-        match &*self.0 {
-            Repr::Borrowed { offsets, .. } => offsets.len(),
-            Repr::Owned(entries) => entries.len(),
-        }
+        self.0.offsets.len()
     }
 
     /// Return whether the dictionary is empty.
@@ -36,10 +32,7 @@ impl<'a> Dict<'a> {
 
     /// Checks whether the dictionary contains an entry with a specific key.
     pub fn contains_key(&self, key: impl AsRef<[u8]>) -> bool {
-        match &*self.0 {
-            Repr::Borrowed { offsets, .. } => find(offsets, key.as_ref()).is_some(),
-            Repr::Owned(entries) => entries.contains_key(key.as_ref()),
-        }
+        find(&self.0.offsets, key.as_ref()).is_some()
     }
 
     /// Return the value of a key, resolving references.
@@ -55,75 +48,34 @@ impl<'a> Dict<'a> {
 
     /// Return the unresolved value of a key.
     pub fn get_raw(&self, key: impl AsRef<[u8]>) -> Option<MaybeRef<'a>> {
-        match &*self.0 {
-            Repr::Borrowed {
-                data,
-                offsets,
-                origin,
-            } => read_at(data, find(offsets, key.as_ref())?, *origin),
-            Repr::Owned(entries) => entries.get(key.as_ref()).cloned(),
-        }
-    }
+        let Repr {
+            data,
+            offsets,
+            origin,
+        } = &*self.0;
 
-    /// Return a mutable reference to the value of a key.
-    pub fn get_mut(&mut self, key: impl AsRef<[u8]>) -> Option<&mut MaybeRef<'a>> {
-        self.edit().get_mut(key.as_ref())
-    }
-
-    /// Set the value of a key and return the previous one.
-    pub fn insert(
-        &mut self,
-        key: Name<'a>,
-        value: impl Into<MaybeRef<'a>>,
-    ) -> Option<MaybeRef<'a>> {
-        self.edit().insert(key, value.into())
-    }
-
-    /// Remove a key and return its value.
-    pub fn remove(&mut self, key: impl AsRef<[u8]>) -> Option<MaybeRef<'a>> {
-        self.edit().remove(key.as_ref())
+        read_at(data, find(offsets, key.as_ref())?, *origin)
     }
 
     /// Returns an iterator over all keys in the dictionary, in no particular order.
     pub fn keys(&self) -> impl Iterator<Item = &Name<'a>> {
-        let (offsets, entries) = match &*self.0 {
-            Repr::Borrowed { offsets, .. } => (Some(offsets), None),
-            Repr::Owned(entries) => (None, Some(entries)),
-        };
-
-        let borrowed = offsets.into_iter().flatten().map(|(key, _)| key);
-        let owned = entries.into_iter().flat_map(BTreeMap::keys);
-
-        borrowed.chain(owned)
+        self.0.offsets.iter().map(|(key, _)| key)
     }
 
     /// An iterator over all entries in the dictionary, sorted by key.
     pub fn entries(&self) -> impl Iterator<Item = (&Name<'a>, MaybeRef<'a>)> {
-        let (borrowed, owned) = match &*self.0 {
-            Repr::Borrowed {
-                data,
-                offsets,
-                origin,
-            } => {
-                let mut offsets = offsets.iter().collect::<Vec<_>>();
-                offsets.sort_by_key(|(name, _)| name.as_ref());
-                offsets.dedup_by_key(|(name, _)| name.as_ref());
+        let Repr {
+            data,
+            offsets,
+            origin,
+        } = &*self.0;
+        let mut offsets = offsets.iter().collect::<Vec<_>>();
+        offsets.sort_by_key(|(name, _)| name.as_ref());
+        offsets.dedup_by_key(|(name, _)| name.as_ref());
 
-                let entries = offsets
-                    .into_iter()
-                    .filter_map(|(name, offset)| Some((name, read_at(data, *offset, *origin)?)));
-
-                (Some(entries), None)
-            }
-            Repr::Owned(entries) => (None, Some(entries)),
-        };
-
-        let owned = owned
+        offsets
             .into_iter()
-            .flatten()
-            .map(|(name, value)| (name, value.clone()));
-
-        borrowed.into_iter().flatten().chain(owned)
+            .filter_map(|(name, offset)| Some((name, read_at(data, *offset, *origin)?)))
     }
 
     pub(crate) fn read(r: &mut Reader<'a>, origin: Origin<'a>) -> Option<Self> {
@@ -160,7 +112,7 @@ impl<'a> Dict<'a> {
             offsets.dedup_by(|(a, _), (b, _)| a.as_ref() == b.as_ref());
         }
 
-        Self(Arc::new(Repr::Borrowed {
+        Self(Arc::new(Repr {
             data,
             offsets,
             origin,
@@ -206,21 +158,6 @@ impl<'a> Dict<'a> {
 
         Some(offsets)
     }
-
-    fn edit(&mut self) -> &mut BTreeMap<Name<'a>, MaybeRef<'a>> {
-        if let Repr::Borrowed { .. } = &*self.0 {
-            let entries = self
-                .entries()
-                .map(|(name, value)| (name.clone(), value))
-                .collect();
-            self.0 = Arc::new(Repr::Owned(entries));
-        }
-
-        match Arc::make_mut(&mut self.0) {
-            Repr::Owned(entries) => entries,
-            Repr::Borrowed { .. } => unreachable!(),
-        }
-    }
 }
 
 impl PartialEq for Dict<'_> {
@@ -233,10 +170,7 @@ impl PartialEq for Dict<'_> {
 // rules out implementing `Eq`.
 impl Hash for Dict<'_> {
     fn hash<H: Hasher>(&self, state: &mut H) {
-        match &*self.0 {
-            Repr::Borrowed { data, .. } => data.hash(state),
-            Repr::Owned(entries) => entries.hash(state),
-        }
+        self.0.data.hash(state);
     }
 }
 
@@ -270,18 +204,14 @@ impl Display for Dict<'_> {
 
 impl Default for Dict<'_> {
     fn default() -> Self {
-        Self(Arc::new(Repr::Owned(BTreeMap::new())))
+        Self::new(&[], Vec::new(), Origin::Detached)
     }
 }
 
-#[derive(Clone)]
-enum Repr<'a> {
-    Borrowed {
-        data: &'a [u8],
-        offsets: Vec<(Name<'a>, usize)>,
-        origin: Origin<'a>,
-    },
-    Owned(BTreeMap<Name<'a>, MaybeRef<'a>>),
+struct Repr<'a> {
+    data: &'a [u8],
+    offsets: Vec<(Name<'a>, usize)>,
+    origin: Origin<'a>,
 }
 
 fn read_at<'a>(data: &'a [u8], offset: usize, origin: Origin<'a>) -> Option<MaybeRef<'a>> {

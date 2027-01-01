@@ -21,25 +21,12 @@ use core::hash::{Hash, Hasher};
 pub struct Stream<'a>(Arc<Repr<'a>>);
 
 impl<'a> Stream<'a> {
-    /// Create a stream from its dictionary and encoded data.
-    pub fn new(dict: Dict<'a>, data: impl Into<Cow<'a, [u8]>>) -> Self {
-        Self(Arc::new(Repr {
-            dict,
-            data: data.into(),
-            origin: Origin::Detached,
-        }))
-    }
-
     /// Return the decrypted but undecoded data of the stream.
     pub fn raw_data(&self) -> Cow<'a, [u8]> {
         let Repr { dict, data, origin } = &*self.0;
 
-        let Cow::Borrowed(encrypted) = data else {
-            return data.clone();
-        };
-
         if !origin.is_encrypted() || dict.get::<Name<'_>>(TYPE).as_deref() == Some(XREF) {
-            return data.clone();
+            return Cow::Borrowed(data);
         }
 
         let crypt_filter = self.crypt_filter();
@@ -49,7 +36,7 @@ impl<'a> Stream<'a> {
         };
 
         // TODO: MAybe an error would be better?
-        origin.decrypt(encrypted, target).unwrap_or_default()
+        origin.decrypt(data, target).unwrap_or_default()
     }
 
     /// Return the raw, underlying dictionary of the stream.
@@ -133,6 +120,14 @@ impl<'a> Stream<'a> {
         }))
     }
 
+    pub(crate) fn new(dict: Dict<'a>, data: &'a [u8]) -> Self {
+        Self(Arc::new(Repr {
+            dict,
+            data,
+            origin: Origin::Detached,
+        }))
+    }
+
     pub(super) fn read(r: &mut Reader<'a>, dict: Dict<'a>, origin: Origin<'a>) -> Option<Self> {
         // The length can't be a stream, and trying to read one could recurse endlessly.
         let length = match dict.get_raw(LENGTH) {
@@ -145,11 +140,7 @@ impl<'a> Stream<'a> {
             .and_then(|length| r.attempt(|r| read_data(r, length as usize)))
             .or_else(|| find_data(r))?;
 
-        Some(Self(Arc::new(Repr {
-            dict,
-            data: Cow::Borrowed(data),
-            origin,
-        })))
+        Some(Self(Arc::new(Repr { dict, data, origin })))
     }
 
     fn crypt_filter(&self) -> Option<Name<'a>> {
@@ -316,7 +307,7 @@ pub(crate) fn skip_stream_start(r: &mut Reader<'_>) -> Option<()> {
 
 struct Repr<'a> {
     dict: Dict<'a>,
-    data: Cow<'a, [u8]>,
+    data: &'a [u8],
     origin: Origin<'a>,
 }
 
