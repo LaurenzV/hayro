@@ -13,7 +13,6 @@ members = [
     "hayro-jpeg2000",
     "hayro-jbig2",
     "hayro-ccitt",
-    "hayro-fuzz",
     "hayro-postscript",
     "hayro-cmap",
     "hayro-font"
@@ -120,8 +119,3 @@ clippy.wildcard_dependencies = "warn"
 inherits = "release"
 debug = true
 strip = "none"
-
-[profile.fuzz]
-inherits = "release"
-debug = 1
-overflow-checks = true
