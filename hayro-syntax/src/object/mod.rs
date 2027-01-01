@@ -92,7 +92,7 @@ impl<'a> Object<'a> {
 
         *r = data;
 
-        Stream::read(r, dict).map(Self::Stream)
+        Stream::read(r, dict, origin).map(Self::Stream)
     }
 
     pub(crate) fn skip(r: &mut Reader<'a>, refs: bool, depth: usize) -> Option<()> {
@@ -415,7 +415,7 @@ mod tests {
         assert_eq!(size_of::<Name<'_>>(), 24);
         assert_eq!(size_of::<Null>(), 0);
         assert_eq!(size_of::<Number>(), 16);
-        assert_eq!(size_of::<Stream<'_>>(), 24);
+        assert_eq!(size_of::<Stream<'_>>(), 8);
         assert_eq!(size_of::<String<'_>>(), 24);
     }
 }

@@ -4,11 +4,12 @@ use crate::xref::XRef;
 use alloc::borrow::Cow;
 
 /// Where an object is read from.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Default)]
 pub(crate) enum Origin<'a> {
     /// A content stream, which can't contain references.
     Content,
     /// Data without an xref table to resolve references with.
+    #[default]
     Detached,
     /// A PDF file.
     File {

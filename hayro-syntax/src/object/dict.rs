@@ -3,6 +3,7 @@
 use crate::object::{FromObject, MaybeRef, Name, Object, ObjectIdentifier, Origin};
 use crate::reader::Reader;
 use crate::sync::Arc;
+use alloc::collections::BTreeMap;
 use alloc::format;
 use alloc::vec::Vec;
 use core::fmt::{Debug, Display, Formatter};
@@ -11,8 +12,8 @@ use core::hash::{Hash, Hasher};
 const MAX_UNSORTED_LEN: usize = 16;
 
 /// A PDF dictionary.
-#[derive(Clone, Default)]
-pub struct Dict<'a>(Option<Arc<Repr<'a>>>);
+#[derive(Clone)]
+pub struct Dict<'a>(Arc<Repr<'a>>);
 
 impl<'a> Dict<'a> {
     /// Create a new empty dictionary.
@@ -22,17 +23,23 @@ impl<'a> Dict<'a> {
 
     /// Returns the number of entries in the dictionary.
     pub fn len(&self) -> usize {
-        self.offsets().len()
+        match &*self.0 {
+            Repr::Borrowed { offsets, .. } => offsets.len(),
+            Repr::Owned(entries) => entries.len(),
+        }
     }
 
     /// Return whether the dictionary is empty.
     pub fn is_empty(&self) -> bool {
-        self.offsets().is_empty()
+        self.len() == 0
     }
 
     /// Checks whether the dictionary contains an entry with a specific key.
     pub fn contains_key(&self, key: impl AsRef<[u8]>) -> bool {
-        self.offset(key.as_ref()).is_some()
+        match &*self.0 {
+            Repr::Borrowed { offsets, .. } => find(offsets, key.as_ref()).is_some(),
+            Repr::Owned(entries) => entries.contains_key(key.as_ref()),
+        }
     }
 
     /// Return the value of a key, resolving references.
@@ -48,27 +55,75 @@ impl<'a> Dict<'a> {
 
     /// Return the unresolved value of a key.
     pub fn get_raw(&self, key: impl AsRef<[u8]>) -> Option<MaybeRef<'a>> {
-        let offset = self.offset(key.as_ref())?;
-        self.read_at(offset)
+        match &*self.0 {
+            Repr::Borrowed {
+                data,
+                offsets,
+                origin,
+            } => read_at(data, find(offsets, key.as_ref())?, *origin),
+            Repr::Owned(entries) => entries.get(key.as_ref()).cloned(),
+        }
+    }
+
+    /// Return a mutable reference to the value of a key.
+    pub fn get_mut(&mut self, key: impl AsRef<[u8]>) -> Option<&mut MaybeRef<'a>> {
+        self.edit().get_mut(key.as_ref())
+    }
+
+    /// Set the value of a key and return the previous one.
+    pub fn insert(
+        &mut self,
+        key: Name<'a>,
+        value: impl Into<MaybeRef<'a>>,
+    ) -> Option<MaybeRef<'a>> {
+        self.edit().insert(key, value.into())
+    }
+
+    /// Remove a key and return its value.
+    pub fn remove(&mut self, key: impl AsRef<[u8]>) -> Option<MaybeRef<'a>> {
+        self.edit().remove(key.as_ref())
     }
 
     /// Returns an iterator over all keys in the dictionary, in no particular order.
     pub fn keys(&self) -> impl Iterator<Item = &Name<'a>> {
-        self.offsets().iter().map(|(key, _)| key)
+        let (offsets, entries) = match &*self.0 {
+            Repr::Borrowed { offsets, .. } => (Some(offsets), None),
+            Repr::Owned(entries) => (None, Some(entries)),
+        };
+
+        let borrowed = offsets.into_iter().flatten().map(|(key, _)| key);
+        let owned = entries.into_iter().flat_map(BTreeMap::keys);
+
+        borrowed.chain(owned)
     }
 
     /// An iterator over all entries in the dictionary, sorted by key.
     pub fn entries(&self) -> impl Iterator<Item = (&Name<'a>, MaybeRef<'a>)> {
-        let mut entries = self.offsets().iter().collect::<Vec<_>>();
-        entries.sort_by_key(|(name, _)| name.as_ref());
-        entries.dedup_by_key(|(name, _)| name.as_ref());
-        entries
-            .into_iter()
-            .filter_map(|(name, offset)| Some((name, self.read_at(*offset)?)))
-    }
+        let (borrowed, owned) = match &*self.0 {
+            Repr::Borrowed {
+                data,
+                offsets,
+                origin,
+            } => {
+                let mut offsets = offsets.iter().collect::<Vec<_>>();
+                offsets.sort_by_key(|(name, _)| name.as_ref());
+                offsets.dedup_by_key(|(name, _)| name.as_ref());
 
-    pub(crate) fn origin(&self) -> Origin<'a> {
-        self.0.as_ref().map_or(Origin::Detached, |repr| repr.origin)
+                let entries = offsets
+                    .into_iter()
+                    .filter_map(|(name, offset)| Some((name, read_at(data, *offset, *origin)?)));
+
+                (Some(entries), None)
+            }
+            Repr::Owned(entries) => (None, Some(entries)),
+        };
+
+        let owned = owned
+            .into_iter()
+            .flatten()
+            .map(|(name, value)| (name, value.clone()));
+
+        borrowed.into_iter().flatten().chain(owned)
     }
 
     pub(crate) fn read(r: &mut Reader<'a>, origin: Origin<'a>) -> Option<Self> {
@@ -105,11 +160,11 @@ impl<'a> Dict<'a> {
             offsets.dedup_by(|(a, _), (b, _)| a.as_ref() == b.as_ref());
         }
 
-        Self(Some(Arc::new(Repr {
+        Self(Arc::new(Repr::Borrowed {
             data,
             offsets,
             origin,
-        })))
+        }))
     }
 
     fn read_offsets(
@@ -152,46 +207,36 @@ impl<'a> Dict<'a> {
         Some(offsets)
     }
 
-    fn read_at(&self, offset: usize) -> Option<MaybeRef<'a>> {
-        MaybeRef::read(&mut Reader::new(&self.data()[offset..]), self.origin())
-    }
+    fn edit(&mut self) -> &mut BTreeMap<Name<'a>, MaybeRef<'a>> {
+        if let Repr::Borrowed { .. } = &*self.0 {
+            let entries = self
+                .entries()
+                .map(|(name, value)| (name.clone(), value))
+                .collect();
+            self.0 = Arc::new(Repr::Owned(entries));
+        }
 
-    fn data(&self) -> &'a [u8] {
-        self.0.as_ref().map_or(&[], |repr| repr.data)
-    }
-
-    fn offsets(&self) -> &[(Name<'a>, usize)] {
-        self.0.as_ref().map_or(&[], |repr| &repr.offsets)
-    }
-
-    fn offset(&self, key: &[u8]) -> Option<usize> {
-        let offsets = self.offsets();
-
-        if offsets.len() <= MAX_UNSORTED_LEN {
-            offsets
-                .iter()
-                .find(|(name, _)| name.as_ref() == key)
-                .map(|(_, offset)| *offset)
-        } else {
-            let idx = offsets
-                .binary_search_by(|(name, _)| name.as_ref().cmp(key))
-                .ok()?;
-
-            Some(offsets[idx].1)
+        match Arc::make_mut(&mut self.0) {
+            Repr::Owned(entries) => entries,
+            Repr::Borrowed { .. } => unreachable!(),
         }
     }
 }
 
-// Compares raw bytes, so white space matters.
 impl PartialEq for Dict<'_> {
     fn eq(&self, other: &Self) -> bool {
-        self.data() == other.data()
+        self.entries().eq(other.entries())
     }
 }
 
+// Equal dictionaries can have different hashes, since only the hash depends on the exact bytes. This
+// rules out implementing `Eq`.
 impl Hash for Dict<'_> {
     fn hash<H: Hasher>(&self, state: &mut H) {
-        self.data().hash(state);
+        match &*self.0 {
+            Repr::Borrowed { data, .. } => data.hash(state),
+            Repr::Owned(entries) => entries.hash(state),
+        }
     }
 }
 
@@ -223,10 +268,39 @@ impl Display for Dict<'_> {
     }
 }
 
-struct Repr<'a> {
-    data: &'a [u8],
-    offsets: Vec<(Name<'a>, usize)>,
-    origin: Origin<'a>,
+impl Default for Dict<'_> {
+    fn default() -> Self {
+        Self(Arc::new(Repr::Owned(BTreeMap::new())))
+    }
+}
+
+#[derive(Clone)]
+enum Repr<'a> {
+    Borrowed {
+        data: &'a [u8],
+        offsets: Vec<(Name<'a>, usize)>,
+        origin: Origin<'a>,
+    },
+    Owned(BTreeMap<Name<'a>, MaybeRef<'a>>),
+}
+
+fn read_at<'a>(data: &'a [u8], offset: usize, origin: Origin<'a>) -> Option<MaybeRef<'a>> {
+    MaybeRef::read(&mut Reader::new(&data[offset..]), origin)
+}
+
+fn find(offsets: &[(Name<'_>, usize)], key: &[u8]) -> Option<usize> {
+    if offsets.len() <= MAX_UNSORTED_LEN {
+        offsets
+            .iter()
+            .find(|(name, _)| name.as_ref() == key)
+            .map(|(_, offset)| *offset)
+    } else {
+        let idx = offsets
+            .binary_search_by(|(name, _)| name.as_ref().cmp(key))
+            .ok()?;
+
+        Some(offsets[idx].1)
+    }
 }
 
 fn expand_key(key: &[u8]) -> Option<&'static [u8]> {

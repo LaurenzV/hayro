@@ -304,7 +304,7 @@ fn read_inline_image<'a>(
         return None;
     };
 
-    stack.push(Object::Stream(Stream::new(&data[..end], dict)))?;
+    stack.push(Object::Stream(Stream::new(dict, &data[..end])))?;
     r.read_bytes(end + 2)?;
     r.skip_white_spaces();
 
