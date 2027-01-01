@@ -1,9 +1,8 @@
 use super::{ColorSpace, ToRgb, U8Lookup, convert_with_lookup, u8_to_f32};
 use crate::cache::Cache;
 use crate::function::{Function, MAX_COMPONENTS};
-use hayro_syntax::object::array::ArrayIter;
 use hayro_syntax::object::dict::names::NONE;
-use hayro_syntax::object::{Name, Object};
+use hayro_syntax::object::{Array, Name, Object};
 use std::ops::Deref;
 
 #[derive(Debug, Clone)]
@@ -15,10 +14,10 @@ pub(crate) struct Separation {
 }
 
 impl Separation {
-    pub(super) fn new(mut iter: ArrayIter<'_>, cache: &Cache, depth: u8) -> Option<Self> {
-        let name = iter.next_as::<Name<'_>>()?;
-        let alternate_space = ColorSpace::new_nested(iter.next_as::<Object<'_>>()?, cache, depth)?;
-        let tint_transform = Function::new(&iter.next_as::<Object<'_>>()?)?;
+    pub(super) fn new(array: &Array<'_>, cache: &Cache, depth: u8) -> Option<Self> {
+        let name = array.get::<Name<'_>>(1)?;
+        let alternate_space = ColorSpace::new_nested(array.get::<Object<'_>>(2)?, cache, depth)?;
+        let tint_transform = Function::new(&array.get::<Object<'_>>(3)?)?;
         // `All` is deliberately not special-cased, matching other viewers.
         let is_none_separation = name.deref() == NONE;
 

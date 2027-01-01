@@ -468,12 +468,11 @@ impl ColorSpaceType {
             _ => return None,
         };
 
-        let mut iter = array.raw_iter();
-        let family = iter.next_as::<Name<'_>>()?;
+        let family = array.get::<Name<'_>>(0)?;
 
         match family.deref() {
             ICC_BASED => {
-                let icc_stream = iter.next_as::<Stream<'_>>()?;
+                let icc_stream = array.get::<Stream<'_>>(1)?;
                 let dict = icc_stream.dict();
                 let num_components = dict.get::<usize>(N)?;
 
@@ -504,15 +503,15 @@ impl ColorSpaceType {
                         })
                 })
             }
-            CALGRAY => Some(Self::CalGray(CalGray::new(&iter.next_as::<Dict<'_>>()?))),
-            CALRGB => Some(Self::CalRgb(CalRgb::new(&iter.next_as::<Dict<'_>>()?))),
-            LAB => Some(Self::Lab(Lab::new(&iter.next_as::<Dict<'_>>()?)?)),
-            INDEXED | I => Some(Self::Indexed(Indexed::new(iter, cache, depth + 1)?)),
-            SEPARATION => Some(Self::Separation(Separation::new(iter, cache, depth + 1)?)),
-            DEVICE_N => Some(Self::DeviceN(DeviceN::new(iter, cache, depth + 1)?)),
+            CALGRAY => Some(Self::CalGray(CalGray::new(&array.get::<Dict<'_>>(1)?))),
+            CALRGB => Some(Self::CalRgb(CalRgb::new(&array.get::<Dict<'_>>(1)?))),
+            LAB => Some(Self::Lab(Lab::new(&array.get::<Dict<'_>>(1)?)?)),
+            INDEXED | I => Some(Self::Indexed(Indexed::new(&array, cache, depth + 1)?)),
+            SEPARATION => Some(Self::Separation(Separation::new(&array, cache, depth + 1)?)),
+            DEVICE_N => Some(Self::DeviceN(DeviceN::new(&array, cache, depth + 1)?)),
             PATTERN => {
-                let cs = iter
-                    .next_as::<Object<'_>>()
+                let cs = array
+                    .get::<Object<'_>>(1)
                     .and_then(|o| ColorSpace::new_nested(o, cache, depth + 1))
                     .unwrap_or(ColorSpace::device_rgb());
                 Some(Self::Pattern(cs))
