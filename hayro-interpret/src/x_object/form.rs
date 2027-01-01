@@ -80,7 +80,7 @@ impl<'a> FormXObject<'a> {
         context: &mut Context<'a>,
         device: &mut impl Device<'a>,
     ) {
-        let iter = TypedIter::new(self.decoded.as_ref());
+        let iter = TypedIter::with_xref(self.decoded.as_ref(), context.xref);
 
         context.path.clear();
         context.save_state();

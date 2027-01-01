@@ -11,6 +11,7 @@ use crate::object::{Array, Dict, Number, Object, Origin, Stream};
 use crate::reader::Reader;
 use crate::trivia::{is_regular_character, is_white_space_character};
 use crate::util::find_needle;
+use crate::xref::XRef;
 use alloc::vec::Vec;
 use core::fmt::{Debug, Display, Formatter};
 use core::ops::Deref;
@@ -26,6 +27,13 @@ impl<'a> TypedIter<'a> {
     pub fn new(data: &'a [u8]) -> Self {
         Self {
             untyped: UntypedIter::new(data),
+        }
+    }
+
+    /// Create a new typed iterator whose inline images decode within the limits of `xref`.
+    pub fn with_xref(data: &'a [u8], xref: &'a XRef) -> Self {
+        Self {
+            untyped: UntypedIter::with_xref(data, xref),
         }
     }
 
@@ -64,16 +72,27 @@ pub struct UntypedIter<'a> {
     stack: Stack<'a>,
     operator: Option<Operator<'a>>,
     inline_images: InlineImageState,
+    origin: Origin<'a>,
 }
 
 impl<'a> UntypedIter<'a> {
     /// Create a new untyped iterator.
     pub fn new(data: &'a [u8]) -> Self {
+        Self::with_origin(data, Origin::Content(None))
+    }
+
+    /// Create a new untyped iterator whose inline images decode within the limits of `xref`.
+    pub fn with_xref(data: &'a [u8], xref: &'a XRef) -> Self {
+        Self::with_origin(data, Origin::Content(Some(xref.decode_budget())))
+    }
+
+    fn with_origin(data: &'a [u8], origin: Origin<'a>) -> Self {
         Self {
             reader: Reader::new(data),
             stack: Stack::new(),
             operator: None,
             inline_images: InlineImageState::default(),
+            origin,
         }
     }
 
@@ -82,8 +101,12 @@ impl<'a> UntypedIter<'a> {
     pub fn next(&mut self) -> Option<Instruction<'_, 'a>> {
         self.stack.clear();
 
-        let operator =
-            read_instruction(&mut self.reader, &mut self.stack, &mut self.inline_images)?;
+        let operator = read_instruction(
+            &mut self.reader,
+            &mut self.stack,
+            &mut self.inline_images,
+            self.origin,
+        )?;
         self.operator = Some(operator);
         Some(Instruction {
             operands: &self.stack,
@@ -238,6 +261,7 @@ fn read_instruction<'a>(
     r: &mut Reader<'a>,
     stack: &mut Stack<'a>,
     inline_images: &mut InlineImageState,
+    origin: Origin<'a>,
 ) -> Option<Operator<'a>> {
     // Keeps the read position in a register; must be written back before calling out.
     let mut cur = r.clone();
@@ -267,7 +291,7 @@ fn read_instruction<'a>(
         match first {
             b'.' | b'+' | b'-' | b'0'..=b'9' | b'/' | b'[' | b'<' | b'(' => {
                 *r = cur;
-                read_operand(r, stack)?;
+                read_operand(r, stack, origin)?;
                 cur = r.clone();
             }
             _ => {
@@ -283,7 +307,7 @@ fn read_instruction<'a>(
                 };
 
                 if operator.as_ref() == b"BI" {
-                    read_inline_image(r, stack, inline_images)?;
+                    read_inline_image(r, stack, inline_images, origin)?;
                 }
 
                 return Some(operator);
@@ -292,9 +316,9 @@ fn read_instruction<'a>(
     }
 }
 
-fn read_operand<'a>(r: &mut Reader<'a>, stack: &mut Stack<'a>) -> Option<()> {
+fn read_operand<'a>(r: &mut Reader<'a>, stack: &mut Stack<'a>, origin: Origin<'a>) -> Option<()> {
     // A number glued to regular characters acts as an unknown operator; skip it (issue 994).
-    if let Some(object) = Object::read(r, Origin::Content) {
+    if let Some(object) = Object::read(r, origin) {
         stack.push(object)
     } else if Operator::read(r).is_some() {
         stack.clear();
@@ -308,8 +332,9 @@ fn read_inline_image<'a>(
     r: &mut Reader<'a>,
     stack: &mut Stack<'a>,
     state: &mut InlineImageState,
+    origin: Origin<'a>,
 ) -> Option<()> {
-    let dict = Dict::read_inline(r)?;
+    let dict = Dict::read_inline(r, origin)?;
 
     // One whitespace after "ID", which ASCIIHexDecode and ASCII85Decode don't need.
     let _ = r.read_white_space();

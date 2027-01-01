@@ -4,9 +4,9 @@ use crate::crypto::DecryptionTarget;
 use crate::filter::{DecodeBudget, Filter};
 use crate::object::Dict;
 use crate::object::Name;
-use crate::object::dict::keys::{DECODE_PARMS, F, FILTER, LENGTH, NAME, TYPE};
+use crate::object::dict::keys::{DECODE_PARMS, F, FILTER, HEIGHT, LENGTH, NAME, TYPE, WIDTH};
 use crate::object::dict::names::{IDENTITY, XREF};
-use crate::object::{Array, Object, ObjectIdentifier};
+use crate::object::{Array, Object, ObjectIdentifier, Origin};
 use crate::reader::Reader;
 use crate::trivia::is_white_space_character;
 use crate::util::find_needle;
@@ -106,6 +106,10 @@ impl<'a> Stream<'a> {
 
         let data = self.raw_data();
         let filters_and_params = self.filters_and_params();
+        let max_len = match self.dict.origin() {
+            Origin::Content(_) => max_inline_image_len(&self.dict),
+            _ => usize::MAX,
+        };
 
         let mut current: Option<FilterResult<'a>> = None;
 
@@ -124,6 +128,7 @@ impl<'a> Stream<'a> {
                 params,
                 image_params,
                 budget,
+                max_len,
             )?;
             current = Some(new);
         }
@@ -331,9 +336,20 @@ fn trim_trailing_ascii_whitespace(data: &[u8]) -> usize {
     end
 }
 
+// Enough for 32 components of 16 bits plus a predictor byte per row, whatever the color space.
+fn max_inline_image_len(dict: &Dict<'_>) -> usize {
+    let width = dict.get::<u32>(WIDTH).unwrap_or(0) as usize;
+    let height = dict.get::<u32>(HEIGHT).unwrap_or(0) as usize;
+
+    width
+        .saturating_mul(64)
+        .saturating_add(1)
+        .saturating_mul(height)
+}
+
 #[cfg(test)]
 mod tests {
-    use crate::object::{Dict, FromBytes, Stream};
+    use crate::object::{Dict, FromBytes, Origin, Stream};
     use crate::reader::Reader;
 
     #[test]
@@ -371,7 +387,11 @@ mod tests {
 
     #[test]
     fn inline_filter_abbreviation() {
-        let dict = Dict::read_inline(&mut Reader::new(b"/F /AHx ID")).unwrap();
+        let dict = Dict::read_inline(
+            &mut Reader::new(b"/W 1 /H 1 /F /AHx ID"),
+            Origin::Content(None),
+        )
+        .unwrap();
         let stream = Stream::new(b"41>", dict);
 
         assert_eq!(stream.decoded().unwrap().as_ref(), b"A");

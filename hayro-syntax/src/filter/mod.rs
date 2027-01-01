@@ -84,8 +84,9 @@ impl Filter {
         params: &Dict<'_>,
         #[cfg_attr(not(feature = "images"), allow(unused))] image_params: &ImageDecodeParams,
         budget: Option<&DecodeBudget>,
+        max_len: usize,
     ) -> Result<FilterResult<'static>, DecodeFailure> {
-        let limit = budget.map_or(usize::MAX, DecodeBudget::limit);
+        let limit = budget.map_or(usize::MAX, DecodeBudget::limit).min(max_len);
         let decoded = match self {
             Self::AsciiHexDecode => ascii_hex::decode(data),
             Self::Ascii85Decode => ascii_85::decode(data),
@@ -118,15 +119,23 @@ impl Filter {
         }
         .ok_or(DecodeFailure::StreamDecode)?;
 
+        if decoded.len() > limit {
+            if let Some(budget) = budget {
+                budget.exceeded.add(1);
+            }
+
+            return Err(DecodeFailure::LimitExceeded);
+        }
+
         if let Some(budget) = budget {
-            budget.spend(&decoded)?;
+            budget.spend(&decoded);
         }
 
         Ok(FilterResult::from_data(decoded))
     }
 }
 
-#[derive(Default)]
+#[derive(Debug, Default)]
 pub(crate) struct DecodeBudget {
     limits: DecodeLimits,
     used: Counter,
@@ -154,17 +163,9 @@ impl DecodeBudget {
         self.limits.max_stream_len.unwrap_or(usize::MAX).min(total)
     }
 
-    fn spend(&self, decoded: &[u8]) -> Result<(), DecodeFailure> {
-        if decoded.len() > self.limit() {
-            self.exceeded.add(1);
-
-            return Err(DecodeFailure::LimitExceeded);
-        }
-
+    fn spend(&self, decoded: &[u8]) {
         if self.limits.max_total_len.is_some() {
             self.used.add(decoded.len());
         }
-
-        Ok(())
     }
 }

@@ -35,7 +35,7 @@ pub(crate) fn render_glyph<'a>(
     }
 
     let decoded = program.decoded_data().ok()?;
-    let iter = TypedIter::new(decoded.as_ref());
+    let iter = TypedIter::with_xref(decoded.as_ref(), context.xref);
 
     let is_shape_glyph = {
         let mut iter = iter.clone();

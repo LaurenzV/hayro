@@ -1,4 +1,6 @@
 use crate::id;
+use hayro_syntax::content::TypedIter;
+use hayro_syntax::content::ops::TypedInstruction;
 use hayro_syntax::object::Stream;
 use hayro_syntax::object::stream::DecodeFailure;
 use hayro_syntax::{DecodeLimits, LoadOptions, LoadPdfError, Pdf};
@@ -96,6 +98,27 @@ fn object_stream_bomb() {
     );
 }
 
+#[test]
+fn inline_image_bomb() {
+    let content = inline_image("/W 4096 /H 4096", &zeros(16 * LIMIT));
+
+    assert_eq!(
+        decode_inline_image(&content, DecodeLimits::default()),
+        Ok(16 * LIMIT)
+    );
+    assert_eq!(decode_inline_image(&content, STREAM_LIMIT), Err(()));
+}
+
+#[test]
+fn inline_image_larger_than_its_size() {
+    let content = inline_image("/W 16 /H 16", &zeros(16 * LIMIT));
+
+    assert_eq!(
+        decode_inline_image(&content, DecodeLimits::default()),
+        Err(())
+    );
+}
+
 fn load_with_limits(data: Vec<u8>, decode_limits: DecodeLimits) -> Result<Pdf, LoadPdfError> {
     let options = LoadOptions {
         decode_limits,
@@ -114,6 +137,35 @@ fn decode(entries: &str, data: &[u8], limits: DecodeLimits) -> Result<usize, ()>
         Err(DecodeFailure::LimitExceeded) => Err(()),
         Err(error) => panic!("{error:?}"),
     }
+}
+
+fn decode_inline_image(content: &[u8], limits: DecodeLimits) -> Result<usize, ()> {
+    let pdf = load_with_limits(PdfBuilder::with_content(content, "").build(), limits).unwrap();
+    let content = pdf.pages()[0].content();
+    let mut ops = TypedIter::with_xref(&content, pdf.xref());
+
+    while let Some(op) = ops.next() {
+        if let TypedInstruction::InlineImage(image) = op {
+            return match image.0.decoded() {
+                Ok(decoded) => Ok(decoded.len()),
+                Err(DecodeFailure::LimitExceeded) => Err(()),
+                Err(error) => panic!("{error:?}"),
+            };
+        }
+    }
+
+    panic!("no inline image");
+}
+
+fn inline_image(entries: &str, data: &[u8]) -> Vec<u8> {
+    let mut content = format!("BI {entries} /BPC 8 /CS /G /F [/AHx /Fl] ID ").into_bytes();
+
+    for byte in data {
+        content.extend(format!("{byte:02X}").as_bytes());
+    }
+
+    content.extend(b"> EI");
+    content
 }
 
 fn zeros(len: usize) -> Vec<u8> {

@@ -7,8 +7,8 @@ use alloc::vec::Vec;
 /// Where an object is read from.
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum Origin<'a> {
-    /// A content stream, which can't contain references.
-    Content,
+    /// A content stream, which can't contain references, with the decode budget of its document.
+    Content(Option<&'a DecodeBudget>),
     /// Data without an xref table to resolve references with.
     Detached,
     /// A PDF file.
@@ -42,7 +42,7 @@ impl<'a> Origin<'a> {
 
     #[inline]
     pub(crate) fn has_refs(self) -> bool {
-        !matches!(self, Self::Content)
+        !matches!(self, Self::Content(_))
     }
 
     #[inline]
@@ -80,7 +80,8 @@ impl<'a> Origin<'a> {
     pub(crate) fn decode_budget(self) -> Option<&'a DecodeBudget> {
         match self {
             Self::File { xref, .. } => Some(xref.decode_budget()),
-            _ => None,
+            Self::Content(budget) => budget,
+            Self::Detached => None,
         }
     }
 

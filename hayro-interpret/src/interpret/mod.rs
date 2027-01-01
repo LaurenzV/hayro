@@ -38,7 +38,12 @@ pub fn interpret_page<'a>(
     if render_content.contains(RenderContent::PAGE) {
         let content = page.content();
 
-        interpret(TypedIter::new(&content), resources, context, device);
+        interpret(
+            TypedIter::with_xref(&content, context.xref),
+            resources,
+            context,
+            device,
+        );
     }
 
     if render_content.contains(RenderContent::ANNOTATIONS)

@@ -27,11 +27,11 @@ pub(crate) use std::sync::OnceLock;
 pub(crate) use core::cell::OnceCell as OnceLock;
 
 #[cfg(feature = "std")]
-#[derive(Default)]
+#[derive(Debug, Default)]
 pub(crate) struct Counter(core::sync::atomic::AtomicUsize);
 
 #[cfg(not(feature = "std"))]
-#[derive(Default)]
+#[derive(Debug, Default)]
 pub(crate) struct Counter(core::cell::Cell<usize>);
 
 impl Counter {

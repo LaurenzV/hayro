@@ -171,7 +171,7 @@ impl<'a> TilingPattern<'a> {
         context.is_uncolored = self.stencil_color.is_some();
 
         let decoded = self.stream.decoded_data().ok()?;
-        let iter = TypedIter::new(decoded.as_ref());
+        let iter = TypedIter::with_xref(decoded.as_ref(), context.xref);
 
         let clip_path = ClipPath {
             path: (initial_transform * self.bbox.to_path(0.1)).into(),

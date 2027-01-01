@@ -101,9 +101,9 @@ impl<'a> Dict<'a> {
         Some(Self::new(r.range(start..r.offset())?, offsets, origin))
     }
 
-    pub(crate) fn read_inline(r: &mut Reader<'a>) -> Option<Self> {
+    pub(crate) fn read_inline(r: &mut Reader<'a>, origin: Origin<'a>) -> Option<Self> {
         let start = r.offset();
-        let mut offsets = Self::read_offsets(r, Origin::Content, start, b"ID")?;
+        let mut offsets = Self::read_offsets(r, origin, start, b"ID")?;
 
         // Abbreviated keys take precedence over full ones.
         offsets.sort_by_key(|(name, _)| expand_key(name).is_none());
@@ -114,11 +114,7 @@ impl<'a> Dict<'a> {
             }
         }
 
-        Some(Self::new(
-            r.range(start..r.offset())?,
-            offsets,
-            Origin::Content,
-        ))
+        Some(Self::new(r.range(start..r.offset())?, offsets, origin))
     }
 
     pub(super) fn skip(r: &mut Reader<'_>, refs: bool, depth: usize) -> Option<()> {
@@ -282,7 +278,7 @@ mod tests {
     };
     use crate::object::string;
     use crate::object::{FromBytes, Number};
-    use crate::object::{Name, ObjRef};
+    use crate::object::{Name, ObjRef, Origin};
     use crate::reader::Reader;
 
     fn dict_impl(data: &[u8]) -> Option<Dict<'_>> {
@@ -377,7 +373,7 @@ mod tests {
     fn inline_dict() {
         let dict_data = b"/W 17 /H 17 /CS /RGB /BPC 8 /F [ /A85 /LZW ] ID ";
 
-        let dict = Dict::read_inline(&mut Reader::new(dict_data)).unwrap();
+        let dict = Dict::read_inline(&mut Reader::new(dict_data), Origin::Content(None)).unwrap();
 
         assert_eq!(dict.len(), 5);
         assert_eq!(dict.get::<u32>(WIDTH), Some(17));
@@ -388,7 +384,8 @@ mod tests {
     fn inline_dict_prefers_abbreviated_keys() {
         for padding in ["", &"/A 1 ".repeat(20)] {
             let data = format!("{padding}/Width 1 /W 2 /H 3 /Height 4 ID");
-            let dict = Dict::read_inline(&mut Reader::new(data.as_bytes())).unwrap();
+            let dict = Dict::read_inline(&mut Reader::new(data.as_bytes()), Origin::Content(None))
+                .unwrap();
 
             assert_eq!(dict.get::<u32>(WIDTH), Some(2));
             assert_eq!(dict.get::<u32>(HEIGHT), Some(3));
