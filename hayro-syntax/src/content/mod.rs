@@ -1,14 +1,15 @@
 //! PDF content operators.
 
+mod inline_image;
 #[allow(missing_docs)]
 pub mod ops;
 
+use crate::content::inline_image::InlineImageState;
 use crate::content::ops::Instruction;
 use crate::object::skip_stray_token;
-use crate::object::{Dict, Number, Object, Origin, Stream};
+use crate::object::{Number, Object, Origin};
 use crate::reader::Reader;
-use crate::trivia::{is_regular_character, is_white_space_character};
-use crate::util::find_needle;
+use crate::trivia::is_regular_character;
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::fmt::{Debug, Display, Formatter};
@@ -154,7 +155,8 @@ fn read_instruction<'a>(
                 };
 
                 if operator.as_ref() == b"BI" {
-                    read_inline_image(r, stack, inline_images)?;
+                    let image = inline_image::read(r, inline_images)?;
+                    stack.push(Object::Stream(image))?;
                 }
 
                 return Some(operator);
@@ -173,167 +175,4 @@ fn read_operand<'a>(r: &mut Reader<'a>, stack: &mut Stack<'a>) -> Option<()> {
     } else {
         None
     }
-}
-
-fn read_inline_image<'a>(
-    r: &mut Reader<'a>,
-    stack: &mut Stack<'a>,
-    state: &mut InlineImageState,
-) -> Option<()> {
-    let dict = Dict::read_inline(r)?;
-
-    // One whitespace after "ID", which ASCIIHexDecode and ASCII85Decode don't need.
-    let _ = r.read_white_space();
-
-    let data = r.tail()?;
-    let Some(end) = image_end(data, state) else {
-        r.jump_to_end();
-        return None;
-    };
-
-    stack.push(Object::Stream(Stream::new(dict, &data[..end])))?;
-    r.read_bytes(end + 2)?;
-    r.skip_white_spaces();
-
-    Some(())
-}
-
-#[derive(Debug, Clone, Default)]
-struct InlineImageState {
-    // No later `EI` is followed by content.
-    no_end_ahead: bool,
-}
-
-fn image_end(data: &[u8], state: &mut InlineImageState) -> Option<usize> {
-    let mut first = None;
-    let mut first_after_white_space = None;
-    let mut pos = 0;
-
-    while let Some(found) = find_needle(&data[pos..], b"EI") {
-        let ei = pos + found;
-        pos = ei + 2;
-
-        if !is_image_end(data, ei) {
-            continue;
-        }
-
-        first.get_or_insert(ei);
-
-        if ei > 0 && is_white_space_character(data[ei - 1]) {
-            first_after_white_space.get_or_insert(ei);
-        }
-
-        if state.no_end_ahead {
-            break;
-        }
-
-        if follows_content(&data[ei + 2..]) {
-            return Some(ei);
-        }
-    }
-
-    state.no_end_ahead = true;
-
-    first_after_white_space.or(first)
-}
-
-fn is_image_end(data: &[u8], pos: usize) -> bool {
-    data.get(pos..pos + 2) == Some(b"EI")
-        && data
-            .get(pos + 2)
-            .is_none_or(|b| is_white_space_character(*b))
-}
-
-fn follows_content(data: &[u8]) -> bool {
-    const WINDOW: usize = 256;
-
-    let truncated = data.len() > WINDOW;
-    let data = &data[..data.len().min(WINDOW)];
-    let mut i = 0;
-
-    while i < data.len() {
-        let b = data[i];
-
-        match b {
-            _ if is_white_space_character(b) => i += 1,
-            b'%' => {
-                while i < data.len() && !matches!(data[i], b'\n' | b'\r') {
-                    i += 1;
-                }
-            }
-            b'(' => {
-                let mut depth = 0_usize;
-
-                while i < data.len() {
-                    match data[i] {
-                        b'\\' => i += 1,
-                        b'(' => depth += 1,
-                        b')' => depth -= 1,
-                        _ => {}
-                    }
-
-                    i += 1;
-
-                    if depth == 0 {
-                        break;
-                    }
-                }
-            }
-            b'<' if data.get(i + 1) == Some(&b'<') => i += 2,
-            b'>' if data.get(i + 1) == Some(&b'>') => i += 2,
-            b'<' => {
-                i += 1;
-
-                while i < data.len() && data[i] != b'>' {
-                    if !data[i].is_ascii_hexdigit() && !is_white_space_character(data[i]) {
-                        return false;
-                    }
-
-                    i += 1;
-                }
-
-                i += 1;
-            }
-            b'[' | b']' => i += 1,
-            b'/' => {
-                i += 1;
-
-                while i < data.len() && is_regular_character(data[i]) {
-                    i += 1;
-                }
-            }
-            b')' | b'>' | b'{' | b'}' => return false,
-            _ if !b.is_ascii() => return false,
-            _ => {
-                let start = i;
-
-                while i < data.len() && is_regular_character(data[i]) {
-                    i += 1;
-                }
-
-                let token = &data[start..i];
-                let is_number = token
-                    .iter()
-                    .all(|c| matches!(c, b'0'..=b'9' | b'.' | b'+' | b'-'));
-                let is_operator = token.len() <= 3
-                    && token
-                        .iter()
-                        .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'*' | b'\'' | b'"'));
-
-                if truncated && i == data.len() && (is_number || is_operator || token.len() < 5) {
-                    break;
-                }
-
-                match token {
-                    b"BI" => return true,
-                    b"ID" | b"EI" => return false,
-                    b"true" | b"false" | b"null" => {}
-                    _ if is_number || is_operator => {}
-                    _ => return false,
-                }
-            }
-        }
-    }
-
-    true
 }
