@@ -6,11 +6,12 @@ mod brotli;
 mod ccitt;
 #[cfg(feature = "images")]
 mod dct;
+mod flate;
 #[cfg(feature = "images")]
 mod jbig2;
 #[cfg(feature = "images")]
 mod jpx;
-mod lzw_flate;
+mod lzw;
 mod predictor;
 mod run_length;
 
@@ -81,10 +82,10 @@ impl Filter {
             Self::RunLengthDecode => run_length::decode(data)
                 .map(FilterResult::from_data)
                 .ok_or(DecodeFailure::StreamDecode),
-            Self::LzwDecode => lzw_flate::lzw::decode(data, params)
+            Self::LzwDecode => lzw::decode(data, params)
                 .map(FilterResult::from_data)
                 .ok_or(DecodeFailure::StreamDecode),
-            Self::FlateDecode => lzw_flate::flate::decode(data, params)
+            Self::FlateDecode => flate::decode(data, params)
                 .map(FilterResult::from_data)
                 .ok_or(DecodeFailure::StreamDecode),
             #[cfg(feature = "brotli")]
