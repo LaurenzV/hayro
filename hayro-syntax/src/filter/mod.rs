@@ -11,7 +11,6 @@ mod jbig2;
 #[cfg(feature = "images")]
 mod jpx;
 mod lzw_flate;
-mod png;
 mod predictor;
 mod run_length;
 

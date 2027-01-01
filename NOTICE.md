@@ -6,9 +6,6 @@ The following parts of code have been adapted/translated from [pdf.js](https://g
 under the Apache 2.0 license:
 - The CalRGB and CalGray conversion code.
 
-The following parts of code have been copied from the [png crate](https://github.com/image-rs/image-png), available under the Apache 2.0:
-- Decoding of PNG predictors.
-
                                  Apache License
                            Version 2.0, January 2004
                         http://www.apache.org/licenses/
