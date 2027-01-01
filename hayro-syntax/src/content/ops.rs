@@ -1,6 +1,6 @@
 //! Content stream operators.
 
-use crate::content::{Operand, Operator};
+use crate::content::Operator;
 use crate::object;
 use crate::object::{Array, Name, Number, Object, Stream};
 use alloc::vec::Vec;
@@ -214,6 +214,40 @@ operators! {
     ),
     b"EMC" => EndMarkedContent,
 }
+
+trait Operand<'b, 'a>: Sized {
+    fn from_object(object: &'b Object<'a>) -> Option<Self>;
+}
+
+impl<'b, 'a> Operand<'b, 'a> for &'b Object<'a> {
+    fn from_object(object: &'b Object<'a>) -> Option<Self> {
+        Some(object)
+    }
+}
+
+impl Operand<'_, '_> for Number {
+    fn from_object(object: &Object<'_>) -> Option<Self> {
+        match object {
+            Object::Number(value) => Some(*value),
+            _ => None,
+        }
+    }
+}
+
+macro_rules! operand {
+    ($($name:ident),*) => {
+        $(impl<'b, 'a> Operand<'b, 'a> for &'b object::$name<'a> {
+            fn from_object(object: &'b Object<'a>) -> Option<Self> {
+                match object {
+                    Object::$name(value) => Some(value),
+                    _ => None,
+                }
+            }
+        })*
+    };
+}
+
+operand!(Array, Name, Stream, String);
 
 fn read_named_color<'b, 'a>(
     operands: &'b [Object<'a>],
