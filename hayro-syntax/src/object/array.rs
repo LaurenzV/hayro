@@ -2,27 +2,34 @@
 
 use crate::object::{FromObject, MaybeRef, Object, Origin};
 use crate::reader::Reader;
+use crate::sync::Arc;
+use alloc::vec::Vec;
 use core::fmt::{Debug, Display, Formatter};
 use core::hash::{Hash, Hasher};
 
 /// An array of PDF objects.
 #[derive(Clone)]
-pub struct Array<'a> {
-    data: &'a [u8],
-    origin: Origin<'a>,
-}
+pub struct Array<'a>(Arc<Repr<'a>>);
 
 impl<'a> Array<'a> {
-    /// Return the item at an index in linear time, resolving references.
+    /// Return the item at an index, resolving references.
     pub fn get<T: FromObject<'a>>(&self, index: usize) -> Option<T> {
-        self.items().nth(index)?.resolve()
+        self.get_raw(index)?.resolve()
+    }
+
+    /// Return the unresolved item at an index.
+    #[inline]
+    pub fn get_raw(&self, index: usize) -> Option<MaybeRef<'a>> {
+        let offset = *self.0.offsets.get(index)?;
+
+        MaybeRef::read(&mut Reader::new(&self.0.data[offset..]), self.0.origin)
     }
 
     /// Returns an iterator over the unresolved items of the array.
     pub fn items(&self) -> ArrayIter<'a> {
         ArrayIter {
-            reader: Reader::new(self.data),
-            origin: self.origin,
+            array: self.clone(),
+            index: 0,
         }
     }
 
@@ -44,25 +51,40 @@ impl<'a> Array<'a> {
     }
 
     pub(crate) fn read(r: &mut Reader<'a>, origin: Origin<'a>) -> Option<Self> {
-        let bytes = r.span(|r| Object::skip(r, origin.has_refs(), 0))?;
+        let start = r.offset();
+        let refs = origin.has_refs();
+        let mut offsets = Vec::new();
+        r.forward_tag(b"[")?;
 
-        Some(Self {
-            data: &bytes[1..bytes.len() - 1],
+        loop {
+            r.skip_white_spaces_and_comments();
+
+            if r.forward_tag(b"]").is_some() {
+                break;
+            }
+
+            offsets.push(r.offset() - start);
+            Object::skip(r, refs, 1)?;
+        }
+
+        Some(Self(Arc::new(Repr {
+            data: r.range(start..r.offset())?,
+            offsets,
             origin,
-        })
+        })))
     }
 }
 
 // Compares raw bytes, so white space matters.
 impl PartialEq for Array<'_> {
     fn eq(&self, other: &Self) -> bool {
-        self.data == other.data
+        self.0.data == other.0.data
     }
 }
 
 impl Hash for Array<'_> {
     fn hash<H: Hasher>(&self, state: &mut H) {
-        self.data.hash(state);
+        self.0.data.hash(state);
     }
 }
 
@@ -90,17 +112,18 @@ impl Display for Array<'_> {
 
 impl Default for Array<'_> {
     fn default() -> Self {
-        Self {
+        Self(Arc::new(Repr {
             data: &[],
+            offsets: Vec::new(),
             origin: Origin::Detached,
-        }
+        }))
     }
 }
 
 /// An iterator over the items of an array.
 pub struct ArrayIter<'a> {
-    reader: Reader<'a>,
-    origin: Origin<'a>,
+    array: Array<'a>,
+    index: usize,
 }
 
 impl<'a> ArrayIter<'a> {
@@ -116,9 +139,17 @@ impl<'a> Iterator for ArrayIter<'a> {
 
     #[inline]
     fn next(&mut self) -> Option<Self::Item> {
-        self.reader.skip_white_spaces_and_comments();
-        MaybeRef::read(&mut self.reader, self.origin)
+        let item = self.array.get_raw(self.index)?;
+        self.index += 1;
+
+        Some(item)
     }
+}
+
+struct Repr<'a> {
+    data: &'a [u8],
+    offsets: Vec<usize>,
+    origin: Origin<'a>,
 }
 
 #[cfg(test)]
@@ -148,6 +179,17 @@ mod tests {
         let mut pairs = array.pairs::<i32>();
         assert_eq!(pairs.next(), None);
         assert_eq!(pairs.next(), None);
+    }
+
+    #[test]
+    fn get() {
+        let array = Array::from_bytes(b"[1 % 2\n [3 4] /Name]").unwrap();
+
+        assert_eq!(array.get::<i32>(0), Some(1));
+        assert_eq!(array.get::<Array<'_>>(1).unwrap().get(1), Some(4));
+        assert_eq!(array.get::<i32>(2), None);
+        assert!(array.get_raw(2).is_some());
+        assert!(array.get_raw(3).is_none());
     }
 
     #[test]
