@@ -68,13 +68,14 @@ The supported features include:
 - Best-effort attempt at repairing PDF files with broken xref tables.
 - Parsing of all objects types (also in object streams).
 - Parsing and decoding PDF streams.
-- Iterating over pages as well as their content streams in a typed or untyped fashion.
+- Iterating over pages as well as the instructions of their content streams.
+- Creating and editing objects.
 - The crate is very lightweight, especially in comparison to other PDF crates.
 
 ## Limitations
 - Many properties (like page annotations) are currently not exposed.
-- This crate is for read-only processing, you cannot directly use it to manipulate PDF files.
-  If you need to do that, there are other crates in the Rust ecosystem that are suitable for this.
+- While objects can be edited, this crate cannot write PDF files. If you need to do that, there are
+  other crates in the Rust ecosystem that are suitable for this.
 
 <!-- cargo-rdme end -->
 
