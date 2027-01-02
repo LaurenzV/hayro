@@ -38,7 +38,8 @@ pub struct XRef {
 impl XRef {
     /// Return the object with the given identifier.
     pub fn get<'a, T: FromObject<'a>>(&'a self, id: ObjectIdentifier) -> Option<T> {
-        self.load(id, 0, Object::read_indirect)?.cast()
+        self.load(id, 0, |r, origin| Object::read_indirect(r, origin))?
+            .cast()
     }
 
     /// Return the object ID of the root dictionary.
@@ -128,7 +129,7 @@ impl XRef {
         &'a self,
         id: ObjectIdentifier,
         object_stream_depth: u8,
-        read: ReadObject<'a>,
+        read: ReadObject,
     ) -> Option<Object<'a>> {
         if self.repaired.get().is_none()
             && let Ok(object) = self.load_from(&self.table, id, object_stream_depth, read)
@@ -312,7 +313,7 @@ impl XRef {
         table: &'a Table,
         id: ObjectIdentifier,
         object_stream_depth: u8,
-        read: ReadObject<'a>,
+        read: ReadObject,
     ) -> Result<Option<Object<'a>>, WrongEntry> {
         let Some(entry) = table.entries.get(&id) else {
             return Ok(None);
@@ -328,16 +329,8 @@ impl XRef {
         match *entry {
             EntryType::Normal(offset) => {
                 let mut r = Reader::new_with(self.data.as_ref(), offset);
-                // Some producers point the offset at the EOL before the object.
-                r.skip_white_spaces_and_comments();
 
-                if ObjectIdentifier::read_header(&mut r) != Some(id) {
-                    return Err(WrongEntry);
-                }
-
-                r.skip_white_spaces_and_comments();
-
-                Ok(read(&mut r, origin))
+                read_object(&mut r, id, origin, read)
             }
             EntryType::ObjStream(obj_stream_number, index) => {
                 let Some(object_stream) =
@@ -376,7 +369,9 @@ impl XRef {
 
             // Not in `get_or_init`, because this can load the same object stream again.
             let object_stream = self
-                .load_from(table, id, depth + 1, Object::read_indirect)?
+                .load_from(table, id, depth + 1, |r, origin| {
+                    Object::read_indirect(r, origin)
+                })?
                 .and_then(|object| ObjectStream::new(&object.cast()?));
 
             let _ = cached.set(object_stream);
@@ -392,9 +387,27 @@ impl Debug for XRef {
     }
 }
 
-pub(crate) type ReadObject<'a> = fn(&mut Reader<'a>, Origin<'a>) -> Option<Object<'a>>;
+pub(crate) type ReadObject = for<'a> fn(&mut Reader<'a>, Origin<'a>) -> Option<Object<'a>>;
 
 struct WrongEntry;
+
+fn read_object<'a>(
+    r: &mut Reader<'a>,
+    id: ObjectIdentifier,
+    origin: Origin<'a>,
+    read: ReadObject,
+) -> Result<Option<Object<'a>>, WrongEntry> {
+    // Some producers point the offset at the EOL before the object.
+    r.skip_white_spaces_and_comments();
+
+    if ObjectIdentifier::read_header(r) != Some(id) {
+        return Err(WrongEntry);
+    }
+
+    r.skip_white_spaces_and_comments();
+
+    Ok(read(r, origin))
+}
 
 fn get_decryptor(
     trailer_dict: &Dict<'_>,

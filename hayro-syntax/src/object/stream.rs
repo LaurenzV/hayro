@@ -139,14 +139,7 @@ impl<'a> Stream<'a> {
     }
 
     pub(super) fn read(r: &mut Reader<'a>, dict: Dict<'a>, origin: Origin<'a>) -> Option<Self> {
-        // The length can't be a stream, and trying to read one could recurse endlessly.
-        let length = match dict.get_raw(LENGTH) {
-            Some(MaybeRef::Ref(id)) => origin.load(id, Object::read),
-            Some(MaybeRef::NotRef(length)) => Some(length),
-            None => None,
-        };
-        let data = length
-            .and_then(|length| length.cast::<u32>())
+        let data = read_length(&dict, origin)
             .and_then(|length| r.attempt(|r| read_data(r, length as usize)))
             .or_else(|| find_data(r))?;
 
@@ -413,6 +406,16 @@ impl Deref for Data<'_> {
 struct FiltersAndParams<'a> {
     filters: Vec<Filter>,
     params: Vec<Dict<'a>>,
+}
+
+fn read_length<'a>(dict: &Dict<'a>, origin: Origin<'a>) -> Option<u32> {
+    // `Object::read` doesn't read streams, so a length that refers to its own stream can't recurse.
+    let length = match dict.get_raw(LENGTH)? {
+        MaybeRef::Ref(id) => origin.load(id, |r, origin| Object::read(r, origin))?,
+        MaybeRef::NotRef(length) => length,
+    };
+
+    length.cast()
 }
 
 fn read_data<'a>(r: &mut Reader<'a>, length: usize) -> Option<&'a [u8]> {
