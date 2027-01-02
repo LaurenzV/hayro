@@ -1,32 +1,16 @@
-use core::fmt::Debug;
-
-/// A bit reader.
-#[derive(Debug, Clone)]
-pub struct BitReader<'a> {
+pub(crate) struct BitReader<'a> {
     data: &'a [u8],
     cur_pos: usize,
 }
 
 impl<'a> BitReader<'a> {
-    /// Create a new bit reader.
     #[inline]
-    pub fn new(data: &'a [u8]) -> Self {
+    pub(crate) fn new(data: &'a [u8]) -> Self {
         Self { data, cur_pos: 0 }
     }
 
-    /// Align the reader to the next byte boundary.
-    #[inline]
-    pub fn align(&mut self) {
-        let bit_pos = self.bit_pos();
-
-        if !bit_pos.is_multiple_of(8) {
-            self.cur_pos += 8 - bit_pos;
-        }
-    }
-
-    /// Read up to 32 bits.
     #[inline(always)]
-    pub fn read(&mut self, bit_size: u8) -> Option<u32> {
+    pub(crate) fn read(&mut self, bit_size: u8) -> Option<u32> {
         if !(1..=32).contains(&bit_size) {
             return None;
         }
@@ -192,26 +176,6 @@ mod tests {
         assert_eq!(reader.read(1).unwrap(), 0b0);
         assert_eq!(reader.read(1).unwrap(), 0b0);
         assert_eq!(reader.read(1).unwrap(), 0b0);
-
-        assert_eq!(reader.read(1).unwrap(), 0b0);
-        assert_eq!(reader.read(1).unwrap(), 0b0);
-        assert_eq!(reader.read(1).unwrap(), 0b0);
-        assert_eq!(reader.read(1).unwrap(), 0b1);
-        assert_eq!(reader.read(1).unwrap(), 0b0);
-        assert_eq!(reader.read(1).unwrap(), 0b0);
-        assert_eq!(reader.read(1).unwrap(), 0b0);
-        assert_eq!(reader.read(1).unwrap(), 0b0);
-    }
-
-    #[test]
-    fn bit_reader_align() {
-        let data = [0b10011000, 0b00010000];
-        let mut reader = BitReader::new(&data);
-        assert_eq!(reader.read(1).unwrap(), 0b1);
-        assert_eq!(reader.read(1).unwrap(), 0b0);
-        assert_eq!(reader.read(1).unwrap(), 0b0);
-        assert_eq!(reader.read(1).unwrap(), 0b1);
-        reader.align();
 
         assert_eq!(reader.read(1).unwrap(), 0b0);
         assert_eq!(reader.read(1).unwrap(), 0b0);

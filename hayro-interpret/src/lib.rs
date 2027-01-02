@@ -32,6 +32,7 @@ This crate has three default features:
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]
 
+mod bit_reader;
 mod cache;
 mod context;
 mod convert;
