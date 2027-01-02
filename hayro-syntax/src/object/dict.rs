@@ -72,13 +72,14 @@ impl<'a> Dict<'a> {
     pub fn keys(&self) -> impl Iterator<Item = Name<'a>> {
         let (offsets, dict) = match &self.0.source {
             Source::Borrowed { offsets, .. } => (Some(offsets), None),
-            Source::Owned(dict) => (None, Some(*dict)),
+            Source::Owned(dict) => (None, Some(dict)),
         };
 
         let borrowed = offsets.into_iter().flatten().map(|(key, _)| key.clone());
-        let owned = dict
-            .into_iter()
-            .flat_map(|dict| dict.iter().map(|(key, _)| key.view()));
+        let owned = dict.into_iter().flat_map(|dict| {
+            dict.iter()
+                .map(|(key, _)| Name::new(key.as_bytes().to_vec()))
+        });
 
         borrowed.chain(owned)
     }
@@ -99,7 +100,7 @@ impl<'a> Dict<'a> {
     /// Return an owned copy of the dictionary.
     pub fn to_owned(&self) -> OwnedDict {
         if let Source::Owned(dict) = &self.0.source {
-            return (*dict).clone();
+            return dict.clone();
         }
 
         let mut dict = OwnedDict::new();
@@ -139,7 +140,7 @@ impl<'a> Dict<'a> {
         ))
     }
 
-    pub(super) fn from_owned(dict: &'a OwnedDict, origin: Origin<'a>) -> Self {
+    pub(super) fn from_owned(dict: OwnedDict, origin: Origin<'a>) -> Self {
         Self(Arc::new(Repr {
             source: Source::Owned(dict),
             origin,
@@ -261,8 +262,8 @@ impl OwnedDict {
     }
 
     /// Return a read-only view of the dictionary.
-    pub fn view<'a>(&'a self, xref: &'a XRef) -> Dict<'a> {
-        Dict::from_owned(self, Origin::file(xref))
+    pub fn view<'a>(&self, xref: &'a XRef) -> Dict<'a> {
+        Dict::from_owned(self.clone(), Origin::file(xref))
     }
 
     /// Returns the number of entries in the dictionary.
@@ -312,7 +313,7 @@ impl OwnedDict {
 
 impl Display for OwnedDict {
     fn fmt(&self, f: &mut Formatter<'_>) -> core::fmt::Result {
-        Display::fmt(&Dict::from_owned(self, Origin::Detached), f)
+        Display::fmt(&Dict::from_owned(self.clone(), Origin::Detached), f)
     }
 }
 
@@ -326,7 +327,7 @@ enum Source<'a> {
         data: &'a [u8],
         offsets: Vec<(Name<'a>, usize)>,
     },
-    Owned(&'a OwnedDict),
+    Owned(OwnedDict),
 }
 
 fn find(offsets: &[(Name<'_>, usize)], key: &[u8]) -> Option<usize> {

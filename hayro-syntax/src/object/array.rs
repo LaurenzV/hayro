@@ -61,7 +61,7 @@ impl<'a> Array<'a> {
     /// Return an owned copy of the array.
     pub fn to_owned(&self) -> OwnedArray {
         if let Source::Owned(array) = &self.0.source {
-            return (*array).clone();
+            return array.clone();
         }
 
         let mut array = OwnedArray::default();
@@ -99,7 +99,7 @@ impl<'a> Array<'a> {
         })))
     }
 
-    pub(super) fn from_owned(array: &'a OwnedArray, origin: Origin<'a>) -> Self {
+    pub(super) fn from_owned(array: OwnedArray, origin: Origin<'a>) -> Self {
         Self(Arc::new(Repr {
             source: Source::Owned(array),
             origin,
@@ -195,8 +195,8 @@ impl OwnedArray {
     }
 
     /// Return a read-only view of the array.
-    pub fn view<'a>(&'a self, xref: &'a XRef) -> Array<'a> {
-        Array::from_owned(self, Origin::file(xref))
+    pub fn view<'a>(&self, xref: &'a XRef) -> Array<'a> {
+        Array::from_owned(self.clone(), Origin::file(xref))
     }
 
     /// Returns the number of items in the array.
@@ -237,7 +237,7 @@ impl OwnedArray {
 
 impl Display for OwnedArray {
     fn fmt(&self, f: &mut Formatter<'_>) -> core::fmt::Result {
-        Display::fmt(&Array::from_owned(self, Origin::Detached), f)
+        Display::fmt(&Array::from_owned(self.clone(), Origin::Detached), f)
     }
 }
 
@@ -248,7 +248,7 @@ struct Repr<'a> {
 
 enum Source<'a> {
     Borrowed { data: &'a [u8], offsets: Vec<usize> },
-    Owned(&'a OwnedArray),
+    Owned(OwnedArray),
 }
 
 #[cfg(test)]

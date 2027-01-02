@@ -188,20 +188,20 @@ pub enum OwnedObject {
 
 impl OwnedObject {
     /// Return a read-only view of the object.
-    pub fn view<'a>(&'a self, xref: &'a XRef) -> Object<'a> {
+    pub fn view<'a>(&self, xref: &'a XRef) -> Object<'a> {
         self.view_with(Origin::file(xref))
     }
 
-    fn view_with<'a>(&'a self, origin: Origin<'a>) -> Object<'a> {
+    fn view_with<'a>(&self, origin: Origin<'a>) -> Object<'a> {
         match self {
             Self::Null(value) => Object::Null(*value),
             Self::Boolean(value) => Object::Boolean(*value),
             Self::Number(value) => Object::Number(*value),
-            Self::String(value) => Object::String(value.view()),
-            Self::Name(value) => Object::Name(value.view()),
-            Self::Dict(value) => Object::Dict(Dict::from_owned(value, origin)),
-            Self::Array(value) => Object::Array(Array::from_owned(value, origin)),
-            Self::Stream(value) => Object::Stream(Stream::from_owned(value, origin)),
+            Self::String(value) => Object::String(String::new(value.as_bytes().to_vec())),
+            Self::Name(value) => Object::Name(Name::new(value.as_bytes().to_vec())),
+            Self::Dict(value) => Object::Dict(Dict::from_owned(value.clone(), origin)),
+            Self::Array(value) => Object::Array(Array::from_owned(value.clone(), origin)),
+            Self::Stream(value) => Object::Stream(Stream::from_owned(value.clone(), origin)),
         }
     }
 }
