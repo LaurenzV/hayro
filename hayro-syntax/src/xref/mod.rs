@@ -8,7 +8,9 @@ use crate::PdfData;
 use crate::crypto::{DecryptionError, DecryptionTarget, Decryptor};
 use crate::metadata::Metadata;
 use crate::object::dict::keys::{ENCRYPT, ID, INFO, METADATA, OCPROPERTIES, PAGES, ROOT, VERSION};
-use crate::object::{self, Array, Dict, FromObject, Name, Object, ObjectIdentifier, Origin};
+use crate::object::{
+    self, Array, Dict, FromObject, Name, Object, ObjectIdentifier, Origin, OwnedDict,
+};
 use crate::pdf::{LoadPdfError, PdfVersion};
 use crate::reader::Reader;
 use crate::sync::{FxHashMap, FxHashSet, OnceLock};
@@ -29,7 +31,7 @@ pub struct XRef {
     // Built from the objects in the file once an entry of `table` turns out to be wrong.
     repaired: OnceLock<Table>,
     decryptor: Option<Decryptor>,
-    trailer_offset: Option<usize>,
+    trailer: Option<OwnedDict>,
     root_id: ObjectIdentifier,
 }
 
@@ -140,12 +142,12 @@ impl XRef {
 
     fn read(data: &PdfData, password: &[u8]) -> Result<Self, LoadPdfError> {
         let mut table = Table::default();
-        let trailer_offset = find_last_xref_pos(data.as_ref())
+        let trailer = find_last_xref_pos(data.as_ref())
             .and_then(|pos| populate_xref_impl(data.as_ref(), pos, &mut table))
             .ok_or(LoadPdfError::Invalid)?;
 
         let mut xref = Self::with_table(data, table);
-        xref.trailer_offset = Some(trailer_offset);
+        xref.trailer = Some(trailer);
         xref.set_up_decryption(password)?;
         xref.root_id = xref
             .trailer()
@@ -162,10 +164,11 @@ impl XRef {
         self.index(&scan);
         let mut found_root = self.find_root(&scan);
 
-        if self.trailer_offset.is_none() {
-            self.trailer_offset = scan.trailer_offsets.iter().copied().rfind(|offset| {
-                self.trailer_at(*offset)
-                    .is_some_and(|trailer| trailer.contains_key(ENCRYPT))
+        if self.trailer.is_none() {
+            self.trailer = scan.trailer_offsets.iter().rev().find_map(|offset| {
+                let trailer = self.trailer_at(*offset)?;
+
+                trailer.contains_key(ENCRYPT).then(|| trailer.to_owned())
             });
         }
 
@@ -215,7 +218,8 @@ impl XRef {
     fn find_root(&mut self, scan: &Scan) -> bool {
         let mut visited = FxHashSet::default();
         let trailer = scan.trailer_offsets.iter().rev().find_map(|offset| {
-            let root_id = self.trailer_at(*offset)?.get_ref(ROOT)?;
+            let trailer = self.trailer_at(*offset)?;
+            let root_id = trailer.get_ref(ROOT)?;
 
             if !visited.insert(root_id) {
                 return None;
@@ -223,11 +227,12 @@ impl XRef {
 
             let root = self.get::<Dict<'_>>(root_id)?;
 
-            root.contains_key(PAGES).then_some((*offset, root_id))
+            root.contains_key(PAGES)
+                .then(|| (trailer.to_owned(), root_id))
         });
 
-        if let Some((trailer_offset, root_id)) = trailer {
-            self.trailer_offset = Some(trailer_offset);
+        if let Some((trailer, root_id)) = trailer {
+            self.trailer = Some(trailer);
             self.root_id = root_id;
         } else if let Some(root_id) = scan.root_id {
             self.root_id = root_id;
@@ -244,7 +249,7 @@ impl XRef {
             table,
             repaired: OnceLock::new(),
             decryptor: None,
-            trailer_offset: None,
+            trailer: None,
             root_id: ObjectIdentifier::new(0, 0),
         }
     }
@@ -279,13 +284,13 @@ impl XRef {
     }
 
     fn trailer(&self) -> Option<Dict<'_>> {
-        self.trailer_at(self.trailer_offset?)
+        Some(self.trailer.as_ref()?.view(self))
     }
 
     fn trailer_at(&self, offset: usize) -> Option<Dict<'_>> {
         let mut r = Reader::new_with(self.data.as_ref(), offset);
 
-        Dict::read(&mut r, Origin::file(self))
+        Dict::read(&mut r, Origin::Detached)
     }
 
     fn current_table(&self) -> &Table {
