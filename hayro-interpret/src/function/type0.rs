@@ -1,5 +1,5 @@
+use crate::bit_reader::BitReader;
 use crate::function::{Interval, MAX_COMPONENTS, read_intervals};
-use hayro_syntax::bit_reader::BitReader;
 use hayro_syntax::object::Array;
 use hayro_syntax::object::Stream;
 use hayro_syntax::object::dict::keys::{BITS_PER_SAMPLE, DECODE, ENCODE, SIZE};

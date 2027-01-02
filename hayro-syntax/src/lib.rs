@@ -79,6 +79,7 @@ extern crate alloc;
 
 mod sync;
 
+mod bit_reader;
 mod data;
 mod filter;
 mod pdf;
@@ -93,10 +94,6 @@ pub mod object;
 pub mod page;
 pub mod transform;
 pub mod xref;
-
-// Public only for hayro-interpret.
-#[doc(hidden)]
-pub mod bit_reader;
 
 pub use data::PdfData;
 pub use filter::*;

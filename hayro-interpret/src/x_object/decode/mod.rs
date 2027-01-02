@@ -5,10 +5,10 @@ pub(crate) use image::{DecodedImage, decode_image};
 pub(crate) use mask::decode_mask;
 
 use crate::InterpreterWarning;
+use crate::bit_reader::BitReader;
 use crate::color::ColorSpace;
 use crate::function::interpolate;
 use crate::x_object::image::{ImageKind, ImageXObject};
-use hayro_syntax::bit_reader::BitReader;
 use hayro_syntax::object::Array;
 use hayro_syntax::object::dict::keys::*;
 use hayro_syntax::object::stream::{FilterResult, ImageColorSpace, ImageDecodeParams};

@@ -1,9 +1,9 @@
+use crate::bit_reader::BitReader;
 use crate::color::ColorComponents;
 use crate::function::interpolate;
 use crate::shading::raster::canvas;
 use crate::shading::{Patch, Triangle, TriangleVertex};
 use crate::util::Float32Ext;
-use hayro_syntax::bit_reader::BitReader;
 use kurbo::Point;
 use smallvec::smallvec;
 
