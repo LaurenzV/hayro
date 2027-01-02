@@ -51,7 +51,7 @@ impl<'a> MaybeRef<Object<'a>> {
 }
 
 impl MaybeRef<OwnedObject> {
-    pub(super) fn view_with<'a>(&'a self, origin: Origin<'a>) -> MaybeRef<Object<'a>> {
+    pub(super) fn view_with<'a>(&self, origin: Origin<'a>) -> MaybeRef<Object<'a>> {
         match self {
             Self::Ref(id) => MaybeRef::Ref(*id),
             Self::NotRef(object) => MaybeRef::NotRef(object.view_with(origin)),

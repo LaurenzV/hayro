@@ -16,6 +16,7 @@ use alloc::borrow::Cow;
 use alloc::vec::Vec;
 use core::fmt::{Debug, Display, Formatter};
 use core::hash::{Hash, Hasher};
+use core::ops::Deref;
 
 /// A stream of arbitrary data.
 #[derive(Clone)]
@@ -24,20 +25,10 @@ pub struct Stream<'a>(Arc<Repr<'a>>);
 impl<'a> Stream<'a> {
     /// Return the decrypted but undecoded data of the stream.
     pub fn raw_data(&self) -> Cow<'a, [u8]> {
-        let Repr { dict, data, origin } = &*self.0;
-
-        if !origin.is_encrypted() || dict.get::<Name<'_>>(TYPE).as_deref() == Some(XREF) {
-            return Cow::Borrowed(data);
+        match &self.0.data {
+            Data::Borrowed(data) => self.decrypt(data),
+            Data::Owned(data) => Cow::Owned(data.to_vec()),
         }
-
-        let crypt_filter = self.crypt_filter();
-        let target = match &crypt_filter {
-            Some(name) => DecryptionTarget::Named(name),
-            None => DecryptionTarget::Stream,
-        };
-
-        // TODO: MAybe an error would be better?
-        origin.decrypt(data, target).unwrap_or_default()
     }
 
     /// Return the raw, underlying dictionary of the stream.
@@ -92,7 +83,6 @@ impl<'a> Stream<'a> {
             return Err(DecodeFailure::StreamDecode);
         }
 
-        let data = self.raw_data();
         let filters_and_params = self.filters_and_params();
 
         let mut current: Option<FilterResult<'a>> = None;
@@ -107,35 +97,45 @@ impl<'a> Stream<'a> {
                 continue;
             }
 
-            let new = filter.apply(
-                current.as_ref().map(|c| c.data.as_ref()).unwrap_or(&data),
-                params,
-                image_params,
-            )?;
-            current = Some(new);
+            let data = match current {
+                Some(result) => result.data,
+                None => self.data(),
+            };
+
+            current = Some(filter.apply(&data, params, image_params)?);
         }
 
-        Ok(current.unwrap_or(FilterResult {
-            data,
+        Ok(current.unwrap_or_else(|| FilterResult {
+            data: self.raw_data(),
             image_data: None,
         }))
     }
 
     /// Return an owned copy of the stream.
     pub fn to_owned(&self) -> OwnedStream {
-        OwnedStream::new(self.dict().to_owned(), self.raw_data())
+        OwnedStream {
+            dict: self.dict().to_owned(),
+            data: match &self.0.data {
+                Data::Borrowed(data) => Arc::new(self.decrypt(data).into_owned()),
+                Data::Owned(data) => data.clone(),
+            },
+        }
     }
 
     pub(crate) fn new(dict: Dict<'a>, data: &'a [u8]) -> Self {
         Self(Arc::new(Repr {
             dict,
-            data,
+            data: Data::Borrowed(data),
             origin: Origin::Detached,
         }))
     }
 
-    pub(super) fn from_owned(stream: &'a OwnedStream, origin: Origin<'a>) -> Self {
-        Self::new(Dict::from_owned(stream.dict(), origin), stream.raw_data())
+    pub(super) fn from_owned(stream: OwnedStream, origin: Origin<'a>) -> Self {
+        Self(Arc::new(Repr {
+            dict: Dict::from_owned(stream.dict, origin),
+            data: Data::Owned(stream.data),
+            origin,
+        }))
     }
 
     pub(super) fn read(r: &mut Reader<'a>, dict: Dict<'a>, origin: Origin<'a>) -> Option<Self> {
@@ -150,7 +150,35 @@ impl<'a> Stream<'a> {
             .and_then(|length| r.attempt(|r| read_data(r, length as usize)))
             .or_else(|| find_data(r))?;
 
-        Some(Self(Arc::new(Repr { dict, data, origin })))
+        Some(Self(Arc::new(Repr {
+            dict,
+            data: Data::Borrowed(data),
+            origin,
+        })))
+    }
+
+    fn data(&self) -> Cow<'_, [u8]> {
+        match &self.0.data {
+            Data::Borrowed(data) => self.decrypt(data),
+            Data::Owned(data) => Cow::Borrowed(data),
+        }
+    }
+
+    fn decrypt<'b>(&self, data: &'b [u8]) -> Cow<'b, [u8]> {
+        let Repr { dict, origin, .. } = &*self.0;
+
+        if !origin.is_encrypted() || dict.get::<Name<'_>>(TYPE).as_deref() == Some(XREF) {
+            return Cow::Borrowed(data);
+        }
+
+        let crypt_filter = self.crypt_filter();
+        let target = match &crypt_filter {
+            Some(name) => DecryptionTarget::Named(name),
+            None => DecryptionTarget::Stream,
+        };
+
+        // TODO: MAybe an error would be better?
+        origin.decrypt(data, target).unwrap_or_default()
     }
 
     fn crypt_filter(&self) -> Option<Name<'a>> {
@@ -210,7 +238,7 @@ impl<'a> Stream<'a> {
 
 impl PartialEq for Stream<'_> {
     fn eq(&self, other: &Self) -> bool {
-        self.dict() == other.dict() && self.0.data == other.0.data
+        self.dict() == other.dict() && *self.0.data == *other.0.data
     }
 }
 
@@ -256,8 +284,8 @@ impl OwnedStream {
     }
 
     /// Return a read-only view of the stream.
-    pub fn view<'a>(&'a self, xref: &'a XRef) -> Stream<'a> {
-        Stream::from_owned(self, Origin::file(xref))
+    pub fn view<'a>(&self, xref: &'a XRef) -> Stream<'a> {
+        Stream::from_owned(self.clone(), Origin::file(xref))
     }
 
     /// Return the dictionary of the stream.
@@ -273,13 +301,13 @@ impl OwnedStream {
 
 impl Debug for OwnedStream {
     fn fmt(&self, f: &mut Formatter<'_>) -> core::fmt::Result {
-        Debug::fmt(&Stream::from_owned(self, Origin::Detached), f)
+        Debug::fmt(&Stream::from_owned(self.clone(), Origin::Detached), f)
     }
 }
 
 impl Display for OwnedStream {
     fn fmt(&self, f: &mut Formatter<'_>) -> core::fmt::Result {
-        Display::fmt(&Stream::from_owned(self, Origin::Detached), f)
+        Display::fmt(&Stream::from_owned(self.clone(), Origin::Detached), f)
     }
 }
 
@@ -361,8 +389,25 @@ pub(crate) fn skip_stream_start(r: &mut Reader<'_>) -> Option<()> {
 
 struct Repr<'a> {
     dict: Dict<'a>,
-    data: &'a [u8],
+    data: Data<'a>,
     origin: Origin<'a>,
+}
+
+enum Data<'a> {
+    Borrowed(&'a [u8]),
+    // Already decrypted.
+    Owned(Arc<Vec<u8>>),
+}
+
+impl Deref for Data<'_> {
+    type Target = [u8];
+
+    fn deref(&self) -> &Self::Target {
+        match self {
+            Self::Borrowed(data) => data,
+            Self::Owned(data) => data,
+        }
+    }
 }
 
 struct FiltersAndParams<'a> {
