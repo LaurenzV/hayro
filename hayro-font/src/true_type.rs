@@ -170,6 +170,11 @@ impl EmbeddedKind {
 
         self.code_to_name(code)
             .and_then(|name| glyph_name_to_unicode(name, self.is_zapf_dingbats))
+            .or_else(|| {
+                self.encoding
+                    .base_name_for_difference(code)
+                    .and_then(|name| glyph_name_to_unicode(name, self.is_zapf_dingbats))
+            })
     }
 
     fn lookup_glyph(&self, code: u8) -> GlyphId {

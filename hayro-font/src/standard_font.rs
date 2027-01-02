@@ -260,6 +260,11 @@ impl StandardKind {
         let is_zapf_dingbats = matches!(self.base_font, StandardFont::ZapfDingBats);
         self.code_to_ps_name(code)
             .and_then(|name| glyph_name_to_unicode(name, is_zapf_dingbats))
+            .or_else(|| {
+                self.encoding
+                    .base_name_for_difference(code)
+                    .and_then(|name| glyph_name_to_unicode(name, is_zapf_dingbats))
+            })
     }
 
     fn standard_width(&self, code: u8) -> Option<f32> {
