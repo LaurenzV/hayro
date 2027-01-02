@@ -16,7 +16,7 @@ use crate::reader::Reader;
 use crate::sync::{FxHashMap, FxHashSet, OnceLock};
 use crate::xref::object_stream::ObjectStream;
 use crate::xref::scan::Scan;
-use crate::xref::table::{EntryType, Table, find_last_xref_pos, populate_xref_impl};
+use crate::xref::table::{EntryType, Table, find_last_xref_pos, read_sections};
 use alloc::borrow::Cow;
 use alloc::vec::Vec;
 use core::fmt::{Debug, Formatter};
@@ -143,7 +143,7 @@ impl XRef {
     fn read(data: &PdfData, password: &[u8]) -> Result<Self, LoadPdfError> {
         let mut table = Table::default();
         let trailer = find_last_xref_pos(data.as_ref())
-            .and_then(|pos| populate_xref_impl(data.as_ref(), pos, &mut table))
+            .and_then(|pos| read_sections(data.as_ref(), pos, &mut table))
             .ok_or(LoadPdfError::Invalid)?;
 
         let mut xref = Self::with_table(data, table);
@@ -206,7 +206,7 @@ impl XRef {
                 for (index, (obj_number, range)) in members.iter().enumerate().rev() {
                     let id = ObjectIdentifier::new(*obj_number, 0);
 
-                    if range.is_some() && !table.entries.contains_key(&id) {
+                    if range.is_some() {
                         let entry = EntryType::ObjStream(stream_id.obj_number, index as u32);
                         table.insert(id, entry);
                     }
@@ -423,15 +423,15 @@ mod tests {
         let mut data = vec![];
         let mut table = Table::default();
 
+        for (number, stream, index) in compressed {
+            let entry = EntryType::ObjStream(*stream, *index);
+            table.insert(ObjectIdentifier::new(*number, 0), entry);
+        }
+
         for (number, body) in objects {
             let offset = EntryType::Normal(data.len());
             table.insert(ObjectIdentifier::new(*number, 0), offset);
             data.extend_from_slice(format!("{number} 0 obj\n{body}\nendobj\n").as_bytes());
-        }
-
-        for (number, stream, index) in compressed {
-            let entry = EntryType::ObjStream(*stream, *index);
-            table.insert(ObjectIdentifier::new(*number, 0), entry);
         }
 
         XRef::with_table(&data.into(), table)
@@ -496,6 +496,7 @@ mod tests {
             &[(4, 3, 0)],
         );
         xref.table
+            .entries
             .insert(ObjectIdentifier::new(3, 0), EntryType::Normal(0));
 
         for _ in 0..2 {
