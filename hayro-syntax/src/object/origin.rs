@@ -72,7 +72,7 @@ impl<'a> Origin<'a> {
         }
     }
 
-    pub(crate) fn load(self, id: ObjectIdentifier, read: ReadObject<'a>) -> Option<Object<'a>> {
+    pub(crate) fn load(self, id: ObjectIdentifier, read: ReadObject) -> Option<Object<'a>> {
         match self {
             Self::File {
                 xref,

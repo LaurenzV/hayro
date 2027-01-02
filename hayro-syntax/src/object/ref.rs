@@ -44,7 +44,9 @@ impl<'a> MaybeRef<Object<'a>> {
     #[inline]
     pub(super) fn resolve<T: FromObject<'a>>(self, origin: Origin<'a>) -> Option<T> {
         match self {
-            Self::Ref(id) => origin.load(id, Object::read_indirect)?.cast(),
+            Self::Ref(id) => origin
+                .load(id, |r, origin| Object::read_indirect(r, origin))?
+                .cast(),
             Self::NotRef(object) => object.cast(),
         }
     }
