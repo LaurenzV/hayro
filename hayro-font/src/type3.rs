@@ -145,8 +145,15 @@ impl<'a> Type3Font<'a> {
 
     fn char_code_to_unicode(&self, char_code: u32) -> Option<BfString> {
         non_nul_to_unicode(self.to_unicode.as_ref(), char_code).or_else(|| {
-            let name = self.code_to_ps_name(u8::try_from(char_code).ok()?)?;
-            glyph_name_to_unicode(str::from_utf8(name).ok()?, false)
+            let code = u8::try_from(char_code).ok()?;
+            self.code_to_ps_name(code)
+                .and_then(|name| str::from_utf8(name).ok())
+                .and_then(|name| glyph_name_to_unicode(name, false))
+                .or_else(|| {
+                    self.encoding
+                        .base_name_for_difference(code)
+                        .and_then(|name| glyph_name_to_unicode(name, false))
+                })
         })
     }
 
@@ -187,5 +194,29 @@ mod tests {
 
         assert_eq!(program(1), Some(ObjectIdentifier::new(4, 0)));
         assert_eq!(program(2), Some(ObjectIdentifier::new(5, 0)));
+    }
+
+    #[test]
+    fn differences_fall_back_to_base_encoding_for_unicode() {
+        use hayro_cmap::BfString;
+
+        let no_cmap: CMapResolverFn = Arc::new(|_| None);
+
+        let with_base = PdfBuilder::new().page(
+            "/Font << /Encoding << /BaseEncoding /WinAnsiEncoding /Differences [65 /B8 66 /C] >> >>",
+        );
+        let pdf = Pdf::new(with_base.build()).unwrap();
+        let dict = pdf.page(0).unwrap().raw().get::<Dict<'_>>(FONT).unwrap();
+        let font = Type3Font::new(&dict, &no_cmap).unwrap();
+
+        assert_eq!(font.char_code_to_unicode(65), Some(BfString::Char('A')));
+        assert_eq!(font.char_code_to_unicode(66), Some(BfString::Char('C')));
+
+        let builtin = PdfBuilder::new().page("/Font << /Encoding << /Differences [65 /B8] >> >>");
+        let pdf = Pdf::new(builtin.build()).unwrap();
+        let dict = pdf.page(0).unwrap().raw().get::<Dict<'_>>(FONT).unwrap();
+        let font = Type3Font::new(&dict, &no_cmap).unwrap();
+
+        assert_eq!(font.char_code_to_unicode(65), None);
     }
 }

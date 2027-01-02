@@ -90,6 +90,15 @@ impl SimpleEncoding {
             base => base.map_code(code),
         }
     }
+
+    /// If `code` was overridden in `/Differences`, returns the base encoding's glyph name
+    /// for fallback Unicode lookup when the `/Differences` name has no Unicode value.
+    pub(crate) fn base_name_for_difference(&self, code: u8) -> Option<&'static str> {
+        self.differences
+            .contains_key(&code)
+            .then(|| self.base.map_code(code))
+            .flatten()
+    }
 }
 
 #[derive(Debug)]
