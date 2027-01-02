@@ -1,5 +1,5 @@
 use crate::object::dict::keys::{INDEX, PREV, SIZE, W, XREF_STM};
-use crate::object::{Array, Dict, Object, ObjectIdentifier, Origin, Stream};
+use crate::object::{Array, Dict, Object, ObjectIdentifier, Origin, OwnedDict, Stream};
 use crate::reader::Reader;
 use crate::sync::{FxHashMap, OnceLock};
 use crate::util::findr_needle;
@@ -50,17 +50,17 @@ pub(super) fn find_last_xref_pos(data: &[u8]) -> Option<usize> {
     finder.read_integer()
 }
 
-pub(super) fn populate_xref_impl(data: &[u8], pos: usize, table: &mut Table) -> Option<usize> {
+pub(super) fn populate_xref_impl(data: &[u8], pos: usize, table: &mut Table) -> Option<OwnedDict> {
     let mut visited = BTreeSet::new();
-    populate_xref_impl_inner(data, pos, table, &mut visited)
+    populate_xref_impl_inner(data, pos, table, &mut visited).map(|trailer| trailer.to_owned())
 }
 
-fn populate_xref_impl_inner(
-    data: &[u8],
+fn populate_xref_impl_inner<'a>(
+    data: &'a [u8],
     pos: usize,
     table: &mut Table,
     visited: &mut BTreeSet<usize>,
-) -> Option<usize> {
+) -> Option<Dict<'a>> {
     if !visited.insert(pos) {
         return None;
     }
@@ -86,10 +86,9 @@ fn populate_from_xref_stream<'a>(
     reader: &mut Reader<'a>,
     table: &mut Table,
     visited: Option<&mut BTreeSet<usize>>,
-) -> Option<usize> {
+) -> Option<Dict<'a>> {
     ObjectIdentifier::read_header(reader)?;
     reader.skip_white_spaces_and_comments();
-    let trailer_offset = reader.offset();
     let stream = Object::read_indirect(reader, Origin::Detached)?.cast::<Stream<'_>>()?;
 
     if let Some(visited) = visited
@@ -127,7 +126,7 @@ fn populate_from_xref_stream<'a>(
         xref_stream_subsection(&mut xref_reader, 0, size, f1_len, f2_len, f3_len, table)?;
     }
 
-    Some(trailer_offset)
+    Some(stream.dict().clone())
 }
 
 fn xref_stream_subsection<'a>(
@@ -209,8 +208,8 @@ fn populate_from_xref_table<'a>(
     reader: &mut Reader<'a>,
     table: &mut Table,
     visited: &mut BTreeSet<usize>,
-) -> Option<usize> {
-    let (trailer_offset, trailer) = read_xref_table_trailer(&mut reader.clone())?;
+) -> Option<Dict<'a>> {
+    let trailer = read_xref_table_trailer(&mut reader.clone())?;
 
     reader.skip_white_spaces();
     reader.forward_tag(b"xref")?;
@@ -250,7 +249,7 @@ fn populate_from_xref_table<'a>(
         }
     }
 
-    Some(trailer_offset)
+    Some(trailer)
 }
 
 struct SubsectionHeader {
@@ -310,7 +309,7 @@ impl XRefEntry {
     }
 }
 
-fn read_xref_table_trailer<'a>(reader: &mut Reader<'a>) -> Option<(usize, Dict<'a>)> {
+fn read_xref_table_trailer<'a>(reader: &mut Reader<'a>) -> Option<Dict<'a>> {
     reader.skip_white_spaces();
     reader.forward_tag(b"xref")?;
     reader.skip_white_spaces();
@@ -324,7 +323,7 @@ fn read_xref_table_trailer<'a>(reader: &mut Reader<'a>) -> Option<(usize, Dict<'
     reader.forward_tag(b"trailer")?;
     reader.skip_white_spaces();
 
-    Some((reader.offset(), Dict::read(reader, Origin::Detached)?))
+    Dict::read(reader, Origin::Detached)
 }
 
 #[cfg(test)]
