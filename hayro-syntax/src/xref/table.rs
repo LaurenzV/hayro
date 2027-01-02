@@ -5,11 +5,10 @@ use crate::sync::{FxHashMap, OnceLock};
 use crate::util::findr_needle;
 use crate::xref::object_stream::ObjectStream;
 use alloc::collections::BTreeSet;
-use core::cmp::max;
 
 const XREF_ENTRY_LEN: usize = 20;
 
-const MAX_XREF_CHAIN_DEPTH: usize = 256;
+const MAX_XREF_SECTIONS: usize = 256;
 
 #[derive(Default)]
 pub(super) struct Table {
@@ -20,6 +19,10 @@ pub(super) struct Table {
 
 impl Table {
     pub(super) fn insert(&mut self, id: ObjectIdentifier, entry: EntryType) {
+        if self.entries.contains_key(&id) {
+            return;
+        }
+
         if let EntryType::ObjStream(obj_stream_number, _) = entry {
             self.object_streams.entry(obj_stream_number).or_default();
         }
@@ -50,53 +53,44 @@ pub(super) fn find_last_xref_pos(data: &[u8]) -> Option<usize> {
     finder.read_integer()
 }
 
-pub(super) fn populate_xref_impl(data: &[u8], pos: usize, table: &mut Table) -> Option<OwnedDict> {
+pub(super) fn read_sections(data: &[u8], mut pos: usize, table: &mut Table) -> Option<OwnedDict> {
     let mut visited = BTreeSet::new();
-    populate_xref_impl_inner(data, pos, table, &mut visited).map(|trailer| trailer.to_owned())
+    let mut last_trailer = None;
+
+    loop {
+        if !visited.insert(pos) || visited.len() > MAX_XREF_SECTIONS {
+            return None;
+        }
+
+        let mut reader = Reader::new(data.get(pos..)?);
+
+        let trailer = if let Some(stream) = read_xref_stream(&mut reader.clone()) {
+            read_stream_entries(&stream, table)?;
+
+            stream.dict().clone()
+        } else {
+            let trailer = read_xref_table_trailer(&mut reader.clone())?;
+            read_table_entries(&mut reader, table)?;
+
+            // In hybrid files, `XRefStm` entries override `Prev` ones.
+            if let Some(xref_stm) = trailer.get::<i32>(XREF_STM) {
+                let mut reader = Reader::new(data.get(xref_stm as usize..)?);
+                read_stream_entries(&read_xref_stream(&mut reader)?, table)?;
+            }
+
+            trailer
+        };
+
+        last_trailer.get_or_insert_with(|| trailer.to_owned());
+
+        let Some(prev) = trailer.get::<i32>(PREV) else {
+            return last_trailer;
+        };
+        pos = prev as usize;
+    }
 }
 
-fn populate_xref_impl_inner<'a>(
-    data: &'a [u8],
-    pos: usize,
-    table: &mut Table,
-    visited: &mut BTreeSet<usize>,
-) -> Option<Dict<'a>> {
-    if !visited.insert(pos) {
-        return None;
-    }
-
-    if visited.len() > MAX_XREF_CHAIN_DEPTH {
-        return None;
-    }
-
-    let mut reader = Reader::new(data);
-    reader.jump(pos);
-    // In case the position points to before the object number of a xref stream.
-    reader.skip_white_spaces_and_comments();
-
-    if ObjectIdentifier::read_header(&mut reader.clone()).is_some() {
-        populate_from_xref_stream(data, &mut reader, table, Some(visited))
-    } else {
-        populate_from_xref_table(data, &mut reader, table, visited)
-    }
-}
-
-fn populate_from_xref_stream<'a>(
-    data: &'a [u8],
-    reader: &mut Reader<'a>,
-    table: &mut Table,
-    visited: Option<&mut BTreeSet<usize>>,
-) -> Option<Dict<'a>> {
-    ObjectIdentifier::read_header(reader)?;
-    reader.skip_white_spaces_and_comments();
-    let stream = Object::read_indirect(reader, Origin::Detached)?.cast::<Stream<'_>>()?;
-
-    if let Some(visited) = visited
-        && let Some(prev) = stream.dict().get::<i32>(PREV)
-    {
-        populate_xref_impl_inner(data, prev as usize, table, visited)?;
-    }
-
+fn read_stream_entries(stream: &Stream<'_>, table: &mut Table) -> Option<()> {
     let size = stream.dict().get::<u32>(SIZE)?;
 
     let [f1_len, f2_len, f3_len] = stream.dict().get::<[u8; 3]>(W)?;
@@ -126,7 +120,7 @@ fn populate_from_xref_stream<'a>(
         xref_stream_subsection(&mut xref_reader, 0, size, f1_len, f2_len, f3_len, table)?;
     }
 
-    Some(stream.dict().clone())
+    Some(())
 }
 
 fn xref_stream_subsection<'a>(
@@ -203,39 +197,15 @@ fn xref_stream_num(data: &[u8]) -> Option<u32> {
     })
 }
 
-fn populate_from_xref_table<'a>(
-    data: &'a [u8],
-    reader: &mut Reader<'a>,
-    table: &mut Table,
-    visited: &mut BTreeSet<usize>,
-) -> Option<Dict<'a>> {
-    let trailer = read_xref_table_trailer(&mut reader.clone())?;
-
-    reader.skip_white_spaces();
+fn read_table_entries(reader: &mut Reader<'_>, table: &mut Table) -> Option<()> {
+    reader.skip_white_spaces_and_comments();
     reader.forward_tag(b"xref")?;
-    reader.skip_white_spaces();
-
-    let mut max_obj = 0;
-
-    if let Some(prev) = trailer.get::<i32>(PREV) {
-        populate_xref_impl_inner(data, prev as usize, table, visited)?;
-    }
-
-    // In hybrid files, `XRefStm` entries override `Prev` ones.
-    if let Some(xref_stm) = trailer.get::<i32>(XREF_STM) {
-        let mut stm_reader = Reader::new_with(data, xref_stm as usize);
-        stm_reader.skip_white_spaces_and_comments();
-        populate_from_xref_stream(data, &mut stm_reader, table, None)?;
-    }
 
     while let Some(header) = SubsectionHeader::read(reader) {
-        reader.skip_white_spaces();
-
         let start = header.start;
         let end = start.checked_add(header.num_entries)?;
 
         for obj_number in start..end {
-            max_obj = max(max_obj, obj_number);
             let bytes = reader.read_bytes(XREF_ENTRY_LEN)?;
             let entry = XRefEntry::read(bytes)?;
 
@@ -249,7 +219,7 @@ fn populate_from_xref_table<'a>(
         }
     }
 
-    Some(trailer)
+    Some(())
 }
 
 struct SubsectionHeader {
@@ -309,10 +279,18 @@ impl XRefEntry {
     }
 }
 
+fn read_xref_stream<'a>(reader: &mut Reader<'a>) -> Option<Stream<'a>> {
+    // The position can point to before the object number.
+    reader.skip_white_spaces_and_comments();
+    ObjectIdentifier::read_header(reader)?;
+    reader.skip_white_spaces_and_comments();
+
+    Object::read_indirect(reader, Origin::Detached)?.cast()
+}
+
 fn read_xref_table_trailer<'a>(reader: &mut Reader<'a>) -> Option<Dict<'a>> {
-    reader.skip_white_spaces();
+    reader.skip_white_spaces_and_comments();
     reader.forward_tag(b"xref")?;
-    reader.skip_white_spaces();
 
     while let Some(header) = SubsectionHeader::read(reader) {
         let len = XREF_ENTRY_LEN.checked_mul(header.num_entries as usize)?;
@@ -350,7 +328,7 @@ mod tests {
 
         let mut table = Table::default();
         let xref_pos = find_last_xref_pos(pdf.as_ref()).unwrap();
-        assert!(populate_xref_impl(pdf.as_ref(), xref_pos, &mut table).is_none());
+        assert!(read_sections(&pdf, xref_pos, &mut table).is_none());
     }
 
     #[test]
@@ -377,7 +355,7 @@ mod tests {
         );
 
         let mut table = Table::default();
-        assert!(populate_xref_impl(&data, pos, &mut table).is_some());
+        assert!(read_sections(&data, pos, &mut table).is_some());
         assert_eq!(
             table.entries[&ObjectIdentifier::new(1, 0)],
             EntryType::Normal(11)
@@ -411,7 +389,7 @@ mod tests {
         );
 
         let mut table = Table::default();
-        assert!(populate_xref_impl(&data, pos, &mut table).is_some());
+        assert!(read_sections(&data, pos, &mut table).is_some());
         assert_eq!(
             table.entries[&ObjectIdentifier::new(1, 0)],
             EntryType::Normal(21)
@@ -445,7 +423,7 @@ mod tests {
             stream\n\nendstream\nendobj\n";
 
         check_peak_memory(100_000, || {
-            populate_xref_impl(data, 0, &mut Table::default());
+            read_sections(data, 0, &mut Table::default());
         });
     }
 
